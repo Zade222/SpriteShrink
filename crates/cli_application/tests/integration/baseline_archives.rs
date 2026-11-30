@@ -185,5 +185,8 @@ fn optical_mode_archive_matches_baseline() {
     ]);
     let extracted = fs::read(out_dir.join("disc.bin")).unwrap();
     assert_bytes_eq(&extracted, &image, "disc.bin");
-    assert_eq!(fs::read_to_string(out_dir.join("disc.cue")).unwrap(), cue);
+    assert_eq!(
+        fs::read_to_string(out_dir.join("disc.cue")).unwrap(),
+        cue.replace('\n', "\r\n")
+    );
 }

@@ -1,5 +1,7 @@
 use crate::lib_structs::{
-    CueSheet, CueFile, DiscArea, Track, TrackType, TrackIndex, MsfTime
+    MAX_DISC_FILES,
+    CueSheet, CueFile, DiscArea, Track, TrackSession, TrackType, TrackIndex,
+    MsfTime
 };
 
 use std::{collections::BTreeSet, sync::LazyLock};
@@ -34,8 +36,11 @@ pub enum ParseError {
     MisplacedGap { command: &'static str, track: u8 },
     #[error("The GD-ROM area markers are out of order: {0}")]
     InvalidArea(&'static str),
-    #[error("Multi-session discs aren't supported yet: {0}")]
-    MultiSession(String),
+    #[error("The session lines are out of order or malformed: {0}")]
+    InvalidSession(&'static str),
+    #[error("The CUE sheet lists {0} files; a disc has at most {max}.",
+        max = MAX_DISC_FILES)]
+    TooManyFiles(usize),
 }
 
 /*Keywords are matched case-insensitively, as most CUE readers do, and only
@@ -92,7 +97,9 @@ fn parse_track_type(
 /// Parses a CUE sheet.
 ///
 /// FILE, TRACK, INDEX, PREGAP and POSTGAP are kept, along with the GD-ROM
-/// area markers `REM SINGLE-DENSITY AREA` and `REM HIGH-DENSITY AREA`.
+/// area markers `REM SINGLE-DENSITY AREA` and `REM HIGH-DENSITY AREA`, and
+/// the session lines `REM SESSION`, `REM LEAD-IN`, `REM PREGAP` and
+/// `REM LEAD-OUT` (see [`TrackSession`]).
 /// Other commands (FLAGS, CATALOG, ISRC, CD-Text, other REM lines) don't
 /// change where the disc's data is, so they're dropped, with one warning
 /// per sheet naming them.
@@ -100,8 +107,8 @@ fn parse_track_type(
 /// # Errors
 ///
 /// Returns a `ParseError` if the sheet has no tracks, its commands are out
-/// of order, a value is out of range, it uses a file or track type this
-/// crate can't store, or it describes a multi-session disc.
+/// of order, a value is out of range, or it uses a file or track type this
+/// crate can't store.
 pub fn parse_cue(
     source_filename: &str,
     content: &str
@@ -141,6 +148,7 @@ fn parse_cue_lines(
     let mut current_track: Option<Track> = None;
     let mut seen_track = false;
     let mut markers = AreaMarkers::None;
+    let mut sessions = Sessions::default();
     let mut dropped = BTreeSet::new();
 
     /*Some editors save CUE files with a UTF-8 byte order mark, which would
@@ -180,6 +188,7 @@ fn parse_cue_lines(
             let track_type = parse_track_type(type_str)?;
 
             seen_track = true;
+            let session = sessions.start_track()?;
             current_track = Some(Track {
                 number,
                 track_type,
@@ -191,6 +200,7 @@ fn parse_cue_lines(
                 } else {
                     DiscArea::SingleDensity
                 },
+                session,
             });
         } else if let Some(caps) = RE_FILE.captures(trimmed) &&
             let (Some(name_match), Some(type_match)) = (caps.get(1), caps.get(2))
@@ -211,7 +221,13 @@ fn parse_cue_lines(
                 name: name_match.as_str().to_string(),
                 tracks: Vec::new()
             });
-        } else if !read_rem(trimmed, seen_track, &mut markers)?
+        } else if !read_rem(
+            trimmed,
+            seen_track,
+            &mut markers,
+            &mut sessions,
+            current_track.as_mut(),
+        )?
             && let Some(word) = trimmed.split_whitespace().next()
         {
             dropped.insert(word.to_ascii_uppercase());
@@ -224,11 +240,14 @@ fn parse_cue_lines(
         ));
     }
 
+    sessions.finish()?;
     finish_track(&mut current_file, current_track.take())?;
 
     if let Some(file) = current_file.take() {
         cue_sheet.files.push(file);
     }
+
+    check_whole_sheet(&cue_sheet, markers)?;
 
     /*Lines the parser doesn't recognise are skipped, so a file that isn't
     a CUE sheet at all would otherwise parse as an empty disc.*/
@@ -237,6 +256,21 @@ fn parse_cue_lines(
     }
 
     Ok((cue_sheet, dropped))
+}
+
+/// The checks made once the whole sheet is read: a high-density area has
+/// a track, and the sheet lists no more files than a disc can have.
+fn check_whole_sheet(sheet: &CueSheet, markers: AreaMarkers) -> Result<(), ParseError> {
+    let has_high_density_track = sheet.files.iter()
+        .flat_map(|file| &file.tracks)
+        .any(|track| track.area == DiscArea::HighDensity);
+    if markers == AreaMarkers::HighDensity && !has_high_density_track {
+        return Err(ParseError::InvalidArea("the high-density area has no tracks"));
+    }
+    if sheet.files.len() > MAX_DISC_FILES {
+        return Err(ParseError::TooManyFiles(sheet.files.len()));
+    }
+    Ok(())
 }
 
 /// Adds `track`, if there is one, to the file being read.
@@ -306,22 +340,28 @@ fn read_gap(
     Ok(())
 }
 
-/// Reads a REM line the parser acts on: a GD-ROM area marker, or a
-/// session number. Returns `false` for any other line, which the caller
-/// drops.
+/// Reads a REM line the parser acts on: a GD-ROM area marker or a session
+/// line. Returns `false` for any other line, which the caller drops.
 ///
 /// A GD-ROM sheet marks the single-density area before its first track
-/// and the high-density area once, after at least one track. `REM SESSION`
-/// above 1 means a multi-session disc, which isn't supported yet.
+/// and the high-density area once, after at least one track. `track` is
+/// the track being read, which a `REM LEAD-OUT` ends its session with.
 fn read_rem(
     line: &str,
     seen_track: bool,
     markers: &mut AreaMarkers,
+    sessions: &mut Sessions,
+    track: Option<&mut Track>,
 ) -> Result<bool, ParseError> {
     let words: Vec<String> = line.split_whitespace()
         .map(str::to_ascii_uppercase)
         .collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
+
+    /*A marker between a TRACK line and its first INDEX would apply to the
+    next track, not this one, so it's refused.*/
+    let between_track_and_index =
+        track.as_ref().is_some_and(|track| track.indices.is_empty());
 
     match words.as_slice() {
         ["REM", "SINGLE-DENSITY", "AREA"] => {
@@ -348,18 +388,179 @@ fn read_rem(
                         "the single-density area has no tracks"
                     ))
                 }
+                AreaMarkers::SingleDensity if between_track_and_index => {
+                    Err(ParseError::InvalidArea(
+                        "REM HIGH-DENSITY AREA comes between a TRACK and its \
+                        first INDEX"
+                    ))
+                }
                 AreaMarkers::SingleDensity => {
                     *markers = AreaMarkers::HighDensity;
                     Ok(true)
                 }
             }
         }
-        ["REM", "SESSION", number, ..] => match number.parse::<u32>() {
-            Ok(0 | 1) => Ok(true),
-            Ok(_) => Err(ParseError::MultiSession(line.to_string())),
-            Err(_) => Ok(false),
-        },
+        /*Words after the value are ignored: IsoBuster ends these lines
+        with "(*)", pointing to a note that not every reader supports
+        sessions.*/
+        ["REM", "SESSION", rest @ ..] => {
+            let number = rest.first()
+                .and_then(|number| number.parse::<u8>().ok())
+                .ok_or(ParseError::InvalidSession(
+                    "REM SESSION needs a session number from 01 to 99"
+                ))?;
+            if between_track_and_index {
+                return Err(ParseError::InvalidSession(
+                    "REM SESSION comes between a TRACK and its first INDEX"
+                ));
+            }
+            sessions.start_session(number, seen_track)
+        }
+        ["REM", gap @ ("LEAD-IN" | "PREGAP" | "LEAD-OUT"), rest @ ..] => {
+            /*Without REM SESSION lines these aren't session gaps, and are
+            dropped as before.*/
+            if sessions.current == 0 {
+                return Ok(false);
+            }
+            let sectors = match rest.first() {
+                Some(time) => parse_rem_time(time)?,
+                None => None,
+            }
+            .ok_or(ParseError::InvalidSession(
+                "REM LEAD-IN, REM PREGAP and REM LEAD-OUT need an MM:SS:FF \
+                time"
+            ))?;
+            if *gap == "LEAD-OUT" {
+                if between_track_and_index {
+                    return Err(ParseError::InvalidSession(
+                        "REM LEAD-OUT comes between a TRACK and its first INDEX"
+                    ));
+                }
+                sessions.end_session(track, sectors)
+            } else {
+                sessions.gap_before(gap, sectors)
+            }
+        }
         _ => Ok(false),
+    }
+}
+
+/// The length in sectors of an `MM:SS:FF` time on a REM line, or `None`
+/// if `time` isn't shaped like one.
+fn parse_rem_time(time: &str) -> Result<Option<u32>, ParseError> {
+    let parts: Vec<&str> = time.split(':').collect();
+    let [minute, second, frame] = parts.as_slice() else {
+        return Ok(None);
+    };
+    let is_field = |part: &str| {
+        part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    if ![minute, second, frame].into_iter().all(|part| is_field(part)) {
+        return Ok(None);
+    }
+    Ok(Some(parse_msf(minute, second, frame)?.to_total_frames()))
+}
+
+/// Where a sheet is in its session lines.
+///
+/// Sessions are numbered from 1 with no gaps, the first before any track,
+/// and each has at least one track. `REM LEAD-IN` and `REM PREGAP` come
+/// between a session's `REM SESSION` and its first track, each at most
+/// once; `REM LEAD-OUT` comes once after its last track.
+#[derive(Default)]
+struct Sessions {
+    /// The session being read; 0 before any `REM SESSION`.
+    current: u8,
+    /// Whether the current session has a track yet.
+    has_track: bool,
+    /// Whether the current session has had its `REM LEAD-OUT`.
+    ended: bool,
+    /// The `REM LEAD-IN` and `REM PREGAP` for the session's first track,
+    /// once given; a time of 00:00:00 still counts as given.
+    lead_in: Option<u32>,
+    pregap: Option<u32>,
+}
+
+impl Sessions {
+    fn start_session(
+        &mut self,
+        number: u8,
+        seen_track: bool,
+    ) -> Result<bool, ParseError> {
+        if self.current == 0 && seen_track {
+            return Err(ParseError::InvalidSession(
+                "REM SESSION 01 must come before the first track"
+            ));
+        }
+        if Some(number) != self.current.checked_add(1) {
+            return Err(ParseError::InvalidSession(
+                "sessions must be numbered 01, 02 and so on"
+            ));
+        }
+        if self.current > 0 && !self.has_track {
+            return Err(ParseError::InvalidSession("a session has no tracks"));
+        }
+        *self = Self { current: number, ..Self::default() };
+        Ok(true)
+    }
+
+    /// Records a `REM LEAD-IN` or `REM PREGAP` (`gap`) for the session's
+    /// first track.
+    fn gap_before(&mut self, gap: &str, sectors: u32) -> Result<bool, ParseError> {
+        let slot = if gap == "LEAD-IN" {
+            &mut self.lead_in
+        } else {
+            &mut self.pregap
+        };
+        if self.has_track || slot.is_some() {
+            return Err(ParseError::InvalidSession(
+                "REM LEAD-IN and REM PREGAP must come once each, between REM \
+                SESSION and the session's first track"
+            ));
+        }
+        *slot = Some(sectors);
+        Ok(true)
+    }
+
+    /// Records a `REM LEAD-OUT` on `track`, the session's last.
+    fn end_session(
+        &mut self,
+        track: Option<&mut Track>,
+        sectors: u32,
+    ) -> Result<bool, ParseError> {
+        let track = track.filter(|_| self.has_track && !self.ended);
+        let Some(track) = track else {
+            return Err(ParseError::InvalidSession(
+                "REM LEAD-OUT must come once, after the session's last track"
+            ));
+        };
+        track.session.lead_out = sectors;
+        self.ended = true;
+        Ok(true)
+    }
+
+    /// The session of a track starting now.
+    fn start_track(&mut self) -> Result<TrackSession, ParseError> {
+        if self.ended {
+            return Err(ParseError::InvalidSession(
+                "a track follows its session's REM LEAD-OUT"
+            ));
+        }
+        self.has_track = true;
+        Ok(TrackSession {
+            number: self.current,
+            lead_in: self.lead_in.take().unwrap_or(0),
+            pregap: self.pregap.take().unwrap_or(0),
+            lead_out: 0,
+        })
+    }
+
+    /// Checks that the last session has a track.
+    fn finish(&self) -> Result<(), ParseError> {
+        if self.current > 0 && !self.has_track {
+            return Err(ParseError::InvalidSession("a session has no tracks"));
+        }
+        Ok(())
     }
 }
 
@@ -414,6 +615,7 @@ mod tests {
             pregap: 0,
             postgap: 0,
             area: DiscArea::SingleDensity,
+            session: TrackSession::default(),
         }
     }
 
@@ -601,6 +803,11 @@ FILE \"t4.bin\" BINARY
             ("high twice", format!("{SINGLE}{TRACK}{HIGH}{TRACK}{HIGH}{TRACK}")),
             ("single with no tracks", format!("{SINGLE}{HIGH}{TRACK}")),
             ("no high-density area", format!("{SINGLE}{TRACK}")),
+            ("high with no tracks", format!("{SINGLE}{TRACK}{HIGH}")),
+            (
+                "high between a track and its index",
+                format!("{SINGLE}{TRACK}TRACK 02 AUDIO\n{HIGH}INDEX 01 00:02:00\n"),
+            ),
         ] {
             assert!(
                 matches!(parse(&content), Err(ParseError::InvalidArea(_))),
@@ -610,23 +817,116 @@ FILE \"t4.bin\" BINARY
         }
     }
 
-    #[test]
-    fn only_a_second_session_makes_a_sheet_unsupported() {
-        let two_sessions = format!(
-            "REM SESSION 01\n{PS1}REM LEAD-OUT 00:30:00\nREM SESSION 02\n\
-             FILE \"b.bin\" BINARY\nTRACK 04 MODE2/2352\nINDEX 01 00:00:00\n"
-        );
-        assert_eq!(
-            parse(&two_sessions),
-            Err(ParseError::MultiSession("REM SESSION 02".to_string()))
-        );
+    /// An Enhanced CD as Redump stores it: audio in the first session,
+    /// data in the second, with the gap between them on REM lines.
+    const TWO_SESSIONS: &str = "\
+REM SESSION 01
+FILE \"t1.bin\" BINARY
+  TRACK 01 AUDIO
+    INDEX 01 00:00:00
+FILE \"t2.bin\" BINARY
+  TRACK 02 AUDIO
+    INDEX 00 00:00:00
+    INDEX 01 00:02:00
+REM LEAD-OUT 01:30:00
+REM SESSION 02
+REM LEAD-IN 01:00:00
+REM PREGAP 00:02:00
+FILE \"t3.bin\" BINARY
+  TRACK 03 MODE2/2352
+    INDEX 01 00:00:00
+";
 
-        // One session, with the lead-out some rippers record: the REM lines
-        // are dropped and the disc parses.
-        let one_session = format!("REM SESSION 01\n{PS1}REM LEAD-OUT 00:30:00\n");
-        let (sheet, dropped) = parse_cue_lines("game.cue", &one_session).unwrap();
+    #[test]
+    fn each_track_keeps_its_session_and_the_gaps_between_sessions() {
+        let (sheet, dropped) =
+            parse_cue_lines("game.cue", TWO_SESSIONS).unwrap();
+        let sessions: Vec<TrackSession> = sheet.files.iter()
+            .flat_map(|file| &file.tracks)
+            .map(|track| track.session)
+            .collect();
+        let session = |number, lead_in, pregap, lead_out| TrackSession {
+            number, lead_in, pregap, lead_out,
+        };
+        assert_eq!(sessions, [
+            session(1, 0, 0, 0),
+            session(1, 0, 0, 6750),
+            session(2, 4500, 150, 0),
+        ]);
+        assert!(dropped.is_empty(), "{dropped:?}");
+
+        // IsoBuster's form, with "(*)" after each value and the REM lines
+        // inside the FILE.
+        let isobuster = "FILE \"game.bin\" BINARY\n\
+            \x20 REM SESSION 01        (*)\n\
+            \x20 TRACK 01 AUDIO\n\
+            \x20   INDEX 01 00:00:00\n\
+            \x20 REM LEAD-OUT 59:37:45 (*)\n\
+            \x20 REM SESSION 02        (*)\n\
+            \x20 TRACK 02 MODE1/2352\n\
+            \x20   INDEX 01 62:09:45\n";
+        let (sheet, _) = parse_cue_lines("game.cue", isobuster).unwrap();
+        let sessions: Vec<TrackSession> = sheet.files[0].tracks.iter()
+            .map(|track| track.session)
+            .collect();
+        assert_eq!(sessions, [
+            session(1, 0, 0, 268_320),
+            session(2, 0, 0, 0),
+        ]);
+
+        // Without REM SESSION lines, a lead-out some rippers record is
+        // dropped as before.
+        let (sheet, dropped) = parse_cue_lines(
+            "game.cue",
+            &format!("{PS1}REM LEAD-OUT 00:30:00\n"),
+        ).unwrap();
         assert_eq!(sheet.files, ps1_files());
         assert_eq!(dropped, BTreeSet::from(["REM".to_string()]));
+    }
+
+    #[test]
+    fn session_lines_out_of_order_or_malformed_are_errors() {
+        const TRACK: &str =
+            "FILE \"a.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n";
+        const ONE: &str = "REM SESSION 01\n";
+        const TWO: &str = "REM SESSION 02\n";
+        const LEAD_IN: &str = "REM LEAD-IN 01:00:00\n";
+        const LEAD_OUT: &str = "REM LEAD-OUT 01:30:00\n";
+
+        for (name, content) in [
+            ("first session after a track", format!("{TRACK}{ONE}{TRACK}")),
+            ("starting at 02", format!("{TWO}{TRACK}")),
+            ("a number skipped", format!("{ONE}{TRACK}REM SESSION 03\n{TRACK}")),
+            ("a session with no tracks", format!("{ONE}{TWO}{TRACK}")),
+            ("the last session with no tracks", format!("{ONE}{TRACK}{TWO}")),
+            ("lead-in after a track", format!("{ONE}{TRACK}{LEAD_IN}")),
+            ("lead-in twice", format!("{ONE}{LEAD_IN}{LEAD_IN}{TRACK}")),
+            ("lead-out before a track", format!("{ONE}{LEAD_OUT}{TRACK}")),
+            ("lead-out twice", format!("{ONE}{TRACK}{LEAD_OUT}{LEAD_OUT}")),
+            ("a track after the lead-out", format!("{ONE}{TRACK}{LEAD_OUT}{TRACK}")),
+            (
+                "a session between a track and its index",
+                format!("{ONE}{TRACK}TRACK 02 AUDIO\n{TWO}INDEX 01 00:02:00\n"),
+            ),
+            (
+                "a lead-out between a track and its index",
+                format!("{ONE}FILE \"a.bin\" BINARY\nTRACK 01 AUDIO\n{LEAD_OUT}"),
+            ),
+            ("no session number", format!("REM SESSION\n{TRACK}")),
+            ("a session number that isn't one", format!("REM SESSION 01:\n{TRACK}")),
+            ("a lead-in with no time", format!("{ONE}REM LEAD-IN\n{TRACK}")),
+            ("a lead-in with a malformed time", format!("{ONE}REM LEAD-IN 1:00:00\n{TRACK}")),
+            (
+                "a lead-in of 00:00:00 twice",
+                format!("{ONE}REM LEAD-IN 00:00:00\nREM LEAD-IN 00:00:00\n{TRACK}"),
+            ),
+        ] {
+            assert!(
+                matches!(parse(&content), Err(ParseError::InvalidSession(_))),
+                "{name}: {:?}",
+                parse(&content)
+            );
+        }
     }
 
     #[test]
@@ -650,6 +950,16 @@ FILE \"t4.bin\" BINARY
         ] {
             assert_eq!(parse(content).unwrap().files, ps1_files(), "{name}");
         }
+    }
+
+    #[test]
+    fn a_sheet_with_more_files_than_a_disc_can_have_is_an_error() {
+        let file = "FILE \"a.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n";
+        parse(&file.repeat(MAX_DISC_FILES)).unwrap();
+        assert_eq!(
+            parse(&file.repeat(MAX_DISC_FILES + 1)),
+            Err(ParseError::TooManyFiles(MAX_DISC_FILES + 1))
+        );
     }
 
     #[test]
@@ -734,7 +1044,7 @@ FILE \"t4.bin\" BINARY
         let with_gaps = PS1
             .replace("  TRACK 02 AUDIO\n", "  TRACK 02 AUDIO\n    PREGAP 00:02:00\n")
             + "    POSTGAP 00:02:00\n";
-        for content in [PS1, &with_gaps, GDROM] {
+        for content in [PS1, &with_gaps, GDROM, TWO_SESSIONS] {
             let sheet = parse(content).unwrap();
             assert_eq!(parse(&sheet.to_cue_string()).unwrap(), sheet, "{content}");
         }

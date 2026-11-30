@@ -1,5 +1,5 @@
 use std::{
-    cmp::min, collections::HashMap,
+    cmp::min, collections::{HashMap, HashSet},
     fmt::{Debug, Display},
     fs::{
         self, File, read_to_string
@@ -29,10 +29,11 @@ use indicatif::ProgressBar;
 use tracing::{
     debug,
     info,
+    warn,
 };
 use sprite_shrink::{
     SS_SEED,
-    ArchiveBuilder, ChunkLocation, HashType,
+    ArchiveBuilder, ChunkLocation, HashType, check_entry_name,
 };
 use sprite_shrink_cd::{
     NO_COLLECTION,
@@ -228,6 +229,8 @@ where
     if prepared_sheets.is_empty() {
         return Err(CliError::NoCueFiles);
     }
+
+    check_original_names(&cue_analysis.cue_sheets, &prepared_sheets)?;
 
     /*Each disc reads its BIN files from its own CUE file's folder.*/
     let discs = pair_with_cue_dirs(
@@ -646,6 +649,66 @@ fn pair_with_cue_dirs(
             Ok((sheet, cue_dir.to_path_buf()))
         })
         .collect()
+}
+
+/// Checks that each disc's files can be extracted under their own names,
+/// as `--split-bins` writes them, before anything is compressed.
+///
+/// A GD-ROM or a disc with sessions is only extracted that way (see
+/// `CueSheet::keeps_layout`), so if its names can't be written back it is
+/// refused: it could be archived but never extracted. For any other disc,
+/// a warning says it can't be extracted with `--split-bins`.
+///
+/// # Errors
+///
+/// Returns `CliError::UnusableName` for the first GD-ROM or disc with
+/// sessions whose files can't be written back under their names.
+fn check_original_names(
+    sheets: &[CueSheet],
+    cue_files: &[(PathBuf, String)],
+) -> Result<(), CliError> {
+    for (sheet, (cue_path, _)) in sheets.iter().zip(cue_files) {
+        let Some(problem) = original_names_problem(sheet) else {
+            continue;
+        };
+        if sheet.keeps_layout() {
+            return Err(CliError::UnusableName(
+                cue_path.display().to_string(),
+                format!(
+                    "{problem} GD-ROMs and discs with sessions are only \
+                    extracted as their original files."
+                ),
+            ));
+        }
+        warn!(
+            "{}: {problem} It can only be extracted as one BIN, not with \
+            --split-bins.",
+            cue_path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Why `sheet`'s files can't all be written back under their own names,
+/// beside its CUE sheet, or `None` if they can. Extraction applies the
+/// same checks: each name must pass `check_entry_name`, and no two names,
+/// the CUE sheet's included, may be the same ignoring case.
+fn original_names_problem(sheet: &CueSheet) -> Option<String> {
+    let mut seen = HashSet::new();
+    seen.insert(format!("{}.cue", sheet.source_filename).to_lowercase());
+    for file in &sheet.files {
+        if let Err(err) = check_entry_name(&file.name) {
+            return Some(err.to_string());
+        }
+        if !seen.insert(file.name.to_lowercase()) {
+            return Some(format!(
+                "Its FILE name {:?} is used twice, or by the CUE sheet, \
+                ignoring case.",
+                file.name
+            ));
+        }
+    }
+    None
 }
 
 /// `discs` pairs each CUE sheet with the folder its `FILE` paths are

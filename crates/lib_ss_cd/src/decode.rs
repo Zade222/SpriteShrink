@@ -12,7 +12,7 @@ use thiserror::Error;
 use crate::{
     lib_error_handling::SpriteShrinkCDError,
     lib_structs::{
-        MAX_AUDIO_BLOCK_SECTORS, MAX_DISC_SECTORS, SSMD_UID,
+        MAX_AUDIO_BLOCK_SECTORS, MAX_DISC_FILES, MAX_DISC_SECTORS, SSMD_UID,
         ContentBlock, DataChunkLayout, DiscManifest, ParsedSSMD,
         RleSectorMap, SSMDFormatData, SSMDIndices, SSMDTocEntry,
         SubHeaderEntry
@@ -36,6 +36,10 @@ pub enum DecodeError {
     #[error("Disc {disc} lists {sectors} sectors, more than the {max} a CD \
         or GD-ROM can hold.", max = MAX_DISC_SECTORS)]
     TooManySectors { disc: usize, sectors: u64 },
+
+    #[error("Disc {disc} lists {files} files, more than the {max} a disc \
+        can have.", max = MAX_DISC_FILES)]
+    TooManyFiles { disc: usize, files: usize },
 
     #[error("Disc {disc} lists a chunk of {length} bytes, more than the \
         {max} bytes a chunk can hold.", max = MAX_CHUNK_LEN)]
@@ -125,11 +129,11 @@ pub fn decode_ssmd_format_data(
 /// Returns an error if the header is invalid or isn't for an SSMD
 /// archive, a section lies outside `prefix`, a section fails to decode, a
 /// disc's name fails `check_entry_name`,
-/// a disc lists more than `MAX_DISC_SECTORS` sectors, a chunk longer than
-/// `MAX_CHUNK_LEN`, an audio block longer than `MAX_AUDIO_BLOCK_SECTORS`
-/// or an audio block that runs past the end of the disc, the subheader
-/// table's length isn't a multiple of 8, or a chunk's absolute offset
-/// doesn't fit in a `u64`.
+/// a disc lists more than `MAX_DISC_SECTORS` sectors or `MAX_DISC_FILES`
+/// files, a chunk longer than `MAX_CHUNK_LEN`, an audio block longer than
+/// `MAX_AUDIO_BLOCK_SECTORS` or an audio block that runs past the end of the
+/// disc, the subheader table's length isn't a multiple of 8, or a chunk's
+/// absolute offset doesn't fit in a `u64`.
 pub fn parse_ssmd_prefix<H>(
     prefix: &[u8]
 ) -> Result<ParsedSSMD<H>, SpriteShrinkCDError>
@@ -230,8 +234,9 @@ where
 /// Checks the sizes a disc manifest records against the format's
 /// ceilings. Readers size their sector maps, chunk buffers and audio
 /// buffers from these values, so a damaged manifest could otherwise ask
-/// for gigabytes. An audio block must also lie inside the disc, or reading
-/// it would index past the sector map.
+/// for gigabytes, and extraction opens a file for each of the disc's
+/// files. An audio block must also lie inside the disc, or reading it
+/// would index past the sector map.
 ///
 /// `disc` is the disc's 1-based number, for error messages.
 fn check_manifest_sizes<H>(
@@ -244,6 +249,13 @@ fn check_manifest_sizes<H>(
         return Err(DecodeError::TooManySectors {
             disc,
             sectors: disc_sectors,
+        });
+    }
+
+    if manifest.files.len() > MAX_DISC_FILES {
+        return Err(DecodeError::TooManyFiles {
+            disc,
+            files: manifest.files.len(),
         });
     }
 

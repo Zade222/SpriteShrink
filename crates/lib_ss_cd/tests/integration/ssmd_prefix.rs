@@ -9,10 +9,10 @@ use sprite_shrink::{
     parse_file_header,
 };
 use sprite_shrink_cd::{
-    MAX_AUDIO_BLOCK_SECTORS, MAX_DISC_SECTORS, SSMD_UID,
+    MAX_AUDIO_BLOCK_SECTORS, MAX_DISC_FILES, MAX_DISC_SECTORS, SSMD_UID,
     ContentBlock, DataChunkLayout, DiscArea, DiscFile, DiscIndex, DiscManifest,
     DiscTrack, RleSectorMap, SSMDFormatData, SSMDPrefix, SSMDTocEntry,
-    SectorType, SpriteShrinkCDError, SubHeaderEntry, TrackType,
+    SectorType, SpriteShrinkCDError, SubHeaderEntry, TrackSession, TrackType,
     build_ssmd_prefix, decode_ssmd_format_data, parse_ssmd_prefix,
 };
 use sprite_shrink_test_support::{UNSAFE_NAMES, stand_in_for, with_name};
@@ -59,6 +59,11 @@ fn manifest<H: Copy>(data_hash: H, audio_hash: H) -> DiscManifest<H> {
                     pregap: 0,
                     postgap: 0,
                     area: DiscArea::SingleDensity,
+                    session: TrackSession {
+                        number: 1,
+                        lead_out: 6750,
+                        ..TrackSession::default()
+                    },
                 },
                 DiscTrack {
                     number: 2,
@@ -67,6 +72,12 @@ fn manifest<H: Copy>(data_hash: H, audio_hash: H) -> DiscManifest<H> {
                     pregap: 0,
                     postgap: 0,
                     area: DiscArea::SingleDensity,
+                    session: TrackSession {
+                        number: 2,
+                        lead_in: 4500,
+                        pregap: 150,
+                        lead_out: 0,
+                    },
                 },
             ],
         }],
@@ -417,6 +428,25 @@ fn a_chunk_past_the_length_cap_is_rejected() {
     }).unwrap_err();
     assert!(
         e.to_string().contains(&format!("Disc 2 lists a chunk of {}", cap + 1)),
+        "{e}"
+    );
+}
+
+/// Extraction opens a file for each of a disc's files, so a manifest
+/// listing more than a disc can have is refused.
+#[test]
+fn a_disc_past_the_file_cap_is_rejected() {
+    let with_files = |count: usize| {
+        move |disc: &mut DiscManifest<u64>| {
+            let file = disc.files[0].clone();
+            disc.files = vec![file; count];
+        }
+    };
+    parse_with_disc_2(with_files(MAX_DISC_FILES)).unwrap();
+
+    let e = parse_with_disc_2(with_files(MAX_DISC_FILES + 1)).unwrap_err();
+    assert!(
+        e.to_string().contains(&format!("Disc 2 lists {} files", MAX_DISC_FILES + 1)),
         "{e}"
     );
 }

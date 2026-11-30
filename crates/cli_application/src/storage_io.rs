@@ -279,6 +279,94 @@ pub fn write_via_temp<E>(
 where
     E: From<io::Error> + From<CliError>,
 {
+    let tmp = create_temp(final_path)?;
+    let tmp = write_buffered(tmp, buffer_size, write)?;
+    persist(tmp, final_path, existing)
+}
+
+/// [`write_via_temp`] for data split across several files: `parts` gives
+/// each file's final path and length in bytes, in order.
+///
+/// `write` gets a `BufWriter` over a [`SplitWriter`], which fills each
+/// temp file with its length before moving to the next. Once `write`
+/// returns `Ok` and every file has its full length, the temp files are
+/// renamed in order. If a rename fails, the files renamed before it stay;
+/// the rest are deleted, as are all of them on any earlier error.
+///
+/// # Errors
+///
+/// Returns `write`'s error; `CliError::DataIntegrity` if `write` wrote
+/// fewer bytes than the parts add up to, or an I/O error of kind
+/// `InvalidData` if it wrote more; or [`write_via_temp`]'s errors for any
+/// of the files.
+pub fn write_split_via_temp<E>(
+    parts: &[(PathBuf, u64)],
+    existing: ExistingFile,
+    buffer_size: usize,
+    write: impl FnOnce(&mut BufWriter<SplitWriter>) -> Result<(), E>,
+) -> Result<(), E>
+where
+    E: From<io::Error> + From<CliError>,
+{
+    let files = parts
+        .iter()
+        .map(|(path, len)| Ok((create_temp(path)?, *len)))
+        .collect::<io::Result<Vec<_>>>()?;
+    let split = write_buffered(SplitWriter { files, current: 0 }, buffer_size, write)?;
+    if let Some((tmp, left)) = split.files.iter().find(|(_, left)| *left > 0) {
+        return Err(CliError::DataIntegrity(format!(
+            "{} was {left} bytes short",
+            tmp.path().display()
+        )).into());
+    }
+    for ((tmp, _), (final_path, _)) in split.files.into_iter().zip(parts) {
+        persist::<E>(tmp, final_path, existing)?;
+    }
+    Ok(())
+}
+
+/// Writes across a list of temp files, filling each with its length before
+/// moving to the next. See [`write_split_via_temp`].
+#[derive(Debug)]
+pub struct SplitWriter {
+    /// Each temp file, with the bytes it still needs.
+    files: Vec<(NamedTempFile, u64)>,
+    /// The file being written.
+    current: usize,
+}
+
+impl Write for SplitWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        //Files that are full, including any of length 0, are skipped.
+        while let Some((_, 0)) = self.files.get(self.current) {
+            self.current += 1;
+        }
+        let Some((file, left)) = self.files.get_mut(self.current) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "more data than the files' lengths add up to",
+            ));
+        };
+        /*A u64 that doesn't fit in usize is larger than buf, so min picks
+        buf's length.*/
+        let len = usize::try_from(*left).map_or(buf.len(), |left| left.min(buf.len()));
+        //len is at most buf's length, so this is all of the slice it names.
+        let written = file.write(buf.get(..len).unwrap_or(buf))?;
+        *left -= written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.files.iter_mut().try_for_each(|(file, _)| file.flush())
+    }
+}
+
+/// Creates the temp file that [`write_via_temp`] writes `final_path`
+/// through, in the same folder.
+fn create_temp(final_path: &Path) -> io::Result<NamedTempFile> {
     /*The temp file has to be on the same file system as final_path for the
     rename to replace it in one step.*/
     let dir = parent_dir(final_path);
@@ -294,9 +382,7 @@ where
         std::os::unix::fs::PermissionsExt::from_mode(0o666)
     );
 
-    let tmp = builder.tempfile_in(dir)?;
-    let tmp = write_buffered(tmp, buffer_size, write)?;
-    persist(tmp, final_path, existing)
+    builder.tempfile_in(dir)
 }
 
 /// What a write does when its final path already exists.
@@ -1276,6 +1362,42 @@ mod tests {
         );
         assert_eq!(fs::read(&path).unwrap(), b"old");
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn split_data_fills_each_file_with_its_length() {
+        let tmp = TempDir::new().unwrap();
+        let parts = |lengths: &[u64]| -> Vec<(PathBuf, u64)> {
+            lengths.iter().enumerate()
+                .map(|(i, &len)| (tmp.path().join(format!("{i}.bin")), len))
+                .collect()
+        };
+        // A file of length 0, and a write that spans two files, with a
+        // buffer smaller than the data.
+        write_split_via_temp::<CliError>(
+            &parts(&[3, 0, 4]),
+            ExistingFile::Refuse,
+            2,
+            |writer| Ok(writer.write_all(b"abcdefg")?),
+        ).unwrap();
+        let read = |i: usize| fs::read(tmp.path().join(format!("{i}.bin"))).unwrap();
+        assert_eq!((read(0), read(1), read(2)), (b"abc".to_vec(), Vec::new(), b"defg".to_vec()));
+
+        // Too little data or too much: nothing is written.
+        let new = parts(&[3, 4]).into_iter()
+            .map(|(path, len)| (path.with_extension("new"), len))
+            .collect::<Vec<_>>();
+        let split = |data: &[u8]| write_split_via_temp::<CliError>(
+            &new, ExistingFile::Refuse, 64, |writer| Ok(writer.write_all(data)?),
+        );
+        let short = split(b"abc");
+        assert!(matches!(short, Err(CliError::DataIntegrity(_))), "{short:?}");
+        let long = split(b"abcdefgh");
+        assert!(
+            matches!(&long, Err(CliError::IoError(e)) if e.kind() == io::ErrorKind::InvalidData),
+            "{long:?}"
+        );
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 3);
     }
 
     /*The file appears while the data is written, after any check made

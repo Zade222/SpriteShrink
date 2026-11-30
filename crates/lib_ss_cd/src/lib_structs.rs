@@ -39,6 +39,12 @@ pub const SSMD_UID: u16 = 0xd541;
 /// rejects a manifest that claims more, before anything is sized from it.
 pub const MAX_DISC_SECTORS: u64 = 549_150;
 
+/// The most files a disc's CUE sheet may list: a CD has at most 99
+/// tracks, and Redump gives each its own file. Parsing a sheet and reading
+/// an archive both reject more, so extraction never opens more files than
+/// this for one disc.
+pub const MAX_DISC_FILES: usize = 99;
+
 /// The most sectors one audio block may hold. The compressor writes 16; the
 /// rest is room to change that without a format change. Decoding an audio
 /// block never produces more than this many sectors of audio.
@@ -90,42 +96,72 @@ impl Display for CueSheet {
         let is_gdrom = tracks()
             .any(|track| track.area == DiscArea::HighDensity);
         if is_gdrom {
-            writeln!(f, "REM SINGLE-DENSITY AREA")?;
+            cue_line!(f, "REM SINGLE-DENSITY AREA")?;
         }
         let mut area = DiscArea::SingleDensity;
+        let mut session = 0;
 
         for file in &self.files {
-            /*The marker goes before the FILE line when the area starts with
-            the file, as Redump's sheets have it.*/
-            if let Some(first) = file.tracks.first()
-                && first.area != area
-            {
-                writeln!(f, "REM HIGH-DENSITY AREA")?;
-                area = first.area;
+            if file.tracks.is_empty() {
+                cue_line!(f, "FILE \"{}\" BINARY", file.name)?;
             }
-            writeln!(f, "FILE \"{}\" BINARY", file.name)?;
-
-            for track in &file.tracks {
-                if track.area != area {
-                    writeln!(f, "REM HIGH-DENSITY AREA")?;
-                    area = track.area;
+            for (position, track) in file.tracks.iter().enumerate() {
+                /*A new session or area is marked before the FILE line when
+                it starts with the file, as Redump's sheets have it, and
+                before the TRACK line otherwise.*/
+                write_track_markers(f, track, &mut session, &mut area)?;
+                if position == 0 {
+                    cue_line!(f, "FILE \"{}\" BINARY", file.name)?;
                 }
-                writeln!(f, "  TRACK {:02} {}", track.number, track.track_type)?;
+
+                cue_line!(f, "  TRACK {:02} {}", track.number, track.track_type)?;
                 if track.pregap > 0 {
                     let gap = MsfTime::from_total_frames(track.pregap);
-                    writeln!(f, "    PREGAP {gap}")?;
+                    cue_line!(f, "    PREGAP {gap}")?;
                 }
                 for index in &track.indices {
-                    writeln!(f, "    INDEX {:02} {}", index.number, index.position)?;
+                    cue_line!(f, "    INDEX {:02} {}", index.number, index.position)?;
                 }
                 if track.postgap > 0 {
                     let gap = MsfTime::from_total_frames(track.postgap);
-                    writeln!(f, "    POSTGAP {gap}")?;
+                    cue_line!(f, "    POSTGAP {gap}")?;
+                }
+                if track.session.lead_out > 0 {
+                    let lead_out = MsfTime::from_total_frames(track.session.lead_out);
+                    cue_line!(f, "REM LEAD-OUT {lead_out}")?;
                 }
             }
         }
         Ok(())
     }
+}
+
+/// Writes the lines that come before `track` when it starts a session
+/// (`REM SESSION`, then any `REM LEAD-IN` and `REM PREGAP`) or the GD-ROM's
+/// high-density area, and moves `session` and `area` on to the track's.
+fn write_track_markers(
+    f: &mut Formatter<'_>,
+    track: &Track,
+    session: &mut u8,
+    area: &mut DiscArea,
+) -> fmt::Result {
+    if track.session.number > 0 && track.session.number != *session {
+        *session = track.session.number;
+        cue_line!(f, "REM SESSION {:02}", track.session.number)?;
+        if track.session.lead_in > 0 {
+            let lead_in = MsfTime::from_total_frames(track.session.lead_in);
+            cue_line!(f, "REM LEAD-IN {lead_in}")?;
+        }
+        if track.session.pregap > 0 {
+            let pregap = MsfTime::from_total_frames(track.session.pregap);
+            cue_line!(f, "REM PREGAP {pregap}")?;
+        }
+    }
+    if track.area == DiscArea::HighDensity && *area != DiscArea::HighDensity {
+        *area = DiscArea::HighDensity;
+        cue_line!(f, "REM HIGH-DENSITY AREA")?;
+    }
+    Ok(())
 }
 
 
@@ -190,6 +226,39 @@ pub struct DiscTrack {
     /// the CUE sheet's POSTGAP command. 0 when it has none.
     pub postgap: u32,
     pub area: DiscArea,
+    pub session: TrackSession,
+}
+
+
+/// The session a track is in, and the gaps between sessions, from the CUE
+/// sheet's `REM SESSION`, `REM LEAD-IN`, `REM PREGAP` and `REM LEAD-OUT`
+/// lines. A multi-session disc, such as an Enhanced CD, has its audio in
+/// the first session and its data in the second.
+///
+/// The times are stored as the sheet gives them, and what they mean
+/// depends on its layout. On a sheet with a file per track, as Redump
+/// and `DiscImageCreator` write them, each is a length, and the gaps aren't
+/// in the files. On a single-file sheet, as `IsoBuster` and `ImgBurn` write
+/// them, `REM LEAD-OUT` is the time at which the lead-out starts, and the
+/// file may hold padding for the gap. So a disc with sessions is only
+/// extracted in its original layout: see [`DiscManifest::keeps_layout`].
+#[derive(
+    Clone, Copy, Debug, Decode, Default, Deserialize, Encode, Eq, PartialEq,
+    Serialize
+)]
+pub struct TrackSession {
+    /// The session's number, from 1; 0 when the sheet has no `REM SESSION`
+    /// lines.
+    pub number: u8,
+    /// The `REM LEAD-IN` before the session, in sectors, on its first
+    /// track; 0 when there is none or it is 00:00:00.
+    pub lead_in: u32,
+    /// The `REM PREGAP` before the session, in sectors, on its first
+    /// track; 0 when there is none or it is 00:00:00.
+    pub pregap: u32,
+    /// The `REM LEAD-OUT` after the session, in sectors, on its last
+    /// track; 0 when there is none or it is 00:00:00.
+    pub lead_out: u32,
 }
 
 
@@ -234,6 +303,50 @@ pub struct DiscManifest<H> {
     pub integrity_hash: u64,
 }
 
+
+impl<H> DiscManifest<H> {
+    /// Whether the disc is a GD-ROM: a track of its file layout is in the
+    /// high-density area. False for archives without a layout, which
+    /// predate GD-ROM support.
+    #[must_use]
+    pub fn is_gdrom(&self) -> bool {
+        self.files.iter()
+            .flat_map(|file| &file.tracks)
+            .any(|track| track.area == DiscArea::HighDensity)
+    }
+
+    /// Whether the disc must be extracted in its original file layout,
+    /// never joined: a GD-ROM, or a disc whose sheet has session lines.
+    /// See [`keeps_layout`].
+    #[must_use]
+    pub fn keeps_layout(&self) -> bool {
+        keeps_layout(self.files.iter().flat_map(|file| &file.tracks)
+            .map(|track| (track.area, track.session)))
+    }
+}
+
+impl CueSheet {
+    /// [`DiscManifest::keeps_layout`] for a parsed sheet, so compression
+    /// can check that the disc's files can be written back.
+    #[must_use]
+    pub fn keeps_layout(&self) -> bool {
+        keeps_layout(self.files.iter().flat_map(|file| &file.tracks)
+            .map(|track| (track.area, track.session)))
+    }
+}
+
+/// Whether a disc with these tracks (each one's area and session) must
+/// keep its original file layout.
+///
+/// A joined GD-ROM sheet isn't known to work in any emulator. The session
+/// times mean different things in a single-file sheet and a sheet with a
+/// file per track (see [`TrackSession`]), so they can't be carried from
+/// one layout to the other.
+fn keeps_layout(mut tracks: impl Iterator<Item = (DiscArea, TrackSession)>) -> bool {
+    tracks.any(|(area, session)| {
+        area == DiscArea::HighDensity || session.number > 0
+    })
+}
 
 impl<H: Copy + Eq> DiscManifest<H> {
     pub fn build_stream_info(
@@ -1160,6 +1273,7 @@ pub struct Track {
     /// POSTGAP length in sectors; 0 when the sheet gives none.
     pub postgap: u32,
     pub area: DiscArea,
+    pub session: TrackSession,
 }
 
 
