@@ -31,6 +31,8 @@ const V2_VERSION: u32 = 0x0002_0000;
 /// Written by the CLI at format version 2.1 (`file_version` `0x0002_0001`),
 /// the first whose disc manifests store the CUE sheet's file layout. Made
 /// from the same inputs as v2, so the hashes below apply to both.
+/// `disc.ssmd` was written again when 2.1's manifests gained each track's
+/// session, before any release wrote 2.1.
 const V2_1_DIR: &str = "v2.1";
 const V2_1_VERSION: u32 = 0x0002_0001;
 
@@ -120,14 +122,20 @@ fn v2_ssmc_archive_extracts() {
     }
 }
 
-/// Extracts the disc in `version_dir`'s SSMD archive and checks it and
-/// the CUE sheet rebuilt for it.
-fn assert_ssmd_extracts(version_dir: &str, version: u32) {
+/// Extracts the disc in `version_dir`'s SSMD archive, with `extra_args`,
+/// and checks it and the CUE sheet rebuilt for it.
+fn assert_ssmd_extracts(version_dir: &str, version: u32, extra_args: &[&str]) {
     let archive = compat_path(version_dir, "disc.ssmd");
     assert_file_version(&archive, version);
     let out = TempDir::new().unwrap();
 
-    extract(&archive, out.path(), "1");
+    let mut args = vec![
+        "-i", archive.to_str().unwrap(),
+        "-o", out.path().to_str().unwrap(),
+        "-e", "1",
+    ];
+    args.extend_from_slice(extra_args);
+    run_cli(&args);
 
     let (name, sha512) = V2_DISC;
     assert_extracted(out.path(), name, sha512);
@@ -146,9 +154,11 @@ fn assert_ssmd_extracts(version_dir: &str, version: u32) {
     }
 }
 
+/// With `--split-bins`, as 2.0 manifests have no file layout to split
+/// by: the disc is extracted as one BIN all the same.
 #[test]
 fn v2_ssmd_archive_extracts() {
-    assert_ssmd_extracts(V2_DIR, V2_VERSION);
+    assert_ssmd_extracts(V2_DIR, V2_VERSION, &["--split-bins"]);
 }
 
 #[test]
@@ -166,7 +176,7 @@ fn v2_1_ssmc_archive_extracts() {
 
 #[test]
 fn v2_1_ssmd_archive_extracts() {
-    assert_ssmd_extracts(V2_1_DIR, V2_1_VERSION);
+    assert_ssmd_extracts(V2_1_DIR, V2_1_VERSION, &[]);
 }
 
 /// Extracting a truncated copy of `archive` has to fail with the CLI's

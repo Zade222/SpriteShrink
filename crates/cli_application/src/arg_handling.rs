@@ -231,6 +231,16 @@ pub struct Args {
     pub progress: bool,
 
     #[arg(
+        long,
+        help_heading = "Behavior and Output Control",
+        default_value_t = false,
+        help = "Extracts each CD as the files it was compressed from,\nwith \
+        their original names, instead of one BIN. GD-ROMs\nand discs with \
+        sessions are always extracted this way."
+    )]
+    pub split_bins: bool,
+
+    #[arg(
         short,
         long,
         help_heading = "Behavior and Output Control",
@@ -306,6 +316,7 @@ fn given_on_command_line(matches: &ArgMatches, name: &str) -> bool {
 ///   [`archive_path`]) already exists and `--force` isn't set, or `-o`
 ///   has no file name.
 /// - `--mode optical` with `--list`, `--extract` or `--metadata`.
+/// - `--split-bins` without `--extract`.
 /// - Extraction with more than one input path.
 /// - An extraction range (`-e`) that isn't a list or range of numbers.
 /// - An extraction output path that exists and isn't a directory.
@@ -344,6 +355,12 @@ pub fn validate_args(
         ));
     }
 
+
+    if args.split_bins && args.extract.is_none() {
+        return Err(CliError::ConflictingArguments(
+            "--split-bins only applies to extraction (-e).".to_string(),
+        ));
+    }
 
     //Extraction Mode ROM Index Validation
     if let Some(rom_range) = &args.extract {
@@ -694,7 +711,7 @@ mod tests {
     #[test]
     fn each_documented_rejection_is_made() {
         let inputs = Inputs::new();
-        let cases: [Rejection; 15] = [
+        let cases: [Rejection; 16] = [
             (
                 "compression output exists",
                 &["-i", "{sub}", "-o", "{old.ssmc}"],
@@ -713,6 +730,11 @@ mod tests {
             (
                 "optical with metadata",
                 &["-i", "{old.ssmc}", "-m", "--mode", "optical"],
+                |e| matches!(e, CliError::ConflictingArguments(_)),
+            ),
+            (
+                "split BINs without extraction",
+                &["-i", "{old.ssmc}", "-l", "--split-bins"],
                 |e| matches!(e, CliError::ConflictingArguments(_)),
             ),
             (

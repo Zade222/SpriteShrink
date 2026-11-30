@@ -290,6 +290,7 @@ pub fn disc_files(
                     pregap: track.pregap,
                     postgap: track.postgap,
                     area: track.area,
+                    session: track.session,
                 })
                 .collect(),
         })

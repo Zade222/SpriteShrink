@@ -189,6 +189,7 @@ Here's a quick reference for the main arguments:
 |            | `--low-memory`        | Forces low-memory mode by using an on disk cache for temporarily storing data. Can adversely affect application performance. | `false`       |
 | `-f`       | `--force`             | Replaces output files that already exist (the archive, or extracted files) and creates the output directory if it doesn't exist. | `false`       |
 | `-p`       | `--progress`          | Shows progress bars while compressing or extracting, unless `--quiet` is set.            | `false`       |
+|            | `--split-bins`        | Extracts each CD as the files it was compressed from, with their original names, instead of one BIN. GD-ROMs and discs with sessions are always extracted this way. | `false`       |
 | `-q`       | `--quiet`             | Activates quiet mode, suppressing non-essential output.                                  | `false`       |
 | `-h`       | `--help`              | Prints comprehensive help information and exits.                                         | N/A           |
 |            | `--disable-logging`   | Disables logging messages to log file.                                                   | `false`       |

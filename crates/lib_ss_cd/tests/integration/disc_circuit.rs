@@ -24,6 +24,7 @@ use sprite_shrink_cd::{
     SubheaderRegistry, SubheaderTable, UserDataStream,
     analyze_and_map_disc, analyze_cue_sheets,
     compress_audio_block, disc_files, generate_cue_string,
+    generate_split_cue_string,
     rebuild_sector_simd, resolve_file_sector_counts, rle_encode_map,
     verify_disc_integrity, write_disc,
 };
@@ -985,6 +986,55 @@ fn a_gdrom_keeps_its_areas_and_gaps() {
          \x20 TRACK 05 MODE1/2352\n\
          \x20   PREGAP 00:02:00\n\
          \x20   INDEX 01 00:14:00\n"
+            .replace('\n', "\r\n")
+    );
+}
+
+/// An Enhanced CD as Redump stores it: audio in session 1, data in
+/// session 2, with the gap between them only on REM lines.
+const TWO_SESSION_CUE: &str = r#"REM SESSION 01
+FILE "track01.bin" BINARY
+  TRACK 01 AUDIO
+    INDEX 01 00:00:00
+REM LEAD-OUT 01:30:00
+REM SESSION 02
+REM LEAD-IN 01:00:00
+REM PREGAP 00:02:00
+FILE "track02.bin" BINARY
+  TRACK 02 MODE1/2352
+    INDEX 01 00:00:00
+"#;
+
+#[test]
+fn a_second_session_s_data_keeps_its_addresses_after_the_gap() {
+    // Session 2 starts after session 1's 300 sectors and the lead-out,
+    // lead-in and pregap: 300 + 6750 + 4500 + 150. Its headers hold that
+    // address plus the 150-sector lead-in, as on the disc.
+    const SESSION_2_LBA: u32 = 300 + 6750 + 4500 + 150;
+    let data: Vec<u8> = (0..300)
+        .flat_map(|k| {
+            numbered_sector(SESSION_2_LBA + k + LEAD_IN, SectorType::Mode1, [0; 8])
+        })
+        .collect();
+    let pcm = image(300, |i| audio(30_000 + i));
+    let disc = archive_files(
+        vec![("track01.bin", pcm), ("track02.bin", data)],
+        TWO_SESSION_CUE,
+    );
+
+    // The data is stored as data, not as exceptions, with the jump in its
+    // headers recorded where the joined image reaches it.
+    assert_eq!(disc.manifest.lba_map, [(300, SESSION_2_LBA + LEAD_IN - 300)]);
+    assert!(
+        disc.manifest.disc_exception_index.is_empty(),
+        "{:?}",
+        disc.manifest.disc_exception_index
+    );
+    assert_reads_back(&disc);
+    assert!(disc.manifest.keeps_layout());
+    assert_eq!(
+        generate_split_cue_string(&disc.manifest).unwrap(),
+        TWO_SESSION_CUE.replace('\n', "\r\n")
     );
 }
 

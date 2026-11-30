@@ -10,6 +10,14 @@
 //! are opened, locked and read, and a host such as an emulator may not read
 //! from files at all.
 
+/// `writeln!` ending the line with CRLF, the line ending CUE sheets use:
+/// CDRWIN, which the format comes from, and Redump write it.
+macro_rules! cue_line {
+    ($dst:expr, $($arg:tt)*) => {
+        write!($dst, "{}\r\n", format_args!($($arg)*))
+    };
+}
+
 mod analyze;
 pub use analyze::{
     FileSizeProvider, analyze_cue_sheets, resolve_file_sector_counts
@@ -20,7 +28,7 @@ pub use analyze::analyze_data_sector;
 
 mod cue_gen;
 pub use cue_gen::{
-    generate_cue_string
+    generate_cue_string, generate_split_cue_string
 };
 
 mod cue_parser;
@@ -45,9 +53,9 @@ pub use lib_error_handling::SpriteShrinkCDError;
 
 mod lib_structs;
 pub use lib_structs::{
-    MAX_AUDIO_BLOCK_SECTORS, MAX_DISC_SECTORS, NO_COLLECTION, SSMD_UID,
+    MAX_AUDIO_BLOCK_SECTORS, MAX_DISC_FILES, MAX_DISC_SECTORS, NO_COLLECTION, SSMD_UID,
     CueSheet, ContentBlock, DataChunkLayout, DiscArea, DiscFile, DiscIndex,
-    DiscManifest, DiscTrack, TrackType,
+    DiscManifest, DiscTrack, TrackSession, TrackType,
     ExceptionInfo, ExceptionRegistry, ExceptionTable, ExceptionType,
     DiscReconstructor, ParsedSSMD, RleSectorMap, SectorMap, SectorType,
     SSMDFormatData, SSMDIndices, SSMDTocEntry, SubHeaderEntry,

@@ -33,6 +33,11 @@ fn stdout_of(args: &[&str]) -> String {
 }
 
 /// Extracts file 1 of `archive` into `out_dir`.
+/// `sheet` with CRLF line endings, as extracted CUE sheets have them.
+fn crlf(sheet: &str) -> String {
+    sheet.replace('\n', "\r\n")
+}
+
 fn extract_first(archive: &Path, out_dir: &Path) {
     fs::create_dir_all(out_dir).unwrap();
     run_cli(&[
@@ -804,7 +809,7 @@ fn an_audio_only_disc_is_archived_and_extracted() {
 
     let extracted = fs::read(out_dir.join("disc.bin")).unwrap();
     assert_bytes_eq(&extracted, &image, "disc.bin");
-    assert_eq!(fs::read_to_string(out_dir.join("disc.cue")).unwrap(), cue);
+    assert_eq!(fs::read_to_string(out_dir.join("disc.cue")).unwrap(), crlf(cue));
 
     // Again without -f: both files are there, and both are named.
     let printed = failure_output(&[
@@ -818,26 +823,171 @@ fn an_audio_only_disc_is_archived_and_extracted() {
     );
 }
 
+/// An Enhanced CD: audio in the first session, data in the second, each
+/// in its own file.
+const TWO_SESSION_CUE: &str = "REM SESSION 01\n\
+    FILE \"track1.bin\" BINARY\n\
+    \x20 TRACK 01 AUDIO\n\
+    \x20   INDEX 01 00:00:00\n\
+    REM LEAD-OUT 01:30:00\n\
+    REM SESSION 02\n\
+    REM LEAD-IN 01:00:00\n\
+    REM PREGAP 00:02:00\n\
+    FILE \"track2.bin\" BINARY\n\
+    \x20 TRACK 02 MODE2/2352\n\
+    \x20   INDEX 01 00:00:00\n";
+
 #[test]
-fn a_disc_in_two_files_is_extracted_as_one() {
+fn a_disc_in_two_files_is_extracted_joined_or_as_its_files() {
     let tmp = TempDir::new().unwrap();
     let input_dir = tmp.path().join("input");
-    let out_dir = tmp.path().join("extract");
-    let archive = tmp.path().join("split.ssmd");
+    let joined_dir = tmp.path().join("joined");
+    let split_dir = tmp.path().join("split");
+    let archive = tmp.path().join("two.ssmd");
     fs::create_dir_all(&input_dir).unwrap();
-    fs::create_dir_all(&out_dir).unwrap();
 
     let data = vec![0_u8; 150 * 2352];
     let audio = tiled_bytes(0xA0D1_0002, 150 * 2352);
     fs::write(input_dir.join("track1.bin"), &data).unwrap();
     fs::write(input_dir.join("track2.bin"), &audio).unwrap();
+    let cue = "FILE \"track1.bin\" BINARY\n\
+               \x20 TRACK 01 MODE2/2352\n\
+               \x20   INDEX 01 00:00:00\n\
+               FILE \"track2.bin\" BINARY\n\
+               \x20 TRACK 02 AUDIO\n\
+               \x20   INDEX 01 00:00:00\n";
+    fs::write(input_dir.join("disc.cue"), cue).unwrap();
+
+    run_cli(&[
+        "--mode", "optical",
+        "-i", input_dir.to_str().unwrap(),
+        "-o", archive.to_str().unwrap(),
+    ]);
+
+    extract_first(&archive, &joined_dir);
+    let joined = [data.clone(), audio.clone()].concat();
+    let extracted = fs::read(joined_dir.join("disc.bin")).unwrap();
+    assert_bytes_eq(&extracted, &joined, "disc.bin");
+    assert_eq!(
+        fs::read_to_string(joined_dir.join("disc.cue")).unwrap(),
+        crlf(
+            "FILE \"disc.bin\" BINARY\n\
+             \x20 TRACK 01 MODE2/2352\n\
+             \x20   INDEX 01 00:00:00\n\
+             \x20 TRACK 02 AUDIO\n\
+             \x20   INDEX 01 00:02:00\n"
+        )
+    );
+
+    fs::create_dir_all(&split_dir).unwrap();
+    run_cli(&[
+        "-i", archive.to_str().unwrap(),
+        "-o", split_dir.to_str().unwrap(),
+        "-e", "1",
+        "--split-bins",
+    ]);
+    for (name, original) in [("track1.bin", &data), ("track2.bin", &audio)] {
+        assert_bytes_eq(&fs::read(split_dir.join(name)).unwrap(), original, name);
+    }
+    assert_eq!(fs::read_to_string(split_dir.join("disc.cue")).unwrap(), crlf(cue));
+    assert!(!split_dir.join("disc.bin").exists());
+}
+
+/// A GD-ROM sheet with its area markers.
+const GDROM_CUE: &str = "REM SINGLE-DENSITY AREA\n\
+    FILE \"track1.bin\" BINARY\n\
+    \x20 TRACK 01 MODE1/2352\n\
+    \x20   INDEX 01 00:00:00\n\
+    REM HIGH-DENSITY AREA\n\
+    FILE \"track3.bin\" BINARY\n\
+    \x20 TRACK 03 MODE1/2352\n\
+    \x20   INDEX 01 00:00:00\n";
+
+/// GD-ROMs and discs with sessions are split without `--split-bins`: a
+/// joined GD-ROM isn't known to work in any emulator, and session times
+/// mean different things in a joined sheet. Both discs here have a
+/// `track1.bin`, which a valid archive allows, so they can't be extracted
+/// into one folder.
+#[test]
+fn gdroms_and_discs_with_sessions_are_always_extracted_as_their_files() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("discs.ssmd");
+    let discs = [
+        ("gdrom", GDROM_CUE, [("track1.bin", 150), ("track3.bin", 300)]),
+        ("enhanced", TWO_SESSION_CUE, [("track1.bin", 150), ("track2.bin", 150)]),
+    ];
+    let mut inputs = Vec::new();
+    for (title, cue, files) in discs {
+        let dir = tmp.path().join(title);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("{title}.cue")), cue).unwrap();
+        for (name, sectors) in files {
+            fs::write(dir.join(name), vec![0_u8; sectors * 2352]).unwrap();
+        }
+        inputs.push(dir);
+    }
+
+    run_cli(&[
+        "--mode", "optical",
+        "-i", inputs[0].to_str().unwrap(),
+        "-i", inputs[1].to_str().unwrap(),
+        "-o", archive.to_str().unwrap(),
+    ]);
+
+    let together = tmp.path().join("together");
+    fs::create_dir_all(&together).unwrap();
+    let printed = failure_output(&[
+        "-i", archive.to_str().unwrap(),
+        "-o", together.to_str().unwrap(),
+        "-e", "1-2",
+    ]);
+    assert!(
+        printed.contains("extract each disc into its own folder")
+            && !printed.contains("damaged"),
+        "output:\n{printed}"
+    );
+
+    // Discs are numbered in name order.
+    for (title, cue, files) in discs {
+        let index = if title == "enhanced" { "1" } else { "2" };
+        let out_dir = tmp.path().join(format!("{title}_out"));
+        fs::create_dir_all(&out_dir).unwrap();
+        run_cli(&[
+            "-i", archive.to_str().unwrap(),
+            "-o", out_dir.to_str().unwrap(),
+            "-e", index,
+        ]);
+        for (name, sectors) in files {
+            assert_bytes_eq(
+                &fs::read(out_dir.join(name)).unwrap(),
+                &vec![0_u8; sectors * 2352],
+                name,
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(out_dir.join(format!("{title}.cue"))).unwrap(),
+            crlf(cue),
+            "{title}"
+        );
+    }
+}
+
+/// A FILE name with a folder in it is read when compressing, but can't be
+/// written back as it was: such a CD is only extracted joined, and such a
+/// GD-ROM isn't archived.
+#[test]
+fn a_file_name_with_a_folder_rules_out_extracting_the_disc_split() {
+    let tmp = TempDir::new().unwrap();
+    let input_dir = tmp.path().join("input");
+    let out_dir = tmp.path().join("extract");
+    let archive = tmp.path().join("nested.ssmd");
+    fs::create_dir_all(input_dir.join("tracks")).unwrap();
+    let image = vec![0_u8; 150 * 2352];
+    fs::write(input_dir.join("tracks/disc.bin"), &image).unwrap();
     fs::write(
         input_dir.join("disc.cue"),
-        "FILE \"track1.bin\" BINARY\n\
+        "FILE \"tracks/disc.bin\" BINARY\n\
          \x20 TRACK 01 MODE2/2352\n\
-         \x20   INDEX 01 00:00:00\n\
-         FILE \"track2.bin\" BINARY\n\
-         \x20 TRACK 02 AUDIO\n\
          \x20   INDEX 01 00:00:00\n",
     )
     .unwrap();
@@ -847,19 +997,40 @@ fn a_disc_in_two_files_is_extracted_as_one() {
         "-i", input_dir.to_str().unwrap(),
         "-o", archive.to_str().unwrap(),
     ]);
-    extract_first(&archive, &out_dir);
-
-    let joined = [data, audio].concat();
-    let extracted = fs::read(out_dir.join("disc.bin")).unwrap();
-    assert_bytes_eq(&extracted, &joined, "disc.bin");
-    assert_eq!(
-        fs::read_to_string(out_dir.join("disc.cue")).unwrap(),
-        "FILE \"disc.bin\" BINARY\n\
-         \x20 TRACK 01 MODE2/2352\n\
-         \x20   INDEX 01 00:00:00\n\
-         \x20 TRACK 02 AUDIO\n\
-         \x20   INDEX 01 00:02:00\n"
+    fs::create_dir_all(&out_dir).unwrap();
+    let printed = failure_output(&[
+        "-i", archive.to_str().unwrap(),
+        "-o", out_dir.to_str().unwrap(),
+        "-e", "1",
+        "--split-bins",
+    ]);
+    assert!(
+        printed.contains("can't be extracted as its original files")
+            && printed.contains("without --split-bins"),
+        "output:\n{printed}"
     );
+    assert_eq!(fs::read_dir(&out_dir).unwrap().count(), 0);
+
+    extract_first(&archive, &out_dir);
+    assert_bytes_eq(&fs::read(out_dir.join("disc.bin")).unwrap(), &image, "disc.bin");
+
+    // A GD-ROM is only extracted as its files, so one whose names can't be
+    // written back is refused before it's compressed.
+    let gdrom = GDROM_CUE.replace("track3.bin", "tracks/disc.bin");
+    fs::write(input_dir.join("disc.cue"), gdrom).unwrap();
+    fs::write(input_dir.join("track1.bin"), vec![0_u8; 150 * 2352]).unwrap();
+    let gdrom_archive = tmp.path().join("gdrom.ssmd");
+    let printed = failure_output(&[
+        "--mode", "optical",
+        "-i", input_dir.to_str().unwrap(),
+        "-o", gdrom_archive.to_str().unwrap(),
+    ]);
+    assert!(
+        printed.contains("can't be archived")
+            && printed.contains("only extracted as their original files"),
+        "output:\n{printed}"
+    );
+    assert!(!gdrom_archive.exists());
 }
 
 #[test]
@@ -948,21 +1119,16 @@ fn discs_from_different_folders_read_their_own_bin_files() {
 /// The only CLI test of a CUE sheet the parser refuses, so it also covers
 /// parse errors in general stopping the run.
 #[test]
-fn a_multi_session_disc_is_refused_before_anything_is_written() {
+fn a_cue_sheet_the_parser_refuses_stops_the_run_before_anything_is_written() {
     let tmp = TempDir::new().unwrap();
     let input_dir = tmp.path().join("input");
     let archive = tmp.path().join("disc.ssmd");
     write_blank_disc(&input_dir, "disc", 300);
-    fs::write(input_dir.join("extra.bin"), vec![0_u8; 300 * 2352]).unwrap();
     fs::write(
         input_dir.join("disc.cue"),
-        "REM SESSION 01\n\
+        "REM SESSION 02\n\
          FILE \"disc.bin\" BINARY\n\
          \x20 TRACK 01 MODE2/2352\n\
-         \x20   INDEX 01 00:00:00\n\
-         REM SESSION 02\n\
-         FILE \"extra.bin\" BINARY\n\
-         \x20 TRACK 02 MODE2/2352\n\
          \x20   INDEX 01 00:00:00\n",
     )
     .unwrap();
@@ -973,7 +1139,7 @@ fn a_multi_session_disc_is_refused_before_anything_is_written() {
         "-o", archive.to_str().unwrap(),
     ]);
     assert!(
-        printed.contains("Multi-session discs aren't supported yet"),
+        printed.contains("The session lines are out of order"),
         "output:\n{printed}"
     );
     assert!(!archive.exists());

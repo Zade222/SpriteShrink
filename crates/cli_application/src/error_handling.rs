@@ -96,12 +96,21 @@ pub enum CliError {
     archive may be damaged.")]
     ClashingNames(String),
 
+    #[error("Two files would be written to one name: {0}. A disc's \
+    original files can share names with another disc's; extract each disc \
+    into its own folder, one -e at a time.")]
+    ClashingDiscFiles(String),
+
     #[error("These files are already in the output folder:\n{0}\nUse \
     --force to replace them.")]
     FilesExist(String),
 
     #[error("{0} can't be archived. {1}")]
     UnusableName(String, String),
+
+    #[error("{disc} can't be extracted as its original files. {reason} \
+    {hint}")]
+    UnsplittableDisc { disc: String, reason: String, hint: &'static str },
 
     #[error("This operation requires at least two input files.")]
     NotEnoughFiles,

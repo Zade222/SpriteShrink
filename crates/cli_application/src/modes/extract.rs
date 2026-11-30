@@ -21,7 +21,7 @@ use std::{
 use bitcode::Decode;
 use serde::{Deserialize, Serialize};
 use tracing::{
-    debug
+    debug, info
 };
 
 use sprite_shrink::{
@@ -34,8 +34,8 @@ use sprite_shrink::{
 
 use sprite_shrink_cd::{
     SSMD_UID,
-    ParsedSSMD,
-    generate_cue_string, write_disc
+    DiscManifest, ParsedSSMD, SSMDTocEntry,
+    generate_cue_string, generate_split_cue_string, write_disc
 };
 
 use crate::{
@@ -45,7 +45,7 @@ use crate::{
     progress::{byte_bar, shows_progress},
     storage_io::{
         ArchiveFile, ExistingFile,
-        has_extension, write_via_temp
+        has_extension, write_split_via_temp, write_via_temp
     },
 };
 
@@ -66,6 +66,9 @@ struct EntryPlan {
     names: Vec<String>,
     /// The bytes it writes, from its manifest.
     size: u64,
+    /// Whether it's a disc written as its original files, whose names
+    /// come from its CUE sheet rather than the table of contents.
+    split: bool,
 }
 
 impl EntryPlan {
@@ -91,7 +94,7 @@ impl EntryPlan {
                 names.join(", ")
             )));
         }
-        Ok(Self { number, names, size })
+        Ok(Self { number, names, size, split: false })
     }
 }
 
@@ -109,6 +112,70 @@ fn cue_name(bin_name: &str) -> String {
     }
 }
 
+/// The files a disc is extracted to, with their lengths in bytes: the
+/// files it was compressed from, with their original names, or one BIN
+/// named after the disc, of `size` bytes. Returns whether it's split too.
+///
+/// A disc is split with `split_bins`, or always if it keeps its layout: a
+/// GD-ROM or a disc with sessions (see `DiscManifest::keeps_layout`). A
+/// disc without a file layout, from an archive older than format 2.1,
+/// can't be split.
+///
+/// # Errors
+///
+/// Returns `CliError::UnsplittableDisc` if an original file name can't be
+/// used as a file name, or `CliError::DataIntegrity` if the files' lengths
+/// don't add up to `size`.
+fn disc_parts<H>(
+    manifest: &DiscManifest<H>,
+    entry: &SSMDTocEntry,
+    size: u64,
+    split_bins: bool,
+) -> Result<(Vec<(String, u64)>, bool), CliError> {
+    let joined = || Ok((vec![(entry.filename.clone(), size)], false));
+    let keeps_layout = manifest.keeps_layout();
+    let kind = if manifest.is_gdrom() { "GD-ROMs" } else { "discs with sessions" };
+    if manifest.files.is_empty() {
+        if split_bins {
+            info!(
+                "{}: the archive predates stored file layouts, so the disc \
+                is extracted as one BIN.",
+                entry.filename
+            );
+        }
+        return joined();
+    }
+    if !split_bins && !keeps_layout {
+        return joined();
+    }
+    if keeps_layout && !split_bins {
+        info!("{}: {kind} are extracted as their original files.", entry.filename);
+    }
+
+    let mut parts = Vec::with_capacity(manifest.files.len());
+    for file in &manifest.files {
+        check_entry_name(&file.name).map_err(|err| CliError::UnsplittableDisc {
+            disc: entry.filename.clone(),
+            reason: err.to_string(),
+            hint: if keeps_layout {
+                "GD-ROMs and discs with sessions are only extracted as \
+                their original files."
+            } else {
+                "Extract it without --split-bins to get one BIN."
+            },
+        })?;
+        parts.push((file.name.clone(), u64::from(file.sector_count) * 2352));
+    }
+    let total = parts.iter().fold(0_u64, |total, (_, len)| total.saturating_add(*len));
+    if total != size {
+        return Err(CliError::DataIntegrity(format!(
+            "{}'s files add up to {total} bytes, but the disc is {size}",
+            entry.filename
+        )));
+    }
+    Ok((parts, true))
+}
+
 /// Checks everything extraction will write before it writes anything, and
 /// prints the total size.
 ///
@@ -122,7 +189,9 @@ fn cue_name(bin_name: &str) -> String {
 ///
 /// Returns `ParsingError::InvalidEntryName` (inside
 /// `CliError::SpriteShrinkError`) for an unusable name,
-/// `CliError::ClashingNames` for two entries writing one name, or
+/// `CliError::ClashingDiscFiles` for a name a disc's original files share
+/// with another file, `CliError::ClashingNames` for any other two entries
+/// writing one name, or
 /// `CliError::FilesExist` listing every name already in `out_dir`.
 ///
 /// # Returns
@@ -133,18 +202,27 @@ fn check_plan(
     plans: &[EntryPlan],
     existing: ExistingFile,
 ) -> Result<u64, CliError> {
-    let mut seen: HashMap<String, (usize, &str)> = HashMap::new();
+    let mut seen: HashMap<String, (&EntryPlan, &str)> = HashMap::new();
     for plan in plans {
         for name in &plan.names {
             check_entry_name(name).map_err(SpriteShrinkError::from)?;
             if let Some((other, other_name)) =
-                seen.insert(name.to_lowercase(), (plan.number, name))
+                seen.insert(name.to_lowercase(), (plan, name))
             {
-                return Err(CliError::ClashingNames(format!(
-                    "entry {other} writes {other_name:?} and entry {} \
-                    writes {name:?}",
+                let clash = format!(
+                    "entry {} writes {other_name:?} and entry {} writes \
+                    {name:?}",
+                    other.number,
                     plan.number
-                )));
+                );
+                /*Two discs' original files can share names, such as
+                track01.bin, in a valid archive. Names in the table of
+                contents are unique, so a clash means damage.*/
+                return Err(if plan.split || other.split {
+                    CliError::ClashingDiscFiles(clash)
+                } else {
+                    CliError::ClashingNames(clash)
+                });
             }
         }
     }
@@ -538,21 +616,23 @@ where
         })
     };
     let existing = ExistingFile::from_force(args.force);
-    let plans = disc_indices
-        .iter()
-        .map(|&index| {
-            let (dm, entry) = disc_entry(index)?;
-            let sectors = dm.rle_sector_map.runs.iter().fold(0_u64, |total, run| {
-                total.saturating_add(run.0.into())
-            });
-            EntryPlan::new(
-                index,
-                vec![entry.filename.clone(), cue_name(&entry.filename)],
-                sectors.saturating_mul(2352),
-                entry.uncompressed_size,
-            )
-        })
-        .collect::<Result<Vec<_>, CliError>>()?;
+    let mut plans = Vec::with_capacity(disc_indices.len());
+    let mut layouts = Vec::with_capacity(disc_indices.len());
+    for &index in disc_indices {
+        let (dm, entry) = disc_entry(index)?;
+        let sectors = dm.rle_sector_map.runs.iter().fold(0_u64, |total, run| {
+            total.saturating_add(run.0.into())
+        });
+        let size = sectors.saturating_mul(2352);
+        let (parts, split) = disc_parts(dm, entry, size, args.split_bins)?;
+        let mut names: Vec<String> =
+            parts.iter().map(|(name, _)| name.clone()).collect();
+        names.push(cue_name(&entry.filename));
+        let mut plan = EntryPlan::new(index, names, size, entry.uncompressed_size)?;
+        plan.split = split;
+        plans.push(plan);
+        layouts.push((parts, split));
+    }
     let total = check_plan(out_dir, &plans, existing)?;
 
     if !out_dir.exists() && !args.force{
@@ -573,24 +653,37 @@ where
     let bar = byte_bar(shows_progress(args), total, "Extracting discs...");
 
     debug!("Beginning extraction loop...");
-    for &index in disc_indices {
+    for (&index, (parts, split)) in disc_indices.iter().zip(layouts) {
         let (dm, entry) = disc_entry(index)?;
 
-        /*The prefix parser has checked every name already. Check again
-        here, where a bad name would write outside out_dir.*/
+        /*The prefix parser has checked every disc name already, and
+        disc_parts each original file name. Check again here, where a bad
+        name would write outside out_dir.*/
         check_entry_name(&entry.filename).map_err(SpriteShrinkError::from)?;
-        let final_output_path = out_dir.join(&entry.filename);
+        let parts = parts
+            .into_iter()
+            .map(|(name, len)| {
+                check_entry_name(&name).map_err(SpriteShrinkError::from)?;
+                Ok((out_dir.join(name), len))
+            })
+            .collect::<Result<Vec<_>, CliError>>()?;
 
-        let cue_content = generate_cue_string(dm, &entry.filename)
-            .map_err(|e| CliError::InternalError(
-                format!("Failed to generate CUE sheet: {}", e)
-            ))?;
+        let cue_content = if split {
+            generate_split_cue_string(dm).ok_or_else(|| CliError::InternalError(
+                "a disc without a file layout was to be split".to_string()
+            ))?
+        } else {
+            generate_cue_string(dm, &entry.filename)
+                .map_err(|e| CliError::InternalError(
+                    format!("Failed to generate CUE sheet: {}", e)
+                ))?
+        };
 
-        /*The BIN and then the CUE sheet are each written to a temp file
+        /*The BIN files and then the CUE sheet are written to temp files
         and renamed when complete, so a failed or cancelled run leaves no
         partial file.*/
         let buffer_size = DISC_WRITE_BUFFER_SIZE;
-        write_via_temp(&final_output_path, existing, buffer_size, |writer| {
+        write_split_via_temp(&parts, existing, buffer_size, |writer| {
             write_disc(
                 dm,
                 &indices,
@@ -630,6 +723,7 @@ mod tests {
             number,
             names: names.iter().map(ToString::to_string).collect(),
             size: 0,
+            split: false,
         }
     }
 
@@ -676,6 +770,17 @@ mod tests {
                 plans.map(|p| p.names)
             );
         }
+
+        // A disc written as its original files can share a name with
+        // another file in a valid archive.
+        let mut split = plan(2, &["track01.bin", "b.cue"]);
+        split.split = true;
+        let result = check_plan(
+            tmp.path(),
+            &[plan(1, &["track01.bin"]), split],
+            ExistingFile::Replace,
+        );
+        assert!(matches!(&result, Err(CliError::ClashingDiscFiles(_))), "{result:?}");
 
         let distinct = [plan(1, &["a.bin"]), plan(2, &["b.bin", "b.cue"])];
         check_plan(tmp.path(), &distinct, ExistingFile::Refuse).unwrap();

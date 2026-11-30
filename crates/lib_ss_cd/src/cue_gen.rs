@@ -2,16 +2,25 @@ use std::fmt::Write;
 
 use sprite_shrink::Hashable;
 
-use crate::lib_structs::{DiscArea, DiscManifest, MsfTime, TrackMode};
+use crate::lib_structs::{
+    CueFile, CueSheet, DiscManifest, DiscTrack, MsfTime, Track, TrackIndex,
+    TrackMode
+};
 
 /// Writes the CUE sheet for a disc extracted to the single file
 /// `bin_filename`.
 ///
 /// The tracks and indices come from the manifest's file layout, moved to
 /// their positions in the joined file, with each track's PREGAP and
-/// POSTGAP and, for a GD-ROM, the area markers. Archives written before
-/// format version 2.1 have no layout, and their tracks are inferred from
-/// the sector map instead (see `infer_cue_string`).
+/// POSTGAP, the session lines and, for a GD-ROM, the area markers.
+/// Archives written before format version 2.1 have no layout, and their
+/// tracks are inferred from the sector map instead (see
+/// `infer_cue_string`).
+///
+/// A GD-ROM or a disc with sessions should be written with
+/// [`generate_split_cue_string`] instead (see `DiscManifest::keeps_layout`).
+/// Joined, a GD-ROM's positions can pass 99 minutes, which CUE sheets
+/// can't hold.
 ///
 /// # Errors
 ///
@@ -24,52 +33,61 @@ pub fn generate_cue_string<H: Hashable>(
         return infer_cue_string(manifest, bin_filename);
     }
 
-    let mut output = String::new();
-    let is_gdrom = manifest.files.iter()
-        .flat_map(|file| &file.tracks)
-        .any(|track| track.area == DiscArea::HighDensity);
-    if is_gdrom {
-        writeln!(output, "REM SINGLE-DENSITY AREA")?;
-    }
-    writeln!(output, "FILE \"{bin_filename}\" BINARY")?;
-
-    let mut area = DiscArea::SingleDensity;
+    let mut tracks = Vec::new();
     //Where each file starts in the joined file.
     let mut file_start: u32 = 0;
     for file in &manifest.files {
-        for track in &file.tracks {
-            if track.area != area {
-                writeln!(output, "REM HIGH-DENSITY AREA")?;
-                area = track.area;
-            }
-            writeln!(
-                output,
-                "  TRACK {:02} {}",
-                track.number,
-                track.track_type
-            )?;
-            if track.pregap > 0 {
-                let gap = MsfTime::from_total_frames(track.pregap);
-                writeln!(output, "    PREGAP {gap}")?;
-            }
-            for index in &track.indices {
-                let sector = file_start.saturating_add(index.sector);
-                writeln!(
-                    output,
-                    "    INDEX {:02} {}",
-                    index.number,
-                    MsfTime::from_total_frames(sector)
-                )?;
-            }
-            if track.postgap > 0 {
-                let gap = MsfTime::from_total_frames(track.postgap);
-                writeln!(output, "    POSTGAP {gap}")?;
-            }
-        }
+        tracks.extend(file.tracks.iter().map(|track| sheet_track(track, file_start)));
         file_start = file_start.saturating_add(file.sector_count);
     }
+    let sheet = CueSheet {
+        source_filename: String::new(),
+        files: vec![CueFile { name: bin_filename.to_string(), tracks }],
+    };
+    Ok(sheet.to_string())
+}
 
-    Ok(output)
+/// Writes the CUE sheet for a disc extracted to its original files, as
+/// its source sheet listed them: each file with its own name, and indices
+/// counted from the start of each file. `None` if the manifest has no file
+/// layout (archives written before format version 2.1).
+#[must_use]
+pub fn generate_split_cue_string<H>(manifest: &DiscManifest<H>) -> Option<String> {
+    if manifest.files.is_empty() {
+        return None;
+    }
+    let sheet = CueSheet {
+        source_filename: String::new(),
+        files: manifest.files.iter()
+            .map(|file| CueFile {
+                name: file.name.clone(),
+                tracks: file.tracks.iter()
+                    .map(|track| sheet_track(track, 0))
+                    .collect(),
+            })
+            .collect(),
+    };
+    Some(sheet.to_string())
+}
+
+/// `track` for printing, with its indices moved `offset` sectors on.
+fn sheet_track(track: &DiscTrack, offset: u32) -> Track {
+    Track {
+        number: track.number,
+        track_type: track.track_type,
+        indices: track.indices.iter()
+            .map(|index| TrackIndex {
+                number: index.number,
+                position: MsfTime::from_total_frames(
+                    offset.saturating_add(index.sector)
+                ),
+            })
+            .collect(),
+        pregap: track.pregap,
+        postgap: track.postgap,
+        area: track.area,
+        session: track.session,
+    }
 }
 
 /// Infers a CUE sheet from the sector map, for archives without a file
@@ -86,7 +104,7 @@ fn infer_cue_string<H: Hashable>(
     bin_filename: &str,
 ) -> Result<String, std::fmt::Error> {
     let mut output = String::new();
-    writeln!(output, "FILE \"{}\" BINARY", bin_filename)?;
+    cue_line!(output, "FILE \"{}\" BINARY", bin_filename)?;
 
     let mut current_frame_count: u32 = 0;
     let mut current_track_number: u8 = 0;
@@ -112,7 +130,7 @@ fn infer_cue_string<H: Hashable>(
             current_track_number += 1;
             last_track_mode = Some(mode);
 
-            writeln!(
+            cue_line!(
                 output,
                 "  TRACK {:02} {}",
                 current_track_number,
@@ -122,15 +140,15 @@ fn infer_cue_string<H: Hashable>(
             let time = MsfTime::from_total_frames(current_frame_count);
 
             if is_explicit_pregap {
-                writeln!(output, "    INDEX 00 {}", time)?;
+                cue_line!(output, "    INDEX 00 {}", time)?;
                 pending_index_01 = true;
             } else {
-                writeln!(output, "    INDEX 01 {}", time)?;
+                cue_line!(output, "    INDEX 01 {}", time)?;
                 pending_index_01 = false;
             }
         } else if pending_index_01 {
             let time = MsfTime::from_total_frames(current_frame_count);
-            writeln!(output, "    INDEX 01 {}", time)?;
+            cue_line!(output, "    INDEX 01 {}", time)?;
             pending_index_01 = false;
         }
 
@@ -145,7 +163,7 @@ fn infer_cue_string<H: Hashable>(
 mod tests {
     use crate::{
         cue_parser::parse_cue,
-        lib_structs::{CueSheet, DiscFile, RleSectorMap, SectorType},
+        lib_structs::{DiscFile, RleSectorMap, SectorType},
         mapper::{MapperError, disc_files},
     };
 
@@ -169,7 +187,7 @@ mod tests {
     /// The CUE sheet for a manifest with no file layout, as an archive
     /// from before format 2.1 has: inferred from `runs`.
     fn inferred(runs: &[(u32, SectorType)]) -> String {
-        generate_cue_string(&manifest(Vec::new(), runs), "game.bin").unwrap()
+        lf_lines(&generate_cue_string(&manifest(Vec::new(), runs), "game.bin").unwrap())
     }
 
     /// Parses `content` and stores its layout, with each file
@@ -184,7 +202,19 @@ mod tests {
         let files = disc_files(&sheet, file_sectors).unwrap();
         let generated =
             generate_cue_string(&manifest(files, runs), "game.bin").unwrap();
-        (sheet, generated)
+        (sheet, lf_lines(&generated))
+    }
+
+    /// `sheet` with LF line endings, after checking that every line ends
+    /// with CRLF, so the expected sheets in these tests can use `\n`.
+    #[track_caller]
+    fn lf_lines(sheet: &str) -> String {
+        assert!(
+            sheet.ends_with("\r\n")
+                && sheet.matches('\n').count() == sheet.matches("\r\n").count(),
+            "not CRLF throughout: {sheet:?}"
+        );
+        sheet.replace("\r\n", "\n")
     }
 
     /// Asserts that `generated` parses to the same sheet as `expected`.
@@ -296,6 +326,69 @@ FILE \"b.bin\" BINARY
             ))
             .collect();
         assert_eq!(summary, [("a.bin", 3000, vec![0]), ("b.bin", 4500, vec![150])]);
+    }
+
+    #[test]
+    fn the_split_sheet_is_the_source_sheet() {
+        const GDROM: &str = "\
+REM SINGLE-DENSITY AREA
+FILE \"t1.bin\" BINARY
+  TRACK 01 MODE1/2352
+    INDEX 01 00:00:00
+FILE \"t2.bin\" BINARY
+  TRACK 02 AUDIO
+    INDEX 00 00:00:00
+    INDEX 01 00:02:00
+REM HIGH-DENSITY AREA
+FILE \"t3.bin\" BINARY
+  TRACK 03 MODE1/2352
+    INDEX 01 00:00:00
+";
+        for (source, file_sectors) in [
+            (GDROM, &[300, 450, 300][..]),
+            (TWO_SESSIONS, &[300, 450]),
+        ] {
+            let (sheet, _) = from_layout(source, file_sectors, &[]);
+            let files = disc_files(&sheet, file_sectors).unwrap();
+            let split = generate_split_cue_string(&manifest(files, &[])).unwrap();
+            assert_same_sheet(&split, source);
+        }
+
+        // Without a layout there is no source sheet to give back.
+        assert_eq!(generate_split_cue_string(&manifest(Vec::new(), &[])), None);
+    }
+
+    /// Audio in session 1, a data track in session 2.
+    const TWO_SESSIONS: &str = "\
+REM SESSION 01
+FILE \"t1.bin\" BINARY
+  TRACK 01 AUDIO
+    INDEX 01 00:00:00
+REM LEAD-OUT 01:30:00
+REM SESSION 02
+REM LEAD-IN 01:00:00
+REM PREGAP 00:02:00
+FILE \"t2.bin\" BINARY
+  TRACK 02 MODE2/2352
+    INDEX 01 00:00:00
+";
+
+    #[test]
+    fn sessions_are_printed_for_the_joined_file() {
+        let (_, generated) = from_layout(TWO_SESSIONS, &[300, 450], &[]);
+        assert_eq!(
+            generated,
+            "REM SESSION 01\n\
+            FILE \"game.bin\" BINARY\n\
+            \x20 TRACK 01 AUDIO\n\
+            \x20   INDEX 01 00:00:00\n\
+            REM LEAD-OUT 01:30:00\n\
+            REM SESSION 02\n\
+            REM LEAD-IN 01:00:00\n\
+            REM PREGAP 00:02:00\n\
+            \x20 TRACK 02 MODE2/2352\n\
+            \x20   INDEX 01 00:04:00\n"
+        );
     }
 
     #[test]
