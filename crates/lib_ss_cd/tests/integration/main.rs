@@ -9,3 +9,6 @@ mod format_layout;
 
 #[cfg(test)]
 mod ssmd_prefix;
+
+#[cfg(test)]
+mod ffi_smoke;

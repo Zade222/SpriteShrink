@@ -9,6 +9,9 @@
 //! read callbacks for stored data. Operating systems differ in how files
 //! are opened, locked and read, and a host such as an emulator may not read
 //! from files at all.
+//!
+//! C hosts extract discs through the [`ffi`] module, declared in the
+//! `sprite_shrink_cd.h` header the build writes next to the library.
 
 /// `writeln!` ending the line with CRLF, the line ending CUE sheets use:
 /// CDRWIN, which the format comes from, and Redump write it.
@@ -39,6 +42,8 @@ pub use decode::{
 };
 
 mod ecc;
+
+pub mod ffi;
 
 mod encode;
 pub use encode::{SSMDPrefix, build_ssmd_prefix};
