@@ -66,13 +66,21 @@ jobs:
       - name: Cache build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Build library and generate header
-        run: cargo build -p sprite_shrink
+      - name: Build libraries and generate headers
+        run: cargo build -p sprite_shrink -p sprite_shrink_cd
 
       - name: Check header syntax
+        working-directory: target/x86_64-unknown-linux-gnu/debug
+        run: |
+          for header in sprite_shrink.h sprite_shrink_cd.h; do
+            cc -fsyntax-only -Wall -Wextra -Werror -std=c11 -x c "$header"
+          done
+
+      - name: Check the headers together
+        working-directory: target/x86_64-unknown-linux-gnu/debug
         run: >
-          cc -fsyntax-only -Wall -Wextra -Werror -std=c11 -x c
-          target/x86_64-unknown-linux-gnu/debug/sprite_shrink.h
+          printf '#include "sprite_shrink.h"\n#include "sprite_shrink_cd.h"\n' |
+          cc -fsyntax-only -Wall -Wextra -Werror -std=c11 -I. -x c -
 
   no-avx2:
     name: CD tests without AVX2
@@ -128,6 +136,12 @@ jobs:
       - name: FFI tests under Miri
         run: >
           cargo miri test -p sprite_shrink --test integration ffi_smoke::
+
+      # The test archive holds only audio, so writing a disc decodes FLAC
+      # (Rust) and never zstd. The test with data chunks is ignored.
+      - name: CD FFI tests under Miri
+        run: >
+          cargo miri test -p sprite_shrink_cd --test integration ffi_smoke::
 
       # The ECC kernel has no unsafe code of its own, but runs on
       # fearless_simd's loads, stores and intrinsics, which are unsafe inside
