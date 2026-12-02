@@ -11,8 +11,9 @@ use thiserror::Error;
 
 use crate::{
     lib_error_handling::SpriteShrinkCDError,
+    manifest_check::{ManifestError, check_manifest},
     lib_structs::{
-        MAX_AUDIO_BLOCK_SECTORS, MAX_DISC_FILES, MAX_DISC_SECTORS, SSMD_UID,
+        SSMD_UID,
         ContentBlock, DataChunkLayout, DiscManifest, ParsedSSMD,
         RleSectorMap, SSMDFormatData, SSMDIndices, SSMDTocEntry,
         SubHeaderEntry
@@ -33,30 +34,16 @@ pub enum DecodeError {
     #[error("File header is malformed. {0}")]
     InvalidHeader(String),
 
-    #[error("Disc {disc} lists {sectors} sectors, more than the {max} a CD \
-        or GD-ROM can hold.", max = MAX_DISC_SECTORS)]
-    TooManySectors { disc: usize, sectors: u64 },
-
-    #[error("Disc {disc} lists {files} files, more than the {max} a disc \
-        can have.", max = MAX_DISC_FILES)]
-    TooManyFiles { disc: usize, files: usize },
+    #[error("Disc {disc}: {source}")]
+    Manifest { disc: usize, source: ManifestError },
 
     #[error("Disc {disc} lists a chunk of {length} bytes, more than the \
         {max} bytes a chunk can hold.", max = MAX_CHUNK_LEN)]
     ChunkTooLong { disc: usize, length: u32 },
 
-    #[error("Disc {disc} lists an audio block of {sectors} sectors, more \
-        than the {max} a block can hold.", max = MAX_AUDIO_BLOCK_SECTORS)]
-    AudioBlockTooLong { disc: usize, sectors: u32 },
-
-    #[error("Disc {disc} lists an audio block of {sector_count} sectors at \
-        sector {start_sector}, past the disc's {disc_sectors} sectors.")]
-    AudioBlockOutOfRange {
-        disc: usize,
-        start_sector: u32,
-        sector_count: u32,
-        disc_sectors: u64,
-    },
+    #[error("Disc {disc} lists an empty chunk at position {position} of its \
+        data stream.")]
+    EmptyChunk { disc: usize, position: usize },
 
     //#[error("Failed to decode file manifest: {0}")]
     //ManifestDecodeError(String),
@@ -129,11 +116,12 @@ pub fn decode_ssmd_format_data(
 /// Returns an error if the header is invalid or isn't for an SSMD
 /// archive, a section lies outside `prefix`, a section fails to decode, a
 /// disc's name fails `check_entry_name`,
-/// a disc lists more than `MAX_DISC_SECTORS` sectors or `MAX_DISC_FILES`
-/// files, a chunk longer than `MAX_CHUNK_LEN`, an audio block longer than
-/// `MAX_AUDIO_BLOCK_SECTORS` or an audio block that runs past the end of the
-/// disc, the subheader table's length isn't a multiple of 8, or a chunk's
-/// absolute offset doesn't fit in a `u64`.
+/// a disc's manifest fails `check_manifest` (`DecodeError::Manifest`: too
+/// many sectors or files, an audio block empty, too long or past the end
+/// of the disc, or subheader runs empty, out of order, overlapping or past
+/// the end of the disc), a disc lists an empty chunk or one longer than
+/// `MAX_CHUNK_LEN`, the subheader table's length isn't a multiple of 8, or
+/// a chunk's absolute offset doesn't fit in a `u64`.
 pub fn parse_ssmd_prefix<H>(
     prefix: &[u8]
 ) -> Result<ParsedSSMD<H>, SpriteShrinkCDError>
@@ -231,64 +219,28 @@ where
     })
 }
 
-/// Checks the sizes a disc manifest records against the format's
-/// ceilings. Readers size their sector maps, chunk buffers and audio
-/// buffers from these values, so a damaged manifest could otherwise ask
-/// for gigabytes, and extraction opens a file for each of the disc's
-/// files. An audio block must also lie inside the disc, or reading it
-/// would index past the sector map.
+/// Checks a disc manifest with `check_manifest`, and each of its data
+/// chunks' lengths: under `MAX_CHUNK_LEN`, the most a reader decodes, and
+/// not 0, which archiving never writes and a sector read and `write_disc`
+/// would treat differently. The chunk list is a disc's longest table, so
+/// it's walked here, once, rather than on every opening of the disc.
 ///
 /// `disc` is the disc's 1-based number, for error messages.
 fn check_manifest_sizes<H>(
     manifest: &DiscManifest<H>,
     disc: usize,
 ) -> Result<(), DecodeError> {
-    let disc_sectors = manifest.rle_sector_map.runs.iter()
-        .fold(0_u64, |total, &(count, _)| total.saturating_add(count.into()));
-    if disc_sectors > MAX_DISC_SECTORS {
-        return Err(DecodeError::TooManySectors {
-            disc,
-            sectors: disc_sectors,
-        });
-    }
+    check_manifest(manifest).map_err(|source| DecodeError::Manifest { disc, source })?;
 
-    if manifest.files.len() > MAX_DISC_FILES {
-        return Err(DecodeError::TooManyFiles {
-            disc,
-            files: manifest.files.len(),
-        });
-    }
-
-    if let Some(chunk) = manifest.data_stream_layout.iter()
-        .find(|chunk| chunk.uncomp_len as usize > MAX_CHUNK_LEN)
-    {
-        return Err(DecodeError::ChunkTooLong {
-            disc,
-            length: chunk.uncomp_len,
-        });
-    }
-
-    for block in &manifest.audio_block_map {
-        if block.sector_count > MAX_AUDIO_BLOCK_SECTORS {
-            return Err(DecodeError::AudioBlockTooLong {
-                disc,
-                sectors: block.sector_count,
-            });
+    let bad_chunk = manifest.data_stream_layout.iter().enumerate()
+        .find(|(_, chunk)| chunk.uncomp_len == 0 || chunk.uncomp_len as usize > MAX_CHUNK_LEN);
+    match bad_chunk {
+        Some((position, chunk)) if chunk.uncomp_len == 0 => {
+            Err(DecodeError::EmptyChunk { disc, position })
         }
-        /*Both are u32, so the sum fits in a u64.*/
-        let block_end =
-            u64::from(block.start_sector) + u64::from(block.sector_count);
-        if block_end > disc_sectors {
-            return Err(DecodeError::AudioBlockOutOfRange {
-                disc,
-                start_sector: block.start_sector,
-                sector_count: block.sector_count,
-                disc_sectors,
-            });
-        }
+        Some((_, chunk)) => Err(DecodeError::ChunkTooLong { disc, length: chunk.uncomp_len }),
+        None => Ok(()),
     }
-
-    Ok(())
 }
 
 /// Decodes the disc manifests in the layout `file_version` wrote them
@@ -427,6 +379,16 @@ mod tests {
         // A writer at SUPPORTED_VERSION must write the layout this reader
         // expects for that version.
         assert!(sprite_shrink::SUPPORTED_VERSION >= FILE_LAYOUT_VERSION);
+    }
+
+    #[test]
+    fn an_empty_chunk_is_refused() {
+        let mut manifest = DiscManifest::from(v2_manifest());
+        manifest.data_stream_layout.push(DataChunkLayout { hash: 8, uncomp_len: 0 });
+        assert!(matches!(
+            check_manifest_sizes(&manifest, 1),
+            Err(DecodeError::EmptyChunk { disc: 1, position: 1 })
+        ));
     }
 
     fn sample_format_data() -> SSMDFormatData {

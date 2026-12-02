@@ -1,6 +1,7 @@
-//! The C interface: open an SSMD archive, read what discs it holds, and
-//! write a disc back through a callback, as one file or as its original
-//! files. Compression isn't available from C yet.
+//! The C interface: open an SSMD archive, read what discs it holds, write
+//! a disc back through a callback, as one file or as its original files,
+//! or read a disc's sectors in any order. Compression isn't available from
+//! C yet.
 //!
 //! An archive is opened from memory (`ssmd_archive_open_memory`, meant for
 //! a mapped file) or through a read callback
@@ -11,9 +12,18 @@
 //! Every function but the free functions returns an `SsmdStatus`. Strings
 //! the archive owns stay valid until it's freed; a CUE sheet is the
 //! caller's, freed with `ssmd_string_free`.
+//!
+//! A disc reader (`ssmd_disc_reader_open`) borrows its archive, which must
+//! be freed after every reader of it.
 
 mod archive;
 pub use archive::*;
+
+mod reader;
+pub use reader::{
+    SsmdDiscReader, ssmd_disc_reader_free, ssmd_disc_reader_open,
+    ssmd_disc_reader_read,
+};
 
 mod status;
 pub use status::{SsmdCallbackStatus, SsmdStatus};

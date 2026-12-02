@@ -1,7 +1,6 @@
 use std::{
     fmt::{self, Display, Formatter},
     hash::Hash,
-    marker::PhantomData,
     mem,
     ops::Range,
     sync::atomic::{AtomicU16, AtomicU32, Ordering,}
@@ -9,16 +8,8 @@ use std::{
 
 
 use crate::{
-    flac::{audio_block_len, decompress_flac_block},
     lib_error_handling::SpriteShrinkCDError,
     mapper::MapperError,
-    reconstruction::{
-        MsfOffsets, ReconstructionError,
-        build_decoded_map, exception_data_for, expand_exception_index,
-        expand_sector_map, expand_subheader_map, rebuild_sector_simd,
-        subheader_for
-    },
-    util::read_stored_at,
 };
 
 use bitcode::{Decode, Encode};
@@ -26,8 +17,7 @@ use bytemuck::{Pod, Zeroable};
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use sprite_shrink::{
-    ChunkLocation, ChunkMap, FileHeader, FileRegion, Hashable,
-    decompress_chunk_checked
+    ChunkLocation, ChunkMap, FileHeader, FileRegion,
 };
 use zerocopy::{Immutable, IntoBytes, FromBytes};
 
@@ -348,300 +338,6 @@ fn keeps_layout(mut tracks: impl Iterator<Item = (DiscArea, TrackSession)>) -> b
     })
 }
 
-impl<H: Copy + Eq> DiscManifest<H> {
-    pub fn build_stream_info(
-        &self,
-        sector_info: &DecodedSectorInfo
-    ) -> Option<ReconstructionInfo<H>> {
-        let target_stream_offset = sector_info.stream_offset;
-
-        let target_user_data_len = sector_info.sector_type.data_size();
-
-
-        if target_user_data_len == 0 { return None; }
-
-        let mut needed_chunks = Vec::new();
-        let mut bytes_remaining_in_sector = target_user_data_len;
-        let mut current_search_offset = target_stream_offset;
-        let mut chunk_stream_offset = 0u64;
-
-        for chunk_layout in &self.data_stream_layout {
-            let chunk_start = chunk_stream_offset;
-            let chunk_end = chunk_stream_offset + chunk_layout.uncomp_len as u64;
-
-            if chunk_start < (
-                current_search_offset + bytes_remaining_in_sector as u64
-            ) && chunk_end > current_search_offset {
-                let overlap_start_in_stream = current_search_offset
-                    .max(chunk_start);
-
-                let overlap_end_in_stream = (
-                    target_stream_offset + target_user_data_len as u64
-                    ).min(chunk_end);
-                let overlap_len = (
-                    overlap_end_in_stream - overlap_start_in_stream
-                ) as u32;
-
-                needed_chunks.push(StreamChunkInfo {
-                    chunk_hash: chunk_layout.hash,
-                    uncomp_len: chunk_layout.uncomp_len,
-                    read_from_offset: (
-                        overlap_start_in_stream - chunk_start
-                    ) as u32,
-                    read_length: overlap_len,
-                });
-
-                bytes_remaining_in_sector -= overlap_len as u16;
-                current_search_offset += overlap_len as u64;
-                if bytes_remaining_in_sector == 0 {
-                    break;
-                }
-            }
-
-            chunk_stream_offset = chunk_end;
-        }
-
-        if needed_chunks.is_empty() {
-            None
-        } else {
-            Some(ReconstructionInfo::FromStream {
-                chunks: needed_chunks
-            })
-        }
-    }
-}
-
-
-/// Reads single sectors of a disc from an archive.
-///
-/// `read_stored` returns the `compressed_length` bytes stored at a location
-/// in the archive, as for [`write_disc`]. `E` is its error type.
-///
-/// [`write_disc`]: crate::write_disc
-pub struct DiscReconstructor<'a, H, R, E> {
-    manifest: &'a DiscManifest<H>,
-    indices: &'a SSMDIndices<H>,
-    dictionary: &'a [u8],
-    read_stored: R,
-    exception_blob: &'a [u8],
-    subheader_table: &'a [[u8; 8]],
-
-    context: ReconstructionContext<'a, H>,
-
-    expanded_subheader_map: Vec<Option<u16>>,
-    expanded_exception_map: Vec<Option<u32>>,
-    expanded_sector_types: Vec<SectorType>,
-
-    _error_type: PhantomData<fn() -> E>,
-}
-
-impl<'a, H, R, E> DiscReconstructor<'a, H, R, E>
-where
-    H: Hashable + Display + Copy + Eq,
-    R: Fn(ChunkLocation) -> Result<Vec<u8>, E>,
-    E: std::error::Error + Send + Sync + 'static,
-{
-    /// # Errors
-    /// [`ReconstructionError::ExceptionSectorOutOfRange`] when the manifest's
-    /// exception index names a sector past the end of the disc.
-    pub fn new(
-        manifest: &'a DiscManifest<H>,
-        indices: &'a SSMDIndices<H>,
-        dictionary: &'a [u8],
-        read_stored: R,
-        exception_blob: &'a [u8],
-        subheader_table: &'a [[u8; 8]],
-    ) -> Result<Self, ReconstructionError> {
-        let context = ReconstructionContext::new(manifest);
-
-        let expanded_sector_types = expand_sector_map(
-            &manifest.rle_sector_map
-        );
-        let total_sectors = expanded_sector_types.len();
-
-        let expanded_subheader_map = expand_subheader_map(
-            &manifest.subheader_index,
-            total_sectors
-        );
-        let expanded_exception_map = expand_exception_index(
-            &manifest.disc_exception_index,
-            total_sectors
-        )?;
-
-        Ok(Self {
-            manifest,
-            indices,
-            dictionary,
-            read_stored,
-            exception_blob,
-            subheader_table,
-            context,
-            expanded_subheader_map,
-            expanded_exception_map,
-            expanded_sector_types,
-            _error_type: PhantomData,
-        })
-    }
-
-    /// Reads and decodes the audio block stored under `content_hash`, which
-    /// holds `sector_count` sectors, and checks that it decodes to the PCM
-    /// that hash was taken from. FLAC can decode some damage without an
-    /// error.
-    fn read_audio_block(
-        &self,
-        content_hash: H,
-        sector_count: u32,
-    ) -> Result<Vec<u8>, SpriteShrinkCDError> {
-        let chunk_loc = self.indices.audio_block_index.get(&content_hash)
-            .ok_or_else(|| ReconstructionError::InternalError(
-                format!("Missing audio hash {content_hash}")
-            ))?;
-
-        let comp_data = read_stored_at(&self.read_stored, *chunk_loc)?;
-        let decomp = decompress_flac_block(
-            &comp_data,
-            audio_block_len(sector_count)
-        )
-            .map_err(|e| SpriteShrinkCDError::External(Box::new(e)))?;
-
-        let actual = H::from_bytes_with_seed(&decomp);
-        if actual != content_hash {
-            return Err(ReconstructionError::AudioBlockHashMismatch {
-                expected: content_hash.to_string(),
-                actual: actual.to_string(),
-            }.into());
-        }
-        Ok(decomp)
-    }
-
-    /// Reads and reconstructs a specific sector by its index
-    /// (0-based from start of disc).
-    pub fn get_sector_data(
-        &self, sector_idx: u32
-    ) -> Result<[u8; 2352], SpriteShrinkCDError> {
-        let sector_idx_usize = sector_idx as usize;
-
-        let sector_type = *self.expanded_sector_types.get(sector_idx_usize)
-            .ok_or_else(|| ReconstructionError::InternalError(format!(
-                "Sector index {} out of bounds (the disc has {} sectors)",
-                sector_idx,
-                self.expanded_sector_types.len()
-            )))?;
-
-        let reconstruction_info = self.context.get_reconstruction_info(
-            sector_idx
-        );
-        let mut sector_data = [0u8; 2352];
-
-        match reconstruction_info {
-            Some(ReconstructionInfo::FromBlock {
-                content_hash,
-                sector_count,
-                offset_in_block
-            }) => {
-                let decomp = self.read_audio_block(content_hash, sector_count)?;
-
-                let start = offset_in_block as usize;
-                let end = start + 2352;
-                if decomp.len() < end {
-                    return Err(ReconstructionError::InternalError(
-                        "Audio block too short for requested sector".into()
-                    ).into());
-                }
-                sector_data.copy_from_slice(&decomp[start..end]);
-            },
-            Some(ReconstructionInfo::FromStream { chunks }) => {
-                let mut write_cursor: usize = 0;
-                for chunk in chunks {
-                    let chunk_loc = self.indices.chunk_index.get(
-                        &chunk.chunk_hash
-                    ).ok_or_else(|| ReconstructionError::InternalError(
-                        format!("Missing data hash {}", chunk.chunk_hash)
-                    ))?;
-
-                    let comp_data = read_stored_at(&self.read_stored, *chunk_loc)?;
-                    let decomp = decompress_chunk_checked(
-                        &comp_data,
-                        self.dictionary,
-                        chunk.chunk_hash,
-                        chunk.uncomp_len as usize
-                    )?;
-
-                    let start = chunk.read_from_offset as usize;
-                    let len = chunk.read_length as usize;
-                    if decomp.len() < start + len {
-                        return Err(ReconstructionError::InternalError(
-                            "Data chunk too short for requested slice".into()
-                        ).into());
-                    }
-
-                    let target_slice = &mut sector_data[
-                        write_cursor..write_cursor + len
-                    ];
-                    target_slice.copy_from_slice(&decomp[start..start + len]);
-                    write_cursor += len;
-                }
-
-                /*The chunks found may cover only part of the sector, if
-                the manifest's data stream ends early or has a gap.*/
-                if write_cursor != usize::from(sector_type.data_size()) {
-                    return Err(
-                        ReconstructionError::MissingSectorData(sector_idx)
-                            .into()
-                    );
-                }
-            },
-            //A zeroed sector stores no data; it is rebuilt from zeros.
-            Some(ReconstructionInfo::None) => {}
-            /*A sector type that stores data, but no audio block or data
-            chunk covers it. Filling it with zeros would return a sector
-            that was never on the disc.*/
-            None => {
-                return Err(
-                    ReconstructionError::MissingSectorData(sector_idx).into()
-                );
-            }
-        }
-
-        if matches!(sector_type, SectorType::Audio |
-            SectorType::PregapAudio | SectorType::ZeroedAudio
-        ) {
-            return Ok(sector_data);
-        }
-
-
-        let exception = self.expanded_exception_map.get(sector_idx_usize)
-            .copied().flatten()
-            .map(|excep_id| exception_data_for(
-                &self.indices.exception_index,
-                self.exception_blob,
-                excep_id,
-                sector_type.excep_size()
-            ))
-            .transpose()?;
-
-        let data_id = self.expanded_subheader_map.get(sector_idx_usize)
-            .copied().flatten()
-            .ok_or(ReconstructionError::MissingSubheader(sector_idx_usize))?;
-        let metadata = subheader_for(self.subheader_table, data_id)?;
-
-        let lba = MsfOffsets::new(&self.manifest.lba_map)
-            .sector_num(sector_idx);
-
-        let user_data_len = sector_type.data_size() as usize;
-
-        let rebuilt_sector = rebuild_sector_simd(
-            &sector_data[..user_data_len],
-            metadata,
-            sector_type,
-            lba,
-            exception,
-        ).map_err(SpriteShrinkCDError::Reconstruction)?;
-
-        Ok(rebuilt_sector)
-    }
-}
-
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct ExceptionInfo {
@@ -902,78 +598,6 @@ impl Display for MsfTime {
 #[derive(Clone, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize)]
 pub struct RleSectorMap {
     pub runs: Vec<(u32, SectorType)>,
-}
-
-
-pub struct ReconstructionContext<'a, H> {
-    pub manifest: &'a DiscManifest<H>,
-    pub decoded_map: Vec<DecodedSectorInfo>,
-}
-
-
-impl<'a, H: Copy + Eq> ReconstructionContext<'a, H> {
-    pub fn new(manifest: &'a DiscManifest<H>) -> Self {
-        let decoded_map = build_decoded_map(&manifest.rle_sector_map);
-
-        Self {manifest, decoded_map}
-    }
-
-    pub fn get_reconstruction_info(
-        &self,
-        target_sector: u32,
-    ) -> Option<ReconstructionInfo<H>> {
-        let sector_info = self.decoded_map.get(target_sector as usize)?;
-
-        match sector_info.sector_type {
-            SectorType::Audio | SectorType::PregapAudio => {
-                for block in &self.manifest.audio_block_map {
-                    if target_sector >= block.start_sector &&
-                        target_sector < (
-                            block.start_sector + block.sector_count
-                        )
-                    {
-                        let offset_in_block = (
-                            target_sector - block.start_sector
-                        ) * 2352;
-
-                        return Some(ReconstructionInfo::FromBlock {
-                            content_hash: block.content_hash,
-                            sector_count: block.sector_count,
-                            offset_in_block,
-                        });
-                    }
-                }
-                None
-            }
-            SectorType::Mode1 | SectorType::Mode1Exception |
-                SectorType::Mode2Form1 | SectorType::Mode2Form1Exception |
-                SectorType::Mode2Form2 | SectorType::Mode2Form2Exception |
-                SectorType::PregapMode1 | SectorType::PregapMode1Exception |
-                SectorType::PregapMode2 | SectorType::PregapMode2Exception =>
-            {
-                self.manifest.build_stream_info(
-                    sector_info
-                )
-            }
-            _ => Some(ReconstructionInfo::None),
-        }
-    }
-}
-
-
-pub enum ReconstructionInfo<H> {
-    FromBlock {
-        content_hash: H,
-        /// The whole block's length in sectors, from the disc manifest.
-        sector_count: u32,
-        offset_in_block: u32,
-    },
-
-    FromStream {
-        chunks: Vec<StreamChunkInfo<H>>,
-    },
-
-    None,
 }
 
 
@@ -1242,16 +866,6 @@ pub struct SSMDTocEntry {
     pub filename: String,
     pub collection_id: u8,
     pub uncompressed_size: u64,
-}
-
-
-/// The part of one data chunk that a sector's user data needs.
-pub struct StreamChunkInfo<H> {
-    pub chunk_hash: H,
-    /// The whole chunk's decoded length, from the disc manifest.
-    pub uncomp_len: u32,
-    pub read_from_offset: u32,
-    pub read_length: u32,
 }
 
 

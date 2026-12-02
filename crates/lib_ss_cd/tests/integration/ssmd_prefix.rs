@@ -396,7 +396,7 @@ fn a_disc_past_the_sector_cap_is_rejected_before_its_maps_are_built() {
         panic!("a disc of {} sectors was accepted", MAX_DISC_SECTORS + 1);
     };
     assert!(
-        e.to_string().contains(&format!("Disc 2 lists {}", MAX_DISC_SECTORS + 1)),
+        e.to_string().contains(&format!("Disc 2: The disc lists {}", MAX_DISC_SECTORS + 1)),
         "{e}"
     );
 }
@@ -446,7 +446,7 @@ fn a_disc_past_the_file_cap_is_rejected() {
 
     let e = parse_with_disc_2(with_files(MAX_DISC_FILES + 1)).unwrap_err();
     assert!(
-        e.to_string().contains(&format!("Disc 2 lists {} files", MAX_DISC_FILES + 1)),
+        e.to_string().contains(&format!("Disc 2: The disc lists {} files", MAX_DISC_FILES + 1)),
         "{e}"
     );
 }
@@ -467,7 +467,7 @@ fn an_audio_block_past_the_sector_cap_is_rejected() {
         .unwrap_err();
     assert!(
         e.to_string().contains(&format!(
-            "Disc 2 lists an audio block of {} sectors",
+            "Disc 2: The disc lists an audio block of {} sectors",
             MAX_AUDIO_BLOCK_SECTORS + 1
         )),
         "{e}"
@@ -479,7 +479,7 @@ fn an_audio_block_past_the_end_of_the_disc_is_rejected() {
     // The sample block covers sectors 300 to 374 of a 375-sector disc.
     let e = parse_with_disc_2(|disc| disc.audio_block_map[0].sector_count = 76)
         .unwrap_err();
-    assert!(e.to_string().contains("Disc 2 lists an audio block"), "{e}");
+    assert!(e.to_string().contains("Disc 2: The disc lists an audio block"), "{e}");
 
     // start_sector + sector_count doesn't fit in a u32.
     let e = parse_with_disc_2(|disc| {

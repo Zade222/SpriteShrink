@@ -52,5 +52,9 @@ harness = false
 name = "sector_analysis"
 harness = false
 
+[[bench]]
+name = "sector_reads"
+harness = false
+
 [lints]
 workspace = true

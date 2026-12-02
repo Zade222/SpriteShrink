@@ -41,6 +41,12 @@ pub use decode::{
     decode_ssmd_format_data, parse_ssmd_prefix, parse_ssmd_toc
 };
 
+mod manifest_check;
+pub use manifest_check::ManifestError;
+
+mod disc_reader;
+pub use disc_reader::{DiscReconstructor, SECTOR_LEN};
+
 mod ecc;
 
 pub mod ffi;
@@ -62,7 +68,7 @@ pub use lib_structs::{
     CueSheet, ContentBlock, DataChunkLayout, DiscArea, DiscFile, DiscIndex,
     DiscManifest, DiscTrack, TrackSession, TrackType,
     ExceptionInfo, ExceptionRegistry, ExceptionTable, ExceptionType,
-    DiscReconstructor, ParsedSSMD, RleSectorMap, SectorMap, SectorType,
+    ParsedSSMD, RleSectorMap, SectorMap, SectorType,
     SSMDFormatData, SSMDIndices, SSMDTocEntry, SubHeaderEntry,
     SubheaderRegistry, SubheaderTable
 };
