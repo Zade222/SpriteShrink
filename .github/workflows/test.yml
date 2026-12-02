@@ -137,8 +137,9 @@ jobs:
         run: >
           cargo miri test -p sprite_shrink --test integration ffi_smoke::
 
-      # The test archive holds only audio, so writing a disc decodes FLAC
-      # (Rust) and never zstd. The test with data chunks is ignored.
+      # The test archive holds only audio, so writing or reading a disc
+      # decodes FLAC (Rust) and never zstd. The test with data chunks is
+      # ignored.
       - name: CD FFI tests under Miri
         run: >
           cargo miri test -p sprite_shrink_cd --test integration ffi_smoke::

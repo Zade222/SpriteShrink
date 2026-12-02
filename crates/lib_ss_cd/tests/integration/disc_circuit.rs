@@ -374,7 +374,7 @@ fn assert_reads_back(disc: &Archived) {
     verify(disc);
     assert!(write_out(disc) == disc.bin, "write_disc changed the disc");
 
-    let reader = DiscReconstructor::new(
+    let mut reader = DiscReconstructor::new(
         &disc.manifest,
         &disc.indices,
         &[],
@@ -474,7 +474,7 @@ fn swap_first_two(index: &mut ChunkMap<u64, ChunkLocation>) {
 /// Reads every sector of `disc` with `get_sector_data`, asserts that none
 /// comes back different from the original, and returns the errors.
 fn failed_sector_reads(disc: &Archived) -> Vec<String> {
-    let reader = DiscReconstructor::new(
+    let mut reader = DiscReconstructor::new(
         &disc.manifest,
         &disc.indices,
         &[],
@@ -517,6 +517,48 @@ fn a_damaged_audio_block_is_not_read_back() {
     assert!(!errors.is_empty(), "no sector read failed");
     for e in &errors {
         assert!(e.contains("Audio block failed its integrity check"), "{e}");
+    }
+}
+
+/// A full block's record pointing at a run's shorter last block: the hash
+/// matches, but the block holds fewer sectors than the record. Every
+/// sector of it fails, rather than the first few reading and the rest
+/// failing as an internal error.
+#[test]
+fn a_block_shorter_than_its_record_is_not_read_back() {
+    let mut disc = archive(full_disc(), FULL_DISC_CUE);
+    let blocks = &mut disc.manifest.audio_block_map;
+    let short = blocks.iter()
+        .find(|block| (block.sector_count as usize) < AUDIO_BLOCK_SECTORS)
+        .unwrap()
+        .content_hash;
+    let full = blocks.iter_mut()
+        .find(|block| block.sector_count as usize == AUDIO_BLOCK_SECTORS)
+        .unwrap();
+    full.content_hash = short;
+    let full_sectors = full.sector_count as usize;
+
+    let errors = failed_sector_reads(&disc);
+    assert_eq!(errors.len(), full_sectors, "{errors:?}");
+    for e in &errors {
+        assert!(e.contains("Data length mismatch"), "{e}");
+    }
+}
+
+/// The C layer reports a missing hash as damaged data, as it does for
+/// `write_disc`, so a sector read must give the same error.
+#[test]
+fn a_hash_missing_from_the_index_is_a_missing_hash() {
+    let mut disc = archive(full_disc(), FULL_DISC_CUE);
+    for index in [&mut disc.indices.chunk_index, &mut disc.indices.audio_block_index] {
+        let lowest = *index.keys().min().unwrap();
+        index.remove(&lowest);
+    }
+
+    let errors = failed_sector_reads(&disc);
+    assert!(!errors.is_empty(), "no sector read failed");
+    for e in &errors {
+        assert!(e.contains("Hash not found"), "{e}");
     }
 }
 

@@ -1,12 +1,13 @@
 //! Calls the C exports directly from Rust, the way a C host would.
 //!
-//! The archive is built here from audio sectors only: writing it back
-//! decodes FLAC, which is Rust, and never zstd, which is C, so these tests
-//! run under Miri too. Only the test that reads data chunks is skipped
-//! there.
+//! The archive is built here from audio sectors only: writing or reading it
+//! back decodes FLAC, which is Rust, and never zstd, which is C, so these
+//! tests run under Miri too. Only the test that reads data chunks is
+//! skipped there.
 
 use std::{
     ffi::{CStr, c_char, c_void},
+    marker::PhantomData,
     ptr,
     sync::{
         Mutex,
@@ -27,11 +28,12 @@ use sprite_shrink_cd::{
     build_ssmd_prefix, compress_audio_block, generate_cue_string,
     generate_split_cue_string,
     ffi::{
-        SsmdArchive, SsmdCallbackStatus, SsmdStatus,
+        SsmdArchive, SsmdCallbackStatus, SsmdDiscReader, SsmdStatus,
         ssmd_archive_disc_count, ssmd_archive_free, ssmd_archive_open_memory,
         ssmd_archive_open_reader, ssmd_disc_collection, ssmd_disc_cue_sheet,
         ssmd_disc_file_count, ssmd_disc_file_name, ssmd_disc_file_size,
-        ssmd_disc_keeps_layout, ssmd_disc_name, ssmd_disc_size,
+        ssmd_disc_keeps_layout, ssmd_disc_name, ssmd_disc_reader_free,
+        ssmd_disc_reader_open, ssmd_disc_reader_read, ssmd_disc_size,
         ssmd_disc_write, ssmd_string_free,
     },
 };
@@ -117,6 +119,15 @@ struct TestArchive<H> {
 }
 
 fn build<H: Hashable + Encode>(hash_type: u8) -> TestArchive<H> {
+    build_with(hash_type, |_, _| {})
+}
+
+/// The test archive, with its table of contents and manifests changed by
+/// `edit` before they're written.
+fn build_with<H: Hashable + Encode>(
+    hash_type: u8,
+    edit: impl FnOnce(&mut Vec<SSMDTocEntry>, &mut Vec<DiscManifest<H>>),
+) -> TestArchive<H> {
     let image = image();
     let hash = H::from_bytes_with_seed(&image);
     let flac = compress_audio_block(&image, false).unwrap();
@@ -124,20 +135,21 @@ fn build<H: Hashable + Encode>(hash_type: u8) -> TestArchive<H> {
 
     let names = ["plain.bin", "gdrom.bin", "old.bin", "clash.bin", "folder.bin"];
     let collections = [0, 0, NO_COLLECTION, 1, 2];
-    let toc: Vec<SSMDTocEntry> = names.iter().zip(collections)
+    let mut toc: Vec<SSMDTocEntry> = names.iter().zip(collections)
         .map(|(name, collection_id)| SSMDTocEntry {
             filename: (*name).to_string(),
             collection_id,
             uncompressed_size: image.len() as u64,
         })
         .collect();
-    let manifests = vec![
+    let mut manifests = vec![
         manifest(three_files(["a.bin", "empty.bin", "b.bin"], DiscArea::SingleDensity), hash, &image),
         manifest(three_files(["g1.bin", "g0.bin", "g2.bin"], DiscArea::HighDensity), hash, &image),
         manifest(Vec::new(), hash, &image),
         manifest(three_files(["Track.bin", "empty.bin", "track.BIN"], DiscArea::SingleDensity), hash, &image),
         manifest(three_files(["a.bin", "empty.bin", "sub/b.bin"], DiscArea::SingleDensity), hash, &image),
     ];
+    edit(&mut toc, &mut manifests);
 
     let comp = CompressionResult {
         dictionary: Vec::new(),
@@ -348,6 +360,52 @@ impl Opened<'_> {
     }
 }
 
+/// A disc reader, freed on drop, which the borrow of its archive puts
+/// before the archive's.
+struct DiscReader<'a> {
+    reader: *mut SsmdDiscReader,
+    _archive: PhantomData<&'a SsmdArchive>,
+}
+
+impl Drop for DiscReader<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `reader` came from `ssmd_disc_reader_open`, its archive
+        // is still open (borrowed by `self`), and it's freed only here.
+        unsafe { ssmd_disc_reader_free(self.reader) };
+    }
+}
+
+impl DiscReader<'_> {
+    /// `count` sectors from `first`, read into an uninitialized buffer, as
+    /// one from C's `malloc` is.
+    fn read(&mut self, first: u32, count: usize) -> Result<Vec<u8>, SsmdStatus> {
+        let mut buffer = Vec::with_capacity(count * SECTOR);
+        // SAFETY: the reader is open and used by this thread only, and
+        // `buffer` has room for `count` sectors, which nothing else uses.
+        let status = unsafe {
+            ssmd_disc_reader_read(self.reader, first, count, buffer.as_mut_ptr())
+        };
+        match status {
+            SsmdStatus::Ok => {
+                // SAFETY: the read succeeded, so it wrote all `count`
+                // sectors of the buffer's capacity.
+                unsafe { buffer.set_len(count * SECTOR) };
+                Ok(buffer)
+            }
+            status => Err(status),
+        }
+    }
+}
+
+impl Opened<'_> {
+    fn disc_reader(&self, disc: usize) -> Result<DiscReader<'_>, SsmdStatus> {
+        // SAFETY: the archive is open and outlives the `DiscReader`, which
+        // borrows it; `out` is a local from `get`.
+        get(|out| unsafe { ssmd_disc_reader_open(self.archive, disc, out) })
+            .map(|reader| DiscReader { reader, _archive: PhantomData })
+    }
+}
+
 /// The host side of a write callback: every call, and the status to
 /// return from call number `fail_at` (from 0) on.
 #[derive(Default)]
@@ -512,6 +570,96 @@ fn a_disc_is_written_as_one_file_or_as_its_files() {
 }
 
 #[test]
+fn sectors_are_read_in_runs_and_out_of_order() {
+    for_each_archive(|archive, _| {
+        let image = image();
+        let mut reader = archive.disc_reader(PLAIN).unwrap();
+
+        assert_eq!(reader.read(0, DISC_SECTORS), Ok(image.clone()));
+        assert_eq!(reader.read(3, 1).as_deref(), Ok(&image[3 * SECTOR..4 * SECTOR]));
+        assert_eq!(reader.read(1, 2).as_deref(), Ok(&image[SECTOR..3 * SECTOR]));
+        assert_eq!(reader.read(5, 0), Ok(Vec::new()));
+        assert_eq!(reader.read(4, 2), Err(SsmdStatus::SectorOutOfRange));
+        // A count whose buffer length overflows is refused before the
+        // buffer is used.
+        let mut sector = [0_u8; SECTOR];
+        // SAFETY: the reader is open; the library must refuse the count
+        // without writing to `sector`.
+        let huge = unsafe {
+            ssmd_disc_reader_read(reader.reader, 1, usize::MAX, sector.as_mut_ptr())
+        };
+        assert_eq!(huge, SsmdStatus::SectorOutOfRange);
+
+        assert!(matches!(archive.disc_reader(5), Err(SsmdStatus::DiscOutOfRange)));
+    });
+}
+
+#[test]
+fn a_null_reader_archive_or_buffer_is_refused() {
+    let built = build::<u64>(HASH_TYPE_XXH3_64);
+    let reader = Reader::new(Vec::new());
+    let archive = open(Open::Memory, &built.bytes, &reader).unwrap();
+    let disc_reader = archive.disc_reader(PLAIN).unwrap();
+    let mut sector = [0_u8; SECTOR];
+
+    // SAFETY: a null archive is what's tested; `out` is a local.
+    let null_archive = get(|out| unsafe { ssmd_disc_reader_open(ptr::null(), PLAIN, out) });
+    assert_eq!(null_archive.err(), Some(SsmdStatus::NullArgument));
+    // SAFETY: the archive is open; a null out-pointer is what's tested.
+    let null_out = unsafe { ssmd_disc_reader_open(archive.archive, PLAIN, ptr::null_mut()) };
+    assert_eq!(null_out, SsmdStatus::NullArgument);
+    // SAFETY: a null reader is what's tested; `sector` holds one sector.
+    let null_reader = unsafe {
+        ssmd_disc_reader_read(ptr::null_mut(), 0, 1, sector.as_mut_ptr())
+    };
+    assert_eq!(null_reader, SsmdStatus::NullArgument);
+    // SAFETY: the reader is open; a null buffer is what's tested.
+    let null_buffer = unsafe {
+        ssmd_disc_reader_read(disc_reader.reader, 0, 1, ptr::null_mut())
+    };
+    assert_eq!(null_buffer, SsmdStatus::NullArgument);
+    // SAFETY: a null reader is what's tested; it must be ignored.
+    unsafe { ssmd_disc_reader_free(ptr::null_mut()) };
+}
+
+#[test]
+fn a_disc_past_the_table_of_contents_or_whose_files_dont_add_up_isnt_opened() {
+    let built = build_with::<u64>(HASH_TYPE_XXH3_64, |_, manifests| {
+        // The archive has one more manifest than its table of contents
+        // lists discs.
+        manifests.push(manifests[PLAIN].clone());
+        // Two discs whose files don't add up, one with clashing names too.
+        manifests[PLAIN].files[0].sector_count += 1;
+        manifests[CLASH].files[0].sector_count += 1;
+    });
+    let reader = Reader::new(Vec::new());
+    let archive = open(Open::Memory, &built.bytes, &reader).unwrap();
+
+    assert_eq!(archive.disc_count(), Ok(FOLDER + 1));
+    assert!(matches!(archive.disc_reader(FOLDER + 1), Err(SsmdStatus::DiscOutOfRange)));
+    for disc in [PLAIN, CLASH] {
+        assert!(matches!(archive.disc_reader(disc), Err(SsmdStatus::DamagedData)), "disc {disc}");
+    }
+    // Discs without files, or with names that can't be file names, are
+    // read by sector number alone.
+    for disc in [GDROM, OLD, FOLDER] {
+        assert!(archive.disc_reader(disc).is_ok(), "disc {disc}");
+    }
+}
+
+#[test]
+fn a_damaged_audio_block_is_damaged_data() {
+    let mut built = build::<u64>(HASH_TYPE_XXH3_64);
+    // Break the FLAC stream's marker, so it can't be decoded at all.
+    built.bytes[built.prefix_len..built.prefix_len + 4].fill(0);
+    let reader = Reader::new(Vec::new());
+    let archive = open(Open::Memory, &built.bytes, &reader).unwrap();
+
+    assert_eq!(archive.disc_reader(PLAIN).unwrap().read(0, 1), Err(SsmdStatus::DamagedData));
+    assert_eq!(write(&archive, PLAIN, false, &Writer::default()), SsmdStatus::DamagedData);
+}
+
+#[test]
 fn discs_that_cant_be_written_as_asked_are_refused_before_any_write() {
     let built = build::<u64>(HASH_TYPE_XXH3_64);
     let reader = Reader::new(Vec::new());
@@ -554,6 +702,7 @@ fn a_failing_or_cancelling_callback_stops_the_write_with_its_status() {
         let reader = Reader::failing(built.bytes.clone(), opening, status);
         let archive = open(Open::Reader, &built.bytes, &reader).unwrap();
         assert_eq!(write(&archive, PLAIN, false, &Writer::default()), expected);
+        assert_eq!(archive.disc_reader(PLAIN).unwrap().read(0, 1), Err(expected));
     }
 }
 
@@ -576,7 +725,7 @@ fn a_damaged_or_cut_short_archive_is_refused_on_opening() {
 /// made with a dictionary.
 #[test]
 #[cfg_attr(miri, ignore)]
-fn a_disc_with_data_is_written_whole() {
+fn a_disc_with_data_is_written_and_read_whole() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../cli_application/tests/fixtures/baseline/disc.ssmd"
@@ -587,5 +736,13 @@ fn a_disc_with_data_is_written_whole() {
 
     let writer = Writer::default();
     assert_eq!(write(&archive, 0, false, &writer), SsmdStatus::Ok);
-    assert_eq!(Ok(files_written(writer)[0].len() as u64), archive.size(0));
+    let disc = files_written(writer).remove(0);
+    assert_eq!(Ok(disc.len() as u64), archive.size(0));
+
+    // Sector by sector, in order, as an emulator reads.
+    let mut disc_reader = archive.disc_reader(0).unwrap();
+    for (index, sector) in disc.chunks(SECTOR).enumerate() {
+        let read = disc_reader.read(u32::try_from(index).unwrap(), 1).unwrap();
+        assert!(read == sector, "sector {index} read back differently");
+    }
 }

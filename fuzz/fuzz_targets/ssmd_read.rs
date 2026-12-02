@@ -11,7 +11,7 @@ use std::{
 
 use libfuzzer_sys::fuzz_target;
 use sprite_shrink::ChunkLocation;
-use sprite_shrink_cd::{DiscReconstructor, parse_ssmd_prefix, write_disc};
+use sprite_shrink_cd::{DiscReconstructor, SECTOR_LEN, parse_ssmd_prefix, write_disc};
 
 /// Discs read per input.
 const MAX_DISCS: usize = 4;
@@ -19,6 +19,9 @@ const MAX_DISCS: usize = 4;
 /// Sectors read per disc, through each read path, so one input can't run
 /// for minutes.
 const MAX_SECTORS: u32 = 64;
+
+/// Sectors per run read with `read_sectors`.
+const RUN_SECTORS: usize = 4;
 
 fuzz_target!(|data: &[u8]| {
     let Ok(parsed) = parse_ssmd_prefix::<u64>(data) else {
@@ -38,7 +41,7 @@ fuzz_target!(|data: &[u8]| {
     };
 
     for manifest in parsed.disc_manifests.iter().take(MAX_DISCS) {
-        if let Ok(reader) = DiscReconstructor::new(
+        if let Ok(mut reader) = DiscReconstructor::new(
             manifest,
             &parsed.indices,
             &parsed.data_dictionary,
@@ -46,10 +49,26 @@ fuzz_target!(|data: &[u8]| {
             &parsed.exception_blob,
             &parsed.subheader_table,
         ) {
-            for sector in 0..MAX_SECTORS {
+            /*Sectors spread over the whole disc, from the input's own
+            bytes so the fuzzer can steer them: forward and backward
+            jumps, cache hits and misses. Every eighth number is used as
+            it is, so some reads are past the end. Every fourth read is also
+            a run of a few sectors from the same place, which may pass the
+            end: `MAX_SECTORS` sectors in all.*/
+            let sectors = u32::try_from(reader.sector_count()).unwrap_or(u32::MAX).max(1);
+            let mut run = [[0; SECTOR_LEN]; RUN_SECTORS];
+            for (read, seed) in data.rchunks(4).take(MAX_SECTORS as usize / 2).enumerate() {
+                let mut bytes = [0; 4];
+                bytes[..seed.len()].copy_from_slice(seed);
+                let number = u32::from_le_bytes(bytes);
+                let sector = if read % 8 == 7 { number } else { number % sectors };
                 // Only a panic is a failure, so the results are dropped.
                 drop(reader.get_sector_data(sector));
+                if read % 4 == 0 {
+                    drop(reader.read_sectors(sector, &mut run));
+                }
             }
+            drop(reader.read_sectors(sectors, &mut []));
         }
 
         // Cancelling after `MAX_SECTORS` sectors bounds the run.

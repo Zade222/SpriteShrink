@@ -52,6 +52,8 @@ pub enum SsmdStatus {
     Cancelled = -13,
     /// A fault in this library.
     InternalError = -14,
+    /// The disc has no sector with that index.
+    SectorOutOfRange = -15,
 }
 
 /// What a host callback returns. Any value other than these two is an
@@ -168,6 +170,9 @@ impl From<ReconstructionError> for SsmdStatus {
             | ReconstructionError::ReconstructionFailure => {
                 SsmdStatus::InternalError
             }
+            ReconstructionError::SectorOutOfRange { .. } => {
+                SsmdStatus::SectorOutOfRange
+            }
             ReconstructionError::EccError { .. }
             | ReconstructionError::HashMismatchError { .. }
             | ReconstructionError::UnsupportedType(_)
@@ -179,6 +184,8 @@ impl From<ReconstructionError> for SsmdStatus {
             | ReconstructionError::UnknownException(_)
             | ReconstructionError::ExceptionDataOutOfRange { .. }
             | ReconstructionError::UnknownSubheader(_)
+            | ReconstructionError::UnorderedIndex(_)
+            | ReconstructionError::Manifest(_)
             | ReconstructionError::AudioBlockHashMismatch { .. } => {
                 SsmdStatus::DamagedData
             }
@@ -207,10 +214,12 @@ impl From<SpriteShrinkError> for SsmdStatus {
             | FFIStatus::VerificationHashMismatch
             | FFIStatus::VerificationMissingChunk
             | FFIStatus::BufferTooSmall
-            | FFIStatus::HashNotFound => SsmdStatus::DamagedData,
-            FFIStatus::IoError | FFIStatus::CallbackError => {
-                SsmdStatus::CallbackError
-            }
+            | FFIStatus::HashNotFound
+            /*zstd reports a damaged chunk or dictionary as an I/O error.
+            A host's callback errors reach this crate as `FfiError`s,
+            never as `sprite_shrink` I/O errors.*/
+            | FFIStatus::IoError => SsmdStatus::DamagedData,
+            FFIStatus::CallbackError => SsmdStatus::CallbackError,
             FFIStatus::StatusCancelled => SsmdStatus::Cancelled,
             FFIStatus::StatusOk
             | FFIStatus::NullArgument
@@ -254,6 +263,7 @@ mod tests {
             (SsmdStatus::CallbackError as i32, -12),
             (SsmdStatus::Cancelled as i32, -13),
             (SsmdStatus::InternalError as i32, -14),
+            (SsmdStatus::SectorOutOfRange as i32, -15),
             (SsmdCallbackStatus::Ok as i32, 0),
             (SsmdCallbackStatus::Error as i32, -1),
             (SsmdCallbackStatus::Cancelled as i32, -2),
@@ -286,6 +296,31 @@ mod tests {
                 SsmdStatus::CallbackError,
             ),
             (boxed(SpriteShrinkError::Cancelled), SsmdStatus::Cancelled),
+            // zstd's error for a damaged chunk, boxed as `write_disc` does
+            // and wrapped as a sector read does.
+            (
+                boxed(SpriteShrinkError::Io(io::Error::other("bad frame"))),
+                SsmdStatus::DamagedData,
+            ),
+            (
+                SpriteShrinkError::Io(io::Error::other("bad frame")).into(),
+                SsmdStatus::DamagedData,
+            ),
+            (ReconstructionError::UnorderedIndex("LBA map").into(), SsmdStatus::DamagedData),
+            (
+                ReconstructionError::DataLengthMismatch {
+                    sector_type: String::new(),
+                    expected: 2,
+                    actual: 1,
+                }.into(),
+                SsmdStatus::DamagedData,
+            ),
+            (
+                ReconstructionError::Manifest(
+                    crate::ManifestError::TooManyFiles { files: 100 }
+                ).into(),
+                SsmdStatus::DamagedData,
+            ),
             (host(FfiError::Cancelled), SsmdStatus::Cancelled),
             (host(FfiError::Callback(7)), SsmdStatus::CallbackError),
             (

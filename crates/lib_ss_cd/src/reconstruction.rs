@@ -14,6 +14,7 @@ use crate::{
     ecc::{calc_ecc_simd_inplace, calc_ecc_bitwise, calculate_edc},
     flac::{audio_block_len, decompress_flac_block},
     lib_error_handling::SpriteShrinkCDError,
+    manifest_check::{ManifestError, check_manifest},
     lib_structs::{
         DecodedSectorInfo, DiscManifest, MsfTime, RleSectorMap,
         SectorType, SSMDIndices, SubHeaderEntry
@@ -65,6 +66,16 @@ pub enum ReconstructionError {
 
     #[error("The disc manifest doesn't hold all the data for sector {0}")]
     MissingSectorData(u32),
+
+    #[error("Reading {count} sectors from sector {first} runs past the end \
+        of the disc, which has {total_sectors} sectors")]
+    SectorOutOfRange { first: u32, count: usize, total_sectors: usize },
+
+    #[error("The disc manifest's {0} is out of order")]
+    UnorderedIndex(&'static str),
+
+    #[error("The disc manifest is damaged: {0}")]
+    Manifest(#[from] ManifestError),
 
     #[error("Missing exception data for Exception sector type")]
     MissingExceptionData,
@@ -260,8 +271,9 @@ const PROGRESS_SECTORS: usize = 256;
 ///
 /// # Errors
 ///
-/// Returns an error if either fetch callback fails, a sector can't be
-/// rebuilt, or the rebuilt disc doesn't match `veri_hash`.
+/// Returns an error if the manifest fails its checks
+/// ([`ReconstructionError::Manifest`]), either fetch callback fails, a
+/// sector can't be rebuilt, or the rebuilt disc doesn't match `veri_hash`.
 #[expect(
     clippy::too_many_arguments,
     reason = "each archive section is a separate borrow; grouping them is \
@@ -288,6 +300,8 @@ where
     of the get_chunk_data callback and keeping memory usage low per
     verification task.*/
     const BATCH_SIZE: usize = 64;
+
+    check_manifest(manifest).map_err(ReconstructionError::from)?;
 
     let (data_tx, data_rx) = bounded(4);
     let (audio_tx, audio_rx) = bounded(4);
@@ -971,8 +985,9 @@ fn rebuild_batch(mut batch: RebuildBatch<'_>) -> Result<RebuildBatch<'_>, Recons
 ///
 /// # Errors
 ///
-/// Returns an error if `read_stored` fails or returns the wrong number of
-/// bytes, a chunk or audio block can't be decompressed,
+/// Returns an error if the manifest fails its checks
+/// ([`ReconstructionError::Manifest`]), `read_stored` fails or returns the
+/// wrong number of bytes, a chunk or audio block can't be decompressed,
 /// a sector can't be rebuilt, writing fails, the rebuilt disc doesn't match
 /// the integrity hash, or `is_cancelled` returns `true`. `writer` may hold
 /// part of the disc after an error.
@@ -1001,6 +1016,8 @@ where
     E: std::error::Error + Send + Sync + 'static,
     P: FnMut(u64),
 {
+    check_manifest(manifest).map_err(ReconstructionError::from)?;
+
     let chunks: Vec<(H, usize)> = manifest.data_stream_layout.iter()
         .map(|data| (data.hash, data.uncomp_len as usize))
         .collect();

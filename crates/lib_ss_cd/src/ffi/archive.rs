@@ -75,8 +75,9 @@ impl Source {
                 // SAFETY: `ssmd_archive_open_memory`'s contract: `data` is
                 // non-null (checked there) and points to `len` readable
                 // bytes that stay valid and unchanged until the handle
-                // holding this source is freed, which can't happen during
-                // a call that borrows the handle.
+                // holding this source is freed. That can't happen during a
+                // call that borrows the handle, nor while one of its disc
+                // readers lives (`ssmd_disc_reader_open`'s contract).
                 let bytes = unsafe { slice::from_raw_parts(data, len) };
                 usize::try_from(offset).ok()
                     .and_then(|start| bytes.get(start..start.checked_add(length)?))
@@ -214,15 +215,17 @@ fn unsplittable<H>(
     if manifest.files.is_empty() {
         return Some(SsmdStatus::NoFileLayout);
     }
+    /*Damage first: a disc reader refuses only a disc whose files don't add
+    up, so that must show even when a name is unusable too.*/
+    let total = files.iter().fold(0_u64, |total, file| total.saturating_add(file.size));
+    if total != size {
+        return Some(SsmdStatus::DamagedData);
+    }
     let mut seen = HashSet::new();
     let names_ok = files.iter().zip(&manifest.files).all(|(info, file)| {
         info.name.is_some() && seen.insert(file.name.to_lowercase())
     });
-    if !names_ok {
-        return Some(SsmdStatus::InvalidName);
-    }
-    let total = files.iter().fold(0_u64, |total, file| total.saturating_add(file.size));
-    (total != size).then_some(SsmdStatus::DamagedData)
+    (!names_ok).then_some(SsmdStatus::InvalidName)
 }
 
 /// Writes `value` to `out`, or returns `NullArgument` if `out` is null.
@@ -408,6 +411,7 @@ fn read_prefix(source: &Source, archive_size: u64) -> Result<Vec<u8>, SsmdStatus
 ///
 /// A non-null `archive` must come from one of the open functions, not have
 /// been freed already, and not be used afterwards, nor while this runs.
+/// Every disc reader of it must have been freed first.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ssmd_archive_free(archive: *mut SsmdArchive) {
     if !archive.is_null() {
