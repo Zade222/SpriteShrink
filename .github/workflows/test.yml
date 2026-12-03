@@ -131,20 +131,28 @@ jobs:
       - name: Cache build artifacts
         uses: Swatinem/rust-cache@v2
 
+      # nextest runs each test in its own Miri process, as many at once as
+      # the runner has cores; `cargo miri test` runs them one after another,
+      # as Miri reports one CPU. The script checks the download's SHA-256
+      # before installing. `.config/nextest.toml` starts the slow tests
+      # first.
+      - name: Install cargo-nextest
+        run: curl -LsSf https://get.nexte.st/install.sh | sh -s -- --version 0.9.152
+
       # Miri can't call zstd's C code, so the tests that compress, or
       # decompress a file's chunks, are ignored under it
       # (`cfg_attr(miri, ignore)`). Opening an archive, listing its files and
       # the refusals run.
       - name: FFI tests under Miri
         run: >
-          cargo miri test -p sprite_shrink --test integration ffi_smoke::
+          cargo miri nextest run -p sprite_shrink --test integration ffi_smoke::
 
       # The test archive holds only audio, so writing or reading a disc
       # decodes FLAC (Rust) and never zstd. The test with data chunks is
       # ignored.
       - name: CD FFI tests under Miri
         run: >
-          cargo miri test -p sprite_shrink_cd --test integration ffi_smoke::
+          cargo miri nextest run -p sprite_shrink_cd --test integration ffi_smoke::
 
       # The ECC kernel has no unsafe code of its own, but runs on
       # fearless_simd's loads, stores and intrinsics, which are unsafe inside

@@ -1,0 +1,22 @@
+# cargo-nextest settings. CI runs the C interface tests under Miri with
+# `cargo miri nextest run`, which uses the `default-miri` profile: one Miri
+# process per test, several at a time.
+
+# nextest starts tests in the order it lists them, and under Miri a few
+# tests take most of the run, so they start first and the short ones fill
+# in around them. Without this they started last and finished alone.
+[[profile.default-miri.overrides]]
+filter = '''
+    (package(sprite_shrink_cd) & (
+        test(=ffi_smoke::a_disc_is_written_as_one_file)
+        | test(=ffi_smoke::a_disc_is_written_as_its_files)
+        | test(=ffi_smoke::sectors_are_read_in_runs_and_out_of_order)
+        | test(=ffi_smoke::the_stored_audio_block_holds_the_image)
+        | test(=ffi_smoke::a_failing_or_cancelling_callback_stops_the_write_with_its_status)
+    ))
+    | (package(sprite_shrink) & (
+        test(=ffi_smoke::ffi_serialized_files_u64_match_rust_api)
+        | test(=ffi_smoke::ffi_serialized_files_u128_match_rust_api)
+    ))
+'''
+priority = 10
