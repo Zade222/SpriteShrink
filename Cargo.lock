@@ -1334,7 +1334,6 @@ dependencies = [
  "foldhash",
  "libc",
  "proptest",
- "rayon",
  "serde",
  "sha2",
  "sprite_shrink_test_support",
