@@ -4,6 +4,10 @@
 //! back decodes FLAC, which is Rust, and never zstd, which is C, so these
 //! tests run under Miri too. Only the test that reads data chunks is
 //! skipped there.
+//!
+//! The audio is stored already encoded, in `tests/fixtures`: under Miri,
+//! encoding it took about as long as the rest of a test, and nextest runs
+//! each test in its own process, so it would be encoded once per test.
 
 use std::{
     ffi::{CStr, c_char, c_void},
@@ -25,7 +29,8 @@ use sprite_shrink_cd::{
     ContentBlock, DiscArea, DiscFile, DiscIndex, DiscManifest, DiscTrack,
     RleSectorMap, SSMDPrefix, SSMDTocEntry, SectorType, TrackSession,
     TrackType,
-    build_ssmd_prefix, compress_audio_block, generate_cue_string,
+    build_ssmd_prefix, compress_audio_block, decompress_flac_block,
+    generate_cue_string,
     generate_split_cue_string,
     ffi::{
         SsmdArchive, SsCallbackStatus, SsmdDiscReader, SsStatus,
@@ -130,7 +135,7 @@ fn build_with<H: Hashable + Encode>(
 ) -> TestArchive<H> {
     let image = image();
     let hash = H::from_bytes_with_seed(&image);
-    let flac = compress_audio_block(&image, false).unwrap();
+    let flac = AUDIO_BLOCK;
     let flac_len = u32::try_from(flac.len()).unwrap();
 
     let names = ["plain.bin", "gdrom.bin", "old.bin", "clash.bin", "folder.bin"];
@@ -171,9 +176,24 @@ fn build_with<H: Hashable + Encode>(
     })
     .unwrap();
     let prefix_len = bytes.len();
-    bytes.extend_from_slice(&flac);
+    bytes.extend_from_slice(flac);
 
     TestArchive { bytes, prefix_len, manifests }
+}
+
+/// `image()` as `compress_audio_block` encoded it.
+/// [`the_stored_audio_block_holds_the_image`] checks it.
+const AUDIO_BLOCK: &[u8] = include_bytes!("../fixtures/ffi_audio_block.flac");
+
+/// The stored block decodes to `image()`, and the encoder still makes a
+/// block that does. Its bytes may differ from the stored one's after a
+/// flac-codec update, which doesn't matter to these tests.
+#[test]
+fn the_stored_audio_block_holds_the_image() {
+    let image = image();
+    assert_eq!(decompress_flac_block(AUDIO_BLOCK, image.len()).unwrap(), image);
+    let encoded = compress_audio_block(&image, false).unwrap();
+    assert_eq!(decompress_flac_block(&encoded, image.len()).unwrap(), image);
 }
 
 /// The host side of a read callback: the archive's bytes, and the status
@@ -557,14 +577,20 @@ fn cue_sheets_are_the_library_s_for_the_layout_asked_for() {
 }
 
 #[test]
-fn a_disc_is_written_as_one_file_or_as_its_files() {
+fn a_disc_is_written_as_one_file() {
     for_each_archive(|archive, _| {
-        let image = image();
-
         let joined = Writer::default();
         assert_eq!(write(archive, PLAIN, false, &joined), SsStatus::Ok);
-        assert_eq!(files_written(joined), std::slice::from_ref(&image));
+        assert_eq!(files_written(joined), [image()]);
+    });
+}
 
+// Separate from the joined write so that the two can run in parallel
+// under Miri, where each writes for about a minute and a half.
+#[test]
+fn a_disc_is_written_as_its_files() {
+    for_each_archive(|archive, _| {
+        let image = image();
         let split = Writer::default();
         assert_eq!(write(archive, PLAIN, true, &split), SsStatus::Ok);
         let (first, second) = image.split_at(3 * SECTOR);
