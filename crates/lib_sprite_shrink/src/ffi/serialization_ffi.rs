@@ -12,8 +12,8 @@ use bitcode::Encode;
 use dashmap::DashMap;
 use libc::c_char;
 
-use crate::ffi::ffi_error_handling::{
-    FFIResult
+use crate::ffi::ffi_status::{
+    SsStatus
 };
 use crate::ffi::ffi_types::{
     FFICompData,
@@ -40,8 +40,8 @@ use crate::serialization::{build_ssmc_prefix, serialize_uncompressed_data};
 /// # Errors
 ///
 /// * `NullArgument` if a filename or `chunk_metadata` pointer is null.
-/// * `InvalidString` if a filename isn't valid UTF-8.
-/// * `DuplicateFilename` if two manifests have the same name. Keying by
+/// * `InvalidName` if a filename isn't valid UTF-8.
+/// * `InvalidName` if two manifests have the same name. Keying by
 ///   name would otherwise drop one of the files without an error.
 ///
 /// # Safety
@@ -52,10 +52,10 @@ unsafe fn read_file_manifest<F, H>(
     manifests: *const FFIFileManifestParent<F>,
     filenames: *const *const c_char,
     len: usize,
-) -> Result<DashMap<String, FileManifestParent<H>>, FFIResult>
+) -> Result<DashMap<String, FileManifestParent<H>>, SsStatus>
 where
     for<'a> FileManifestParent<H>:
-        TryFrom<&'a FFIFileManifestParent<F>, Error = FFIResult>,
+        TryFrom<&'a FFIFileManifestParent<F>, Error = SsStatus>,
 {
     // SAFETY: the caller guarantees `manifests` holds `len` elements.
     let ffi_manifests = unsafe { slice::from_raw_parts(manifests, len) };
@@ -66,19 +66,19 @@ where
 
     for (ffi_fmp, &name_ptr) in ffi_manifests.iter().zip(name_ptrs) {
         if name_ptr.is_null() {
-            return Err(FFIResult::NullArgument);
+            return Err(SsStatus::NullArgument);
         }
 
         // SAFETY: `name_ptr` isn't null, and the caller guarantees it's
         // null-terminated.
         let Ok(filename) = unsafe { CStr::from_ptr(name_ptr) }.to_str() else {
-            return Err(FFIResult::InvalidString);
+            return Err(SsStatus::InvalidName);
         };
 
         let manifest = FileManifestParent::try_from(ffi_fmp)?;
 
         if file_manifest.insert(filename.to_owned(), manifest).is_some() {
-            return Err(FFIResult::DuplicateFilename);
+            return Err(SsStatus::InvalidName);
         }
     }
 
@@ -90,11 +90,11 @@ where
 ///
 /// # Errors
 ///
-/// Returns `InvalidString` if a filename contains a null byte. Names read
+/// Returns `InvalidName` if a filename contains a null byte. Names read
 /// from C strings can't, but it's checked rather than assumed.
 fn into_ffi_output<H, F>(
     data: SerializedData<H>
-) -> Result<FFISerializedOutput<F>, FFIResult>
+) -> Result<FFISerializedOutput<F>, SsStatus>
 where
     F: From<H>,
 {
@@ -147,7 +147,7 @@ where
 /// # Safety
 ///
 /// * Both `args` and `out_ptr` must be non‑null pointers. If either is null,
-///   the function returns `FFIResult::NullArgument`.
+///   the function returns `SsStatus::NullArgument`.
 /// * All pointer arguments **must** be non‑null and point to valid memory that
 ///   lives at least for the duration of the call.
 /// * `args.manifest_array_ptr` must also be a valid, non‑null pointer to an
@@ -159,15 +159,15 @@ where
 ///
 /// # Return value
 ///
-/// Returns an `FFIResult` indicating the outcome:
+/// Returns an `SsStatus` indicating the outcome:
 ///
-/// * `FFIResult::StatusOk` – The operation succeeded and `*out_ptr` now points to a
+/// * `SsStatus::Ok` – The operation succeeded and `*out_ptr` now points to a
 ///   valid `FFISerializedOutputU64`.
-/// * `FFIResult::NullArgument` – `args`, `out_ptr`, the manifest or
+/// * `SsStatus::NullArgument` – `args`, `out_ptr`, the manifest or
 ///   filename array inside `args`, one of the filenames, or a manifest's
 ///   `chunk_metadata` was null.
-/// * `FFIResult::InvalidString` – A filename isn't valid UTF-8.
-/// * `FFIResult::DuplicateFilename` – Two manifests have the same filename.
+/// * `SsStatus::InvalidName` – A filename isn't valid UTF-8.
+/// * `SsStatus::InvalidName` – Two manifests have the same filename.
 #[unsafe(no_mangle)]
 #[expect(
     clippy::double_must_use,
@@ -177,10 +177,10 @@ where
 pub unsafe extern "C" fn serialize_uncompressed_data_u64(
     args: *const SerializeUncompressedDataArgsU64,
     out_ptr: *mut *mut FFISerializedOutputU64
-) -> FFIResult {
+) -> SsStatus {
     if args.is_null()
         || out_ptr.is_null() {
-            return FFIResult::NullArgument;
+            return SsStatus::NullArgument;
     }
 
     // SAFETY: `args` was checked for null above, and the caller guarantees
@@ -189,7 +189,7 @@ pub unsafe extern "C" fn serialize_uncompressed_data_u64(
 
     if args_int.manifest_array_ptr.is_null() ||
         args_int.filenames.is_null() {
-            return FFIResult::NullArgument;
+            return SsStatus::NullArgument;
     }
 
     /*Pair each manifest with its filename in the DashMap the original
@@ -218,7 +218,7 @@ pub unsafe extern "C" fn serialize_uncompressed_data_u64(
     // SAFETY: `out_ptr` was checked for null above, and the caller
     // guarantees it's valid for writes.
     unsafe { *out_ptr = Box::into_raw(Box::new(output)) };
-    FFIResult::StatusOk
+    SsStatus::Ok
 }
 
 /// Serialises uncompressed sprite data using 128bit hash keys.
@@ -240,7 +240,7 @@ pub unsafe extern "C" fn serialize_uncompressed_data_u64(
 /// # Safety
 ///
 /// * Both `args` and `out_ptr` must be non‑null pointers. If either is null,
-///   the function returns `FFIResult::NullArgument`.
+///   the function returns `SsStatus::NullArgument`.
 /// * All pointer arguments **must** be non‑null and point to valid memory that
 ///   lives at least for the duration of the call.
 /// * `args.manifest_array_ptr` must also be a valid, non‑null pointer to an
@@ -252,15 +252,15 @@ pub unsafe extern "C" fn serialize_uncompressed_data_u64(
 ///
 /// # Return value
 ///
-/// Returns an `FFIResult` indicating the outcome:
+/// Returns an `SsStatus` indicating the outcome:
 ///
-/// * `FFIResult::StatusOk` – The operation succeeded and `*out_ptr` now points to a
+/// * `SsStatus::Ok` – The operation succeeded and `*out_ptr` now points to a
 ///   valid `FFISerializedOutputU128`.
-/// * `FFIResult::NullArgument` – `args`, `out_ptr`, the manifest or
+/// * `SsStatus::NullArgument` – `args`, `out_ptr`, the manifest or
 ///   filename array inside `args`, one of the filenames, or a manifest's
 ///   `chunk_metadata` was null.
-/// * `FFIResult::InvalidString` – A filename isn't valid UTF-8.
-/// * `FFIResult::DuplicateFilename` – Two manifests have the same filename.
+/// * `SsStatus::InvalidName` – A filename isn't valid UTF-8.
+/// * `SsStatus::InvalidName` – Two manifests have the same filename.
 #[unsafe(no_mangle)]
 #[expect(
     clippy::double_must_use,
@@ -270,10 +270,10 @@ pub unsafe extern "C" fn serialize_uncompressed_data_u64(
 pub unsafe extern "C" fn serialize_uncompressed_data_u128(
     args: *const SerializeUncompressedDataArgsU128,
     out_ptr: *mut *mut FFISerializedOutputU128
-) -> FFIResult {
+) -> SsStatus {
     if args.is_null()
         || out_ptr.is_null() {
-            return FFIResult::NullArgument;
+            return SsStatus::NullArgument;
     }
 
     // SAFETY: `args` was checked for null above, and the caller guarantees
@@ -282,7 +282,7 @@ pub unsafe extern "C" fn serialize_uncompressed_data_u128(
 
     if args_int.manifest_array_ptr.is_null() ||
         args_int.filenames.is_null() {
-            return FFIResult::NullArgument;
+            return SsStatus::NullArgument;
     }
 
     /*Pair each manifest with its filename in the DashMap the original
@@ -311,7 +311,7 @@ pub unsafe extern "C" fn serialize_uncompressed_data_u128(
     // SAFETY: `out_ptr` was checked for null above, and the caller
     // guarantees it's valid for writes.
     unsafe { *out_ptr = Box::into_raw(Box::new(output)) };
-    FFIResult::StatusOk
+    SsStatus::Ok
 }
 
 /// Reconstructs each vector that was originally created in
@@ -451,7 +451,7 @@ pub unsafe extern "C" fn free_serialized_output_u128(
 /// # Errors
 ///
 /// * `NullArgument` if a filename pointer is null.
-/// * `InvalidString` if a filename isn't valid UTF-8.
+/// * `InvalidName` if a filename isn't valid UTF-8.
 ///
 /// # Safety
 ///
@@ -460,7 +460,7 @@ pub unsafe extern "C" fn free_serialized_output_u128(
 unsafe fn read_toc(
     toc: *const FFITocEntry,
     len: usize,
-) -> Result<Vec<SSMCTocEntry>, FFIResult> {
+) -> Result<Vec<SSMCTocEntry>, SsStatus> {
     // SAFETY: the caller guarantees `toc` holds `len` elements.
     let entries = unsafe { slice::from_raw_parts(toc, len) };
 
@@ -468,7 +468,7 @@ unsafe fn read_toc(
         .iter()
         .map(|entry| {
             if entry.filename.is_null() {
-                return Err(FFIResult::NullArgument);
+                return Err(SsStatus::NullArgument);
             }
 
             // SAFETY: `filename` isn't null, and the caller guarantees it's
@@ -476,7 +476,7 @@ unsafe fn read_toc(
             let Ok(filename) = unsafe { CStr::from_ptr(entry.filename) }
                 .to_str()
             else {
-                return Err(FFIResult::InvalidString);
+                return Err(SsStatus::InvalidName);
             };
 
             Ok(SSMCTocEntry {
@@ -498,11 +498,11 @@ unsafe fn read_toc(
 /// Each non-null buffer in `comp` must hold its recorded number of bytes.
 unsafe fn read_comp_data(
     comp: &FFICompData
-) -> Result<CompressionResult, FFIResult> {
+) -> Result<CompressionResult, SsStatus> {
     if comp.dictionary_data_ptr.is_null() ||
         comp.enc_chunk_index_data_ptr.is_null()
     {
-        return Err(FFIResult::NullArgument);
+        return Err(SsStatus::NullArgument);
     }
 
     // SAFETY: the pointer isn't null, and the caller guarantees it holds
@@ -542,14 +542,14 @@ unsafe fn build_ssmc_prefix_internal<F, H>(
     file_count: usize,
     comp_data: *const FFICompData,
     hash_type: u8,
-) -> Result<FFIVecBytes, FFIResult>
+) -> Result<FFIVecBytes, SsStatus>
 where
     for<'a> FileManifestParent<H>:
-        TryFrom<&'a FFIFileManifestParent<F>, Error = FFIResult>,
+        TryFrom<&'a FFIFileManifestParent<F>, Error = SsStatus>,
     H: Encode,
 {
     if toc.is_null() || manifests.is_null() || comp_data.is_null() {
-        return Err(FFIResult::NullArgument);
+        return Err(SsStatus::NullArgument);
     }
 
     // SAFETY: `toc` isn't null, and the caller guarantees it holds
@@ -563,7 +563,7 @@ where
     }
         .iter()
         .map(FileManifestParent::try_from)
-        .collect::<Result<Vec<FileManifestParent<H>>, FFIResult>>()?;
+        .collect::<Result<Vec<FileManifestParent<H>>, SsStatus>>()?;
 
     // SAFETY: `comp_data` isn't null, and the caller guarantees it points to
     // a valid `FFICompData`.
@@ -595,12 +595,13 @@ where
 ///
 /// # Returns
 ///
-/// * `FFIResult::StatusOk` on success.
-/// * `FFIResult::NullArgument` if any pointer argument, a filename in
+/// * `SsStatus::Ok` on success.
+/// * `SsStatus::NullArgument` if any pointer argument, a filename in
 ///   `toc`, a manifest's `chunk_metadata`, or a buffer in `comp_data` is
 ///   null.
-/// * `FFIResult::InvalidString` if a filename isn't valid UTF-8.
-/// * `FFIResult::InternalError` if the archive is too large for the
+/// * `SsStatus::InvalidName` if a filename isn't valid UTF-8, or isn't a
+///   name an archive can hold.
+/// * `SsStatus::ArchiveTooLarge` if the archive is too large for the
 ///   header's 32-bit fields.
 ///
 /// # Safety
@@ -623,9 +624,9 @@ pub unsafe extern "C" fn build_ssmc_prefix_u64(
     file_count: usize,
     comp_data: *const FFICompData,
     out_ptr: *mut *mut FFIVecBytes,
-) -> FFIResult {
+) -> SsStatus {
     if out_ptr.is_null() {
-        return FFIResult::NullArgument;
+        return SsStatus::NullArgument;
     }
 
     // SAFETY: the caller upholds this function's contract, which is the
@@ -643,7 +644,7 @@ pub unsafe extern "C" fn build_ssmc_prefix_u64(
             // SAFETY: `out_ptr` was checked for null above and the caller
             // guarantees it is valid for writes.
             unsafe { *out_ptr = Box::into_raw(Box::new(prefix)) };
-            FFIResult::StatusOk
+            SsStatus::Ok
         }
         Err(status) => status,
     }
@@ -667,12 +668,13 @@ pub unsafe extern "C" fn build_ssmc_prefix_u64(
 ///
 /// # Returns
 ///
-/// * `FFIResult::StatusOk` on success.
-/// * `FFIResult::NullArgument` if any pointer argument, a filename in
+/// * `SsStatus::Ok` on success.
+/// * `SsStatus::NullArgument` if any pointer argument, a filename in
 ///   `toc`, a manifest's `chunk_metadata`, or a buffer in `comp_data` is
 ///   null.
-/// * `FFIResult::InvalidString` if a filename isn't valid UTF-8.
-/// * `FFIResult::InternalError` if the archive is too large for the
+/// * `SsStatus::InvalidName` if a filename isn't valid UTF-8, or isn't a
+///   name an archive can hold.
+/// * `SsStatus::ArchiveTooLarge` if the archive is too large for the
 ///   header's 32-bit fields.
 ///
 /// # Safety
@@ -695,9 +697,9 @@ pub unsafe extern "C" fn build_ssmc_prefix_u128(
     file_count: usize,
     comp_data: *const FFICompData,
     out_ptr: *mut *mut FFIVecBytes,
-) -> FFIResult {
+) -> SsStatus {
     if out_ptr.is_null() {
-        return FFIResult::NullArgument;
+        return SsStatus::NullArgument;
     }
 
     // SAFETY: the caller upholds this function's contract, which is the
@@ -715,7 +717,7 @@ pub unsafe extern "C" fn build_ssmc_prefix_u128(
             // SAFETY: `out_ptr` was checked for null above and the caller
             // guarantees it is valid for writes.
             unsafe { *out_ptr = Box::into_raw(Box::new(prefix)) };
-            FFIResult::StatusOk
+            SsStatus::Ok
         }
         Err(status) => status,
     }

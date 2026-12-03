@@ -9,7 +9,7 @@
 //! from then on. The handle hides the archive's hash width, so one set of
 //! functions reads every archive.
 //!
-//! Every function but the free functions returns an `SsmdStatus`. Strings
+//! Every function but the free functions returns an `SsStatus`. Strings
 //! the archive owns stay valid until it's freed; a CUE sheet is the
 //! caller's, freed with `ssmd_string_free`.
 //!
@@ -26,7 +26,7 @@ pub use reader::{
 };
 
 mod status;
-pub use status::{SsmdCallbackStatus, SsmdStatus};
+pub use sprite_shrink::ffi::{SsCallbackStatus, SsStatus};
 
 mod write;
 pub use write::{SsmdWriteFn, ssmd_disc_write};

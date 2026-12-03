@@ -28,7 +28,7 @@ use sprite_shrink_cd::{
     build_ssmd_prefix, compress_audio_block, generate_cue_string,
     generate_split_cue_string,
     ffi::{
-        SsmdArchive, SsmdCallbackStatus, SsmdDiscReader, SsmdStatus,
+        SsmdArchive, SsCallbackStatus, SsmdDiscReader, SsStatus,
         ssmd_archive_disc_count, ssmd_archive_free, ssmd_archive_open_memory,
         ssmd_archive_open_reader, ssmd_disc_collection, ssmd_disc_cue_sheet,
         ssmd_disc_file_count, ssmd_disc_file_name, ssmd_disc_file_size,
@@ -218,11 +218,11 @@ unsafe extern "C" fn read_bytes(
     }
     let start = usize::try_from(offset).unwrap();
     let Some(bytes) = reader.bytes.get(start..start + length) else {
-        return SsmdCallbackStatus::Error as i32;
+        return SsCallbackStatus::Error as i32;
     };
     // SAFETY: the library passes `length` writable bytes.
     unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, length) };
-    SsmdCallbackStatus::Ok as i32
+    SsCallbackStatus::Ok as i32
 }
 
 /// How a test archive is opened.
@@ -246,7 +246,7 @@ impl Drop for Opened<'_> {
     }
 }
 
-fn open<'a>(how: Open, bytes: &'a [u8], reader: &'a Reader) -> Result<Opened<'a>, SsmdStatus> {
+fn open<'a>(how: Open, bytes: &'a [u8], reader: &'a Reader) -> Result<Opened<'a>, SsStatus> {
     let mut archive = ptr::null_mut();
     let status = match how {
         // SAFETY: `bytes` outlives the returned `Opened`, which frees the
@@ -267,16 +267,16 @@ fn open<'a>(how: Open, bytes: &'a [u8], reader: &'a Reader) -> Result<Opened<'a>
         },
     };
     match status {
-        SsmdStatus::Ok => Ok(Opened { archive, _bytes: bytes }),
+        SsStatus::Ok => Ok(Opened { archive, _bytes: bytes }),
         status => Err(status),
     }
 }
 
 /// Calls an accessor that writes one value.
-fn get<T: Default>(call: impl FnOnce(*mut T) -> SsmdStatus) -> Result<T, SsmdStatus> {
+fn get<T: Default>(call: impl FnOnce(*mut T) -> SsStatus) -> Result<T, SsStatus> {
     let mut value = T::default();
     match call(&raw mut value) {
-        SsmdStatus::Ok => Ok(value),
+        SsStatus::Ok => Ok(value),
         status => Err(status),
     }
 }
@@ -285,69 +285,72 @@ fn get<T: Default>(call: impl FnOnce(*mut T) -> SsmdStatus) -> Result<T, SsmdSta
 /// is open.
 fn get_str(
     _archive: &Opened,
-    call: impl FnOnce(*mut *const c_char) -> SsmdStatus,
-) -> Result<String, SsmdStatus> {
+    call: impl FnOnce(*mut *const c_char) -> SsStatus,
+) -> Result<String, SsStatus> {
     let mut name = ptr::null();
     match call(&raw mut name) {
         // SAFETY: on success the library wrote a nul-terminated string
         // that lives as long as the archive, which `_archive` borrows.
-        SsmdStatus::Ok => Ok(unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned()),
+        SsStatus::Ok => Ok(unsafe { CStr::from_ptr(name) }
+            .to_string_lossy()
+            .into_owned()
+        ),
         status => Err(status),
     }
 }
 
 /// The accessors, each called on an open archive with a local out-pointer.
 impl Opened<'_> {
-    fn disc_count(&self) -> Result<usize, SsmdStatus> {
+    fn disc_count(&self) -> Result<usize, SsStatus> {
         // SAFETY: the archive is open and `out` is a local from `get`.
         get(|out| unsafe { ssmd_archive_disc_count(self.archive, out) })
     }
 
-    fn name(&self, disc: usize) -> Result<String, SsmdStatus> {
+    fn name(&self, disc: usize) -> Result<String, SsStatus> {
         // SAFETY: the archive is open and `out` is a local from `get_str`.
         get_str(self, |out| unsafe { ssmd_disc_name(self.archive, disc, out) })
     }
 
-    fn size(&self, disc: usize) -> Result<u64, SsmdStatus> {
+    fn size(&self, disc: usize) -> Result<u64, SsStatus> {
         // SAFETY: the archive is open and `out` is a local from `get`.
         get(|out| unsafe { ssmd_disc_size(self.archive, disc, out) })
     }
 
-    fn collection(&self, disc: usize) -> Result<u8, SsmdStatus> {
+    fn collection(&self, disc: usize) -> Result<u8, SsStatus> {
         // SAFETY: the archive is open and `out` is a local from `get`.
         get(|out| unsafe { ssmd_disc_collection(self.archive, disc, out) })
     }
 
-    fn keeps_layout(&self, disc: usize) -> Result<bool, SsmdStatus> {
+    fn keeps_layout(&self, disc: usize) -> Result<bool, SsStatus> {
         // SAFETY: the archive is open and `out` is a local from `get`.
         get(|out| unsafe { ssmd_disc_keeps_layout(self.archive, disc, out) })
     }
 
-    fn file_count(&self, disc: usize) -> Result<usize, SsmdStatus> {
+    fn file_count(&self, disc: usize) -> Result<usize, SsStatus> {
         // SAFETY: the archive is open and `out` is a local from `get`.
         get(|out| unsafe { ssmd_disc_file_count(self.archive, disc, out) })
     }
 
-    fn file_name(&self, disc: usize, file: usize) -> Result<String, SsmdStatus> {
+    fn file_name(&self, disc: usize, file: usize) -> Result<String, SsStatus> {
         // SAFETY: the archive is open and `out` is a local from `get_str`.
         get_str(self, |out| unsafe { ssmd_disc_file_name(self.archive, disc, file, out) })
     }
 
-    fn file_size(&self, disc: usize, file: usize) -> Result<u64, SsmdStatus> {
+    fn file_size(&self, disc: usize, file: usize) -> Result<u64, SsStatus> {
         // SAFETY: the archive is open and `out` is a local from `get`.
         get(|out| unsafe { ssmd_disc_file_size(self.archive, disc, file, out) })
     }
 
     /// The CUE sheet, or `InternalError` if its length isn't the one
     /// reported.
-    fn cue_sheet(&self, disc: usize, split: bool) -> Result<String, SsmdStatus> {
+    fn cue_sheet(&self, disc: usize, split: bool) -> Result<String, SsStatus> {
         let mut sheet = ptr::null_mut();
         let mut len = 0;
         // SAFETY: the archive is open, and both out-pointers are locals.
         let status = unsafe {
             ssmd_disc_cue_sheet(self.archive, disc, split, &raw mut sheet, &raw mut len)
         };
-        if status != SsmdStatus::Ok {
+        if status != SsStatus::Ok {
             return Err(status);
         }
         // SAFETY: on success `sheet` is a nul-terminated string, the
@@ -356,7 +359,7 @@ impl Opened<'_> {
         // SAFETY: `sheet` came from `ssmd_disc_cue_sheet` and isn't used
         // again.
         unsafe { ssmd_string_free(sheet) };
-        if text.len() == len { Ok(text) } else { Err(SsmdStatus::InternalError) }
+        if text.len() == len { Ok(text) } else { Err(SsStatus::InternalError) }
     }
 }
 
@@ -378,7 +381,7 @@ impl Drop for DiscReader<'_> {
 impl DiscReader<'_> {
     /// `count` sectors from `first`, read into an uninitialized buffer, as
     /// one from C's `malloc` is.
-    fn read(&mut self, first: u32, count: usize) -> Result<Vec<u8>, SsmdStatus> {
+    fn read(&mut self, first: u32, count: usize) -> Result<Vec<u8>, SsStatus> {
         let mut buffer = Vec::with_capacity(count * SECTOR);
         // SAFETY: the reader is open and used by this thread only, and
         // `buffer` has room for `count` sectors, which nothing else uses.
@@ -386,7 +389,7 @@ impl DiscReader<'_> {
             ssmd_disc_reader_read(self.reader, first, count, buffer.as_mut_ptr())
         };
         match status {
-            SsmdStatus::Ok => {
+            SsStatus::Ok => {
                 // SAFETY: the read succeeded, so it wrote all `count`
                 // sectors of the buffer's capacity.
                 unsafe { buffer.set_len(count * SECTOR) };
@@ -398,7 +401,7 @@ impl DiscReader<'_> {
 }
 
 impl Opened<'_> {
-    fn disc_reader(&self, disc: usize) -> Result<DiscReader<'_>, SsmdStatus> {
+    fn disc_reader(&self, disc: usize) -> Result<DiscReader<'_>, SsStatus> {
         // SAFETY: the archive is open and outlives the `DiscReader`, which
         // borrows it; `out` is a local from `get`.
         get(|out| unsafe { ssmd_disc_reader_open(self.archive, disc, out) })
@@ -436,10 +439,10 @@ unsafe extern "C" fn write_bytes(
         unsafe { std::slice::from_raw_parts(data, length) }.to_vec()
     };
     calls.push((file_index, bytes));
-    SsmdCallbackStatus::Ok as i32
+    SsCallbackStatus::Ok as i32
 }
 
-fn write(archive: &Opened, disc: usize, split: bool, writer: &Writer) -> SsmdStatus {
+fn write(archive: &Opened, disc: usize, split: bool, writer: &Writer) -> SsStatus {
     // SAFETY: the archive is open, and `writer` outlives the call.
     unsafe {
         ssmd_disc_write(
@@ -517,9 +520,9 @@ fn an_archive_opened_either_way_describes_its_discs() {
         let sizes: Vec<_> = (0..3).map(|file| archive.file_size(PLAIN, file)).collect();
         assert_eq!(sizes, [Ok(3 * 2352), Ok(0), Ok(2 * 2352)]);
 
-        assert_eq!(archive.file_name(FOLDER, 2), Err(SsmdStatus::InvalidName));
-        assert_eq!(archive.file_size(PLAIN, 3), Err(SsmdStatus::FileOutOfRange));
-        assert_eq!(archive.size(5), Err(SsmdStatus::DiscOutOfRange));
+        assert_eq!(archive.file_name(FOLDER, 2), Err(SsStatus::InvalidName));
+        assert_eq!(archive.file_size(PLAIN, 3), Err(SsStatus::FileOutOfRange));
+        assert_eq!(archive.size(5), Err(SsStatus::DiscOutOfRange));
     });
 }
 
@@ -531,10 +534,10 @@ fn a_null_archive_or_out_pointer_is_refused() {
 
     // SAFETY: a null archive is what's tested; `out` is a local.
     let null_archive = get(|out| unsafe { ssmd_disc_size(ptr::null(), PLAIN, out) });
-    assert_eq!(null_archive, Err(SsmdStatus::NullArgument));
+    assert_eq!(null_archive, Err(SsStatus::NullArgument));
     // SAFETY: the archive is open; a null out-pointer is what's tested.
     let null_out = unsafe { ssmd_disc_size(archive.archive, PLAIN, ptr::null_mut()) };
-    assert_eq!(null_out, SsmdStatus::NullArgument);
+    assert_eq!(null_out, SsStatus::NullArgument);
 }
 
 #[test]
@@ -548,8 +551,8 @@ fn cue_sheets_are_the_library_s_for_the_layout_asked_for() {
             archive.cue_sheet(PLAIN, true),
             Ok(generate_split_cue_string(&manifests[PLAIN]).unwrap())
         );
-        assert_eq!(archive.cue_sheet(GDROM, false), Err(SsmdStatus::SplitRequired));
-        assert_eq!(archive.cue_sheet(OLD, true), Err(SsmdStatus::NoFileLayout));
+        assert_eq!(archive.cue_sheet(GDROM, false), Err(SsStatus::SplitRequired));
+        assert_eq!(archive.cue_sheet(OLD, true), Err(SsStatus::NoFileLayout));
     });
 }
 
@@ -559,11 +562,11 @@ fn a_disc_is_written_as_one_file_or_as_its_files() {
         let image = image();
 
         let joined = Writer::default();
-        assert_eq!(write(archive, PLAIN, false, &joined), SsmdStatus::Ok);
+        assert_eq!(write(archive, PLAIN, false, &joined), SsStatus::Ok);
         assert_eq!(files_written(joined), std::slice::from_ref(&image));
 
         let split = Writer::default();
-        assert_eq!(write(archive, PLAIN, true, &split), SsmdStatus::Ok);
+        assert_eq!(write(archive, PLAIN, true, &split), SsStatus::Ok);
         let (first, second) = image.split_at(3 * SECTOR);
         assert_eq!(files_written(split), [first.to_vec(), Vec::new(), second.to_vec()]);
     });
@@ -579,7 +582,7 @@ fn sectors_are_read_in_runs_and_out_of_order() {
         assert_eq!(reader.read(3, 1).as_deref(), Ok(&image[3 * SECTOR..4 * SECTOR]));
         assert_eq!(reader.read(1, 2).as_deref(), Ok(&image[SECTOR..3 * SECTOR]));
         assert_eq!(reader.read(5, 0), Ok(Vec::new()));
-        assert_eq!(reader.read(4, 2), Err(SsmdStatus::SectorOutOfRange));
+        assert_eq!(reader.read(4, 2), Err(SsStatus::ReadOutOfRange));
         // A count whose buffer length overflows is refused before the
         // buffer is used.
         let mut sector = [0_u8; SECTOR];
@@ -588,9 +591,9 @@ fn sectors_are_read_in_runs_and_out_of_order() {
         let huge = unsafe {
             ssmd_disc_reader_read(reader.reader, 1, usize::MAX, sector.as_mut_ptr())
         };
-        assert_eq!(huge, SsmdStatus::SectorOutOfRange);
+        assert_eq!(huge, SsStatus::ReadOutOfRange);
 
-        assert!(matches!(archive.disc_reader(5), Err(SsmdStatus::DiscOutOfRange)));
+        assert!(matches!(archive.disc_reader(5), Err(SsStatus::DiscOutOfRange)));
     });
 }
 
@@ -604,20 +607,20 @@ fn a_null_reader_archive_or_buffer_is_refused() {
 
     // SAFETY: a null archive is what's tested; `out` is a local.
     let null_archive = get(|out| unsafe { ssmd_disc_reader_open(ptr::null(), PLAIN, out) });
-    assert_eq!(null_archive.err(), Some(SsmdStatus::NullArgument));
+    assert_eq!(null_archive.err(), Some(SsStatus::NullArgument));
     // SAFETY: the archive is open; a null out-pointer is what's tested.
     let null_out = unsafe { ssmd_disc_reader_open(archive.archive, PLAIN, ptr::null_mut()) };
-    assert_eq!(null_out, SsmdStatus::NullArgument);
+    assert_eq!(null_out, SsStatus::NullArgument);
     // SAFETY: a null reader is what's tested; `sector` holds one sector.
     let null_reader = unsafe {
         ssmd_disc_reader_read(ptr::null_mut(), 0, 1, sector.as_mut_ptr())
     };
-    assert_eq!(null_reader, SsmdStatus::NullArgument);
+    assert_eq!(null_reader, SsStatus::NullArgument);
     // SAFETY: the reader is open; a null buffer is what's tested.
     let null_buffer = unsafe {
         ssmd_disc_reader_read(disc_reader.reader, 0, 1, ptr::null_mut())
     };
-    assert_eq!(null_buffer, SsmdStatus::NullArgument);
+    assert_eq!(null_buffer, SsStatus::NullArgument);
     // SAFETY: a null reader is what's tested; it must be ignored.
     unsafe { ssmd_disc_reader_free(ptr::null_mut()) };
 }
@@ -636,9 +639,9 @@ fn a_disc_past_the_table_of_contents_or_whose_files_dont_add_up_isnt_opened() {
     let archive = open(Open::Memory, &built.bytes, &reader).unwrap();
 
     assert_eq!(archive.disc_count(), Ok(FOLDER + 1));
-    assert!(matches!(archive.disc_reader(FOLDER + 1), Err(SsmdStatus::DiscOutOfRange)));
+    assert!(matches!(archive.disc_reader(FOLDER + 1), Err(SsStatus::DiscOutOfRange)));
     for disc in [PLAIN, CLASH] {
-        assert!(matches!(archive.disc_reader(disc), Err(SsmdStatus::DamagedData)), "disc {disc}");
+        assert!(matches!(archive.disc_reader(disc), Err(SsStatus::DamagedData)), "disc {disc}");
     }
     // Discs without files, or with names that can't be file names, are
     // read by sector number alone.
@@ -655,8 +658,21 @@ fn a_damaged_audio_block_is_damaged_data() {
     let reader = Reader::new(Vec::new());
     let archive = open(Open::Memory, &built.bytes, &reader).unwrap();
 
-    assert_eq!(archive.disc_reader(PLAIN).unwrap().read(0, 1), Err(SsmdStatus::DamagedData));
-    assert_eq!(write(&archive, PLAIN, false, &Writer::default()), SsmdStatus::DamagedData);
+    assert_eq!(archive.disc_reader(PLAIN).unwrap().read(0, 1), Err(SsStatus::DamagedData));
+    assert_eq!(write(&archive, PLAIN, false, &Writer::default()), SsStatus::DamagedData);
+}
+
+#[test]
+fn stored_data_past_the_end_of_the_archive_is_damaged_data() {
+    let built = build::<u64>(HASH_TYPE_XXH3_64);
+    // The metadata, without the stored data it points to.
+    let cut = &built.bytes[..built.prefix_len];
+    let reader = Reader::new(cut.to_vec());
+    for how in [Open::Memory, Open::Reader] {
+        let archive = open(how, cut, &reader).unwrap();
+        assert_eq!(archive.disc_reader(PLAIN).unwrap().read(0, 1), Err(SsStatus::DamagedData), "{how:?}");
+        assert_eq!(write(&archive, PLAIN, false, &Writer::default()), SsStatus::DamagedData, "{how:?}");
+    }
 }
 
 #[test]
@@ -666,11 +682,11 @@ fn discs_that_cant_be_written_as_asked_are_refused_before_any_write() {
     let archive = open(Open::Memory, &built.bytes, &reader).unwrap();
 
     for (disc, split, expected) in [
-        (GDROM, false, SsmdStatus::SplitRequired),
-        (OLD, true, SsmdStatus::NoFileLayout),
-        (CLASH, true, SsmdStatus::InvalidName),
-        (FOLDER, true, SsmdStatus::InvalidName),
-        (5, false, SsmdStatus::DiscOutOfRange),
+        (GDROM, false, SsStatus::SplitRequired),
+        (OLD, true, SsStatus::NoFileLayout),
+        (CLASH, true, SsStatus::InvalidName),
+        (FOLDER, true, SsStatus::InvalidName),
+        (5, false, SsStatus::DiscOutOfRange),
     ] {
         let writer = Writer::default();
         assert_eq!(write(&archive, disc, split, &writer), expected, "disc {disc}");
@@ -681,16 +697,16 @@ fn discs_that_cant_be_written_as_asked_are_refused_before_any_write() {
     let status = unsafe {
         ssmd_disc_write(archive.archive, PLAIN, false, None, ptr::null_mut(), 1)
     };
-    assert_eq!(status, SsmdStatus::NullArgument);
+    assert_eq!(status, SsStatus::NullArgument);
 }
 
 #[test]
 fn a_failing_or_cancelling_callback_stops_the_write_with_its_status() {
     let built = build::<u64>(HASH_TYPE_XXH3_64);
-    let cancelled = SsmdCallbackStatus::Cancelled as i32;
+    let cancelled = SsCallbackStatus::Cancelled as i32;
     let unknown = 7;
 
-    for (status, expected) in [(cancelled, SsmdStatus::Cancelled), (unknown, SsmdStatus::CallbackError)] {
+    for (status, expected) in [(cancelled, SsStatus::Cancelled), (unknown, SsStatus::CallbackError)] {
         // The write callback fails on its second call, the empty file.
         let reader = Reader::new(built.bytes.clone());
         let archive = open(Open::Reader, &built.bytes, &reader).unwrap();
@@ -712,12 +728,12 @@ fn a_damaged_or_cut_short_archive_is_refused_on_opening() {
     let cut = &built.bytes[..built.prefix_len - 1];
     let reader = Reader::new(cut.to_vec());
 
-    assert!(matches!(open(Open::Memory, &cut[..20], &reader), Err(SsmdStatus::InvalidArchive)));
-    assert!(matches!(open(Open::Reader, cut, &reader), Err(SsmdStatus::ArchiveTooLarge)));
+    assert!(matches!(open(Open::Memory, &cut[..20], &reader), Err(SsStatus::InvalidArchive)));
+    assert!(matches!(open(Open::Reader, cut, &reader), Err(SsStatus::ArchiveTooLarge)));
 
     let mut not_ssmd = built.bytes.clone();
     not_ssmd[..8].copy_from_slice(b"NOTSSMD!");
-    assert!(matches!(open(Open::Memory, &not_ssmd, &reader), Err(SsmdStatus::InvalidArchive)));
+    assert!(matches!(open(Open::Memory, &not_ssmd, &reader), Err(SsStatus::InvalidArchive)));
 }
 
 /// A disc with data sectors: the data chunks are decompressed with zstd,
@@ -735,7 +751,7 @@ fn a_disc_with_data_is_written_and_read_whole() {
     let archive = open(Open::Memory, &bytes, &reader).unwrap();
 
     let writer = Writer::default();
-    assert_eq!(write(&archive, 0, false, &writer), SsmdStatus::Ok);
+    assert_eq!(write(&archive, 0, false, &writer), SsStatus::Ok);
     let disc = files_written(writer).remove(0);
     assert_eq!(Ok(disc.len() as u64), archive.size(0));
 

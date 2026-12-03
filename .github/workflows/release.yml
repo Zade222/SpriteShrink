@@ -74,6 +74,7 @@ jobs:
           fi
 
           HEADER_PATH="./target/${{ matrix.target }}/release/sprite_shrink.h"
+          CD_HEADER_PATH="./target/${{ matrix.target }}/release/sprite_shrink_cd.h"
 
           mkdir -p ./release/lib
           mv "$LIB_PATH" "./release/lib/"
@@ -81,6 +82,7 @@ jobs:
           mv "$HEADER_PATH" "./release/lib/"
           mv "$CD_LIB_PATH" "./release/lib/"
           mv "$CD_DYNAMIC_LIB_PATH" "./release/lib/"
+          mv "$CD_HEADER_PATH" "./release/lib/"
 
           cd ./release/lib
           if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
@@ -90,10 +92,12 @@ jobs:
 
             CD_IMPORT_LIB_PATH="../../target/${{ matrix.target }}/release/${{ matrix.cd_import_lib_name }}"
             mv "$CD_IMPORT_LIB_PATH" "./"
-            7z a "../${{ matrix.cd_library_archive_name }}" "${{ matrix.cd_static_lib_name }}" "${{ matrix.cd_dynamic_lib_name }}" "${{ matrix.cd_import_lib_name }}"
+            # sprite_shrink_cd.h includes sprite_shrink.h for the shared
+            # status enums, so the CD package ships both.
+            7z a "../${{ matrix.cd_library_archive_name }}" "${{ matrix.cd_static_lib_name }}" "${{ matrix.cd_dynamic_lib_name }}" "${{ matrix.cd_import_lib_name }}" "sprite_shrink_cd.h" "sprite_shrink.h"
           else
             tar -czvf "../${{ matrix.library_archive_name }}" "${{ matrix.static_lib_name }}" "${{ matrix.dynamic_lib_name }}" "sprite_shrink.h"
-            tar -czvf "../${{ matrix.cd_library_archive_name }}" "${{ matrix.cd_static_lib_name }}" "${{ matrix.cd_dynamic_lib_name }}"
+            tar -czvf "../${{ matrix.cd_library_archive_name }}" "${{ matrix.cd_static_lib_name }}" "${{ matrix.cd_dynamic_lib_name }}" "sprite_shrink_cd.h" "sprite_shrink.h"
           fi
           cd ../..
 

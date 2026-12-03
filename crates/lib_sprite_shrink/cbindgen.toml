@@ -1,6 +1,9 @@
 # The language of the generated header file.
 language = "C"
 
+# usize is size_t, not uintptr_t, as in sprite_shrink_cd.h.
+usize_is_size_t = true
+
 # Include guard to prevent multiple inclusions.
 include_guard = "FFI_LIB_SPRITE_SHRINK_H"
 

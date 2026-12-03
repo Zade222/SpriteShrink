@@ -8,7 +8,7 @@ use std::{
     slice,
 };
 
-use crate::ffi::ffi_error_handling::{FFICallbackStatus, FFIResult};
+use crate::ffi::ffi_status::{SsStatus, host_callback};
 use crate::ffi::ffi_types::{
     FFIChunkDataArray, FFIFileManifestParent, FFISSAChunkMeta, FFITocEntry,
     FFIVecBytes,
@@ -28,17 +28,17 @@ pub(crate) fn vec_into_raw_parts<T>(vec: Vec<T>) -> (*mut T, usize, usize) {
 ///
 /// # Errors
 ///
-/// Returns `InvalidString` if a filename contains a null byte. That's
+/// Returns `InvalidName` if a filename contains a null byte. That's
 /// checked before any name is handed out, so there's nothing to free.
 pub(crate) fn toc_into_ffi(
     toc: &[SSMCTocEntry]
-) -> Result<Vec<FFITocEntry>, FFIResult> {
+) -> Result<Vec<FFITocEntry>, SsStatus> {
     let Ok(filenames) = toc
         .iter()
         .map(|entry| CString::new(entry.filename.as_str()))
         .collect::<Result<Vec<_>, _>>()
     else {
-        return Err(FFIResult::InvalidString);
+        return Err(SsStatus::InvalidName);
     };
 
     Ok(filenames
@@ -160,7 +160,7 @@ pub(crate) type FreeChunksCb = unsafe extern "C" fn(
 /// returns. `free` must be safe to call with `user_data` and that array.
 pub(crate) unsafe fn copy_host_chunks(
     expected: usize,
-    get: impl FnOnce(*mut FFIChunkDataArray) -> FFICallbackStatus,
+    get: impl FnOnce(*mut FFIChunkDataArray) -> i32,
     free: FreeChunksCb,
     user_data: *mut c_void,
 ) -> Result<Vec<Vec<u8>>, SpriteShrinkError> {
@@ -169,7 +169,7 @@ pub(crate) unsafe fn copy_host_chunks(
         len: 0,
         cap: 0,
     };
-    Result::from(get(&raw mut array))?;
+    host_callback(get(&raw mut array))?;
 
     if array.ptr.is_null() {
         return if expected == 0 && array.len == 0 {
@@ -249,7 +249,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::ffi::ffi_error_handling::FFIStatus;
+    use crate::ffi::ffi_status::SsCallbackStatus;
 
     /// A host that lends its chunks and counts the arrays given back.
     struct Host {
@@ -301,7 +301,7 @@ mod tests {
         host: &Host,
         expected: usize,
         entries: Option<Vec<FFIVecBytes>>,
-        status: FFICallbackStatus,
+        status: SsCallbackStatus,
     ) -> Result<Vec<Vec<u8>>, SpriteShrinkError> {
         let get = |out: *mut FFIChunkDataArray| {
             if let Some(entries) = entries {
@@ -310,7 +310,7 @@ mod tests {
                 // array, valid for writes.
                 unsafe { out.write(FFIChunkDataArray { ptr, len, cap }) };
             }
-            status
+            status as i32
         };
         // SAFETY: `get` writes an array from `vec_into_raw_parts` whose
         // entries point into `host.chunks`, which outlives the call, and
@@ -323,8 +323,8 @@ mod tests {
     fn assert_callback_error(result: Result<Vec<Vec<u8>>, SpriteShrinkError>) {
         match result {
             Err(error) => assert_eq!(
-                FFIStatus::from(error) as i32,
-                FFIStatus::CallbackError as i32
+                SsStatus::from(error) as i32,
+                SsStatus::CallbackError as i32
             ),
             Ok(chunks) => panic!("expected a callback error, got {chunks:?}"),
         }
@@ -334,7 +334,7 @@ mod tests {
     fn copies_every_chunk_and_gives_the_array_back() {
         let host = Host::new();
         let chunks =
-            copy(&host, 3, Some(host.entries()), FFICallbackStatus::CallbackOk);
+            copy(&host, 3, Some(host.entries()), SsCallbackStatus::Ok);
 
         assert_eq!(chunks.unwrap(), host.chunks);
         assert_eq!(host.freed.load(Ordering::Relaxed), 1);
@@ -346,7 +346,7 @@ mod tests {
         let mut entries = host.entries();
         entries[1].ptr = ptr::null_mut();
 
-        let chunks = copy(&host, 3, Some(entries), FFICallbackStatus::CallbackOk);
+        let chunks = copy(&host, 3, Some(entries), SsCallbackStatus::Ok);
 
         assert_eq!(chunks.unwrap(), host.chunks);
         assert_eq!(host.freed.load(Ordering::Relaxed), 1);
@@ -359,7 +359,7 @@ mod tests {
         entries[2].ptr = ptr::null_mut();
 
         assert_callback_error(copy(
-            &host, 3, Some(entries), FFICallbackStatus::CallbackOk,
+            &host, 3, Some(entries), SsCallbackStatus::Ok,
         ));
         assert_eq!(host.freed.load(Ordering::Relaxed), 1);
     }
@@ -371,7 +371,7 @@ mod tests {
         for expected in [2, 4] {
             assert_callback_error(copy(
                 &host, expected, Some(host.entries()),
-                FFICallbackStatus::CallbackOk,
+                SsCallbackStatus::Ok,
             ));
         }
         assert_eq!(host.freed.load(Ordering::Relaxed), 2);
@@ -381,9 +381,9 @@ mod tests {
     fn a_null_array_is_rejected_unless_nothing_was_asked_for() {
         let host = Host::new();
 
-        assert_callback_error(copy(&host, 3, None, FFICallbackStatus::CallbackOk));
+        assert_callback_error(copy(&host, 3, None, SsCallbackStatus::Ok));
         assert_eq!(
-            copy(&host, 0, None, FFICallbackStatus::CallbackOk).unwrap(),
+            copy(&host, 0, None, SsCallbackStatus::Ok).unwrap(),
             Vec::<Vec<u8>>::new()
         );
         assert_eq!(host.freed.load(Ordering::Relaxed), 0);
@@ -393,9 +393,9 @@ mod tests {
     fn a_failed_callback_keeps_its_array() {
         let host = Host::new();
 
-        assert_callback_error(copy(&host, 0, None, FFICallbackStatus::Error));
+        assert_callback_error(copy(&host, 0, None, SsCallbackStatus::Error));
         assert!(matches!(
-            copy(&host, 0, None, FFICallbackStatus::Cancelled),
+            copy(&host, 0, None, SsCallbackStatus::Cancelled),
             Err(SpriteShrinkError::Cancelled)
         ));
         assert_eq!(host.freed.load(Ordering::Relaxed), 0);

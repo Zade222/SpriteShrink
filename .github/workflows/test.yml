@@ -131,8 +131,10 @@ jobs:
       - name: Cache build artifacts
         uses: Swatinem/rust-cache@v2
 
-      # Miri can't call zstd's C code, so the tests that compress are
-      # ignored under it (`cfg_attr(miri, ignore)`).
+      # Miri can't call zstd's C code, so the tests that compress, or
+      # decompress a file's chunks, are ignored under it
+      # (`cfg_attr(miri, ignore)`). Opening an archive, listing its files and
+      # the refusals run.
       - name: FFI tests under Miri
         run: >
           cargo miri test -p sprite_shrink --test integration ffi_smoke::

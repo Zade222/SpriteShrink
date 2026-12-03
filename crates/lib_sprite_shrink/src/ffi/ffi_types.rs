@@ -19,20 +19,14 @@ use std::{
 
 use libc::c_char;
 
-use crate::ffi::ffi_error_handling::{
-    FFICallbackStatus, FFIResult
-};
+use crate::ffi::ffi_status::SsStatus;
 
 use crate::lib_error_handling::{
     SpriteShrinkError
 };
 
-use crate::lib_structs::{
-    ChunkLocation, ChunkMap, FileHeader, FileManifestParent, SeekMetadata,
-    SSAChunkMeta, SSMCFormatData
-};
+use crate::lib_structs::{FileManifestParent, SSAChunkMeta};
 
-use crate::processing::Hashable;
 
 /// An opaque FFI handle to the `ArchiveBuilder`, configured for `u64` hashes.
 ///
@@ -94,42 +88,6 @@ pub struct ArchiveBuilderU64 { _private: [u8; 0] }
 #[repr(C)]
 pub struct ArchiveBuilderU128 { _private: [u8; 0] }
 
-/// An opaque handle to a file manifest with `u64` hashes that has been
-/// checked once, for planning seeks in it.
-///
-/// Made by [`checked_manifest_new_u64`], used by
-/// [`checked_manifest_seek_chunks_u64`], and freed by
-/// [`checked_manifest_free_u64`] exactly once. It holds its own copy of the
-/// manifest, so the host's manifest can be freed once it's made. Seeking
-/// only reads it, so several threads may seek with one handle at once.
-///
-/// [`checked_manifest_new_u64`]: crate::ffi::processing_ffi::checked_manifest_new_u64
-/// [`checked_manifest_seek_chunks_u64`]: crate::ffi::processing_ffi::checked_manifest_seek_chunks_u64
-/// [`checked_manifest_free_u64`]: crate::ffi::processing_ffi::checked_manifest_free_u64
-#[repr(C)]
-#[derive(Debug)]
-pub struct CheckedManifestU64 { _private: [u8; 0] }
-
-/// [`CheckedManifestU64`] for `u128` hashes, with the `_u128` functions.
-#[repr(C)]
-#[derive(Debug)]
-pub struct CheckedManifestU128 { _private: [u8; 0] }
-
-/// An opaque handle to a chunk decompressor: a Zstandard decoder with an
-/// archive's dictionary loaded, reused for every chunk it decodes.
-///
-/// Made by [`chunk_decompressor_new_c`], used by the
-/// `chunk_decompressor_decompress_*` functions, and freed by
-/// [`chunk_decompressor_free_c`] exactly once. Decoding changes its state,
-/// so a handle must not be used by two threads at once; give each thread
-/// its own.
-///
-/// [`chunk_decompressor_new_c`]: crate::ffi::archive_ffi::chunk_decompressor_new_c
-/// [`chunk_decompressor_free_c`]: crate::ffi::archive_ffi::chunk_decompressor_free_c
-#[repr(C)]
-#[derive(Debug)]
-pub struct FFIChunkDecompressor { _private: [u8; 0] }
-
 /// Bundles all parameters for creating a new `ArchiveBuilder` with `u64`
 /// hashes.
 ///
@@ -164,6 +122,10 @@ pub struct FFIChunkDecompressor { _private: [u8; 0] }
 ///   chunk has been written when the build function returns, so a host
 ///   that buffers its writes should flush them then.
 ///
+/// `get_chunks_cb` and `write_comp_data_cb` return `SS_CALLBACK_STATUS_OK`
+/// to go on, `SS_CALLBACK_STATUS_CANCELLED` to cancel the build, or any
+/// other value to stop it with an error.
+///
 /// # Safety
 ///
 /// The C caller is responsible for ensuring that all pointers within this
@@ -185,7 +147,7 @@ pub struct ArchiveBuilderArgsU64 {
         hashes: *const u64,
         hashes_len: usize,
         out_chunks: *mut FFIChunkDataArray,
-    ) -> FFICallbackStatus,
+    ) -> i32,
     pub free_chunks_cb: unsafe extern "C" fn(
         user_data: *mut c_void,
         chunks: FFIChunkDataArray
@@ -194,7 +156,7 @@ pub struct ArchiveBuilderArgsU64 {
         user_data: *mut c_void,
         data: *const u8,
         data_len: usize,
-    ) -> FFICallbackStatus,
+    ) -> i32,
 }
 
 /// Bundles all parameters for creating a new `ArchiveBuilder` with `u128`
@@ -232,6 +194,10 @@ pub struct ArchiveBuilderArgsU64 {
 ///   chunk has been written when the build function returns, so a host
 ///   that buffers its writes should flush them then.
 ///
+/// `get_chunks_cb` and `write_comp_data_cb` return `SS_CALLBACK_STATUS_OK`
+/// to go on, `SS_CALLBACK_STATUS_CANCELLED` to cancel the build, or any
+/// other value to stop it with an error.
+///
 /// # Safety
 ///
 /// The C caller is responsible for ensuring that all pointers within this
@@ -253,7 +219,7 @@ pub struct ArchiveBuilderArgsU128 {
         hashes: *const u8,
         hashes_len: usize,
         out_chunks: *mut FFIChunkDataArray,
-    ) -> FFICallbackStatus,
+    ) -> i32,
     pub free_chunks_cb: unsafe extern "C" fn(
         user_data: *mut c_void,
         chunks: FFIChunkDataArray
@@ -262,7 +228,7 @@ pub struct ArchiveBuilderArgsU128 {
         user_data: *mut c_void,
         data: *const u8,
         data_len: usize,
-    ) -> FFICallbackStatus,
+    ) -> i32,
 }
 
 /// A container that holds the two FFI‑level callbacks required by
@@ -317,8 +283,6 @@ pub type CallbackGetChunks<H> = Box<dyn Fn(&[H]) -> Result<Vec<Vec<u8>>,
 pub type CallbackWriteData = Box<dyn FnMut(&[u8]) -> Result<(),
     SpriteShrinkError> + Send + Sync + 'static>;
 
-
-pub type ChunkIndexMap<H> = ChunkMap<H, ChunkLocation>;
 
 /// Arguments used by the `create_file_manifest_and_chunks_u64`
 /// and `create_file_manifest_and_chunks_u128`FFI functions.
@@ -439,36 +403,6 @@ pub struct FFIChunkDataArray {
     pub ptr: *mut FFIVecBytes,
     pub len: usize,
     pub cap: usize,
-}
-
-/// FFI-safe equivalent of `ChunkLocation`, representing a slice of the
-/// compressed data in an archive.
-///
-/// This struct is used within the chunk index to specify the exact location
-/// and size of a compressed data chunk. It provides the necessary information
-/// to read a chunk's data from the archive's data section for decompression.
-///
-/// # Fields
-///
-/// * `offset`: The starting byte position of the chunk, relative to the
-///   beginning of the archive's main data section.
-/// * `length`: The total size of the compressed chunk in bytes.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct FFIChunkLocation {
-    pub offset: u64,
-    pub length: u32,
-}
-
-// Converts a Rust-native `ChunkLocation` into the FFI-safe
-// `FFIChunkLocation` struct.
-impl From<ChunkLocation> for FFIChunkLocation {
-    fn from(location: ChunkLocation) -> Self {
-        Self {
-            offset: location.offset,
-            length: location.compressed_length,
-        }
-    }
 }
 
 /// Represents a single entry in a key-value data store, mapping a chunk's
@@ -683,13 +617,13 @@ pub type FFIFileManifestParentU128 = FFIFileManifestParent<U128Bytes>;
 ///
 /// # Errors
 ///
-/// Returns `FFIResult::NullArgument` if `chunk_metadata` is null, whatever
+/// Returns `SsStatus::NullArgument` if `chunk_metadata` is null, whatever
 /// the length, because a slice can't be built from a null pointer.
 fn chunk_metadata_slice<H>(
     fmp: &FFIFileManifestParent<H>
-) -> Result<&[FFISSAChunkMeta<H>], FFIResult> {
+) -> Result<&[FFISSAChunkMeta<H>], SsStatus> {
     if fmp.chunk_metadata.is_null() {
-        return Err(FFIResult::NullArgument);
+        return Err(SsStatus::NullArgument);
     }
 
     // SAFETY: the pointer isn't null, and every export that takes a manifest
@@ -705,14 +639,14 @@ fn chunk_metadata_slice<H>(
 ///
 /// # Errors
 ///
-/// Returns `FFIResult::NullArgument` if `chunk_metadata` is null.
+/// Returns `SsStatus::NullArgument` if `chunk_metadata` is null.
 impl<H> TryFrom<&FFIFileManifestParent<H>> for FileManifestParent<H>
 where
     H: Copy,
 {
-    type Error = FFIResult;
+    type Error = SsStatus;
 
-    fn try_from(fmp: &FFIFileManifestParent<H>) -> Result<Self, FFIResult> {
+    fn try_from(fmp: &FFIFileManifestParent<H>) -> Result<Self, SsStatus> {
         let chunk_metadata = chunk_metadata_slice(fmp)?
             .iter()
             .map(SSAChunkMeta::from)
@@ -731,13 +665,13 @@ where
 ///
 /// # Errors
 ///
-/// Returns `FFIResult::NullArgument` if `chunk_metadata` is null.
+/// Returns `SsStatus::NullArgument` if `chunk_metadata` is null.
 impl TryFrom<&FFIFileManifestParent<U128Bytes>> for FileManifestParent<u128> {
-    type Error = FFIResult;
+    type Error = SsStatus;
 
     fn try_from(
         fmp: &FFIFileManifestParent<U128Bytes>
-    ) -> Result<Self, FFIResult> {
+    ) -> Result<Self, SsStatus> {
         let chunk_metadata = chunk_metadata_slice(fmp)?
             .iter()
             .map(|meta| crate::lib_structs::SSAChunkMeta {
@@ -897,146 +831,6 @@ pub enum FFIProgressType {
     ChunkCompressed = 3,
     Finalizing = 4,
 }
-
-/// Contains the necessary information to read a specific byte range from a
-/// single chunk to fulfill a file seek request.
-///
-/// When a caller requests a specific byte range from a file (a seek
-/// operation), this struct identifies one of the chunks that contains part of
-/// the required data. An array of these structs tells the caller exactly which
-/// chunks to decompress and which parts of the resulting data to copy to
-/// reconstruct the requested byte range.
-///
-/// # Type Parameters
-///
-/// * `H`: The generic hash type (e.g., `u64`, `u128`) used to identify the
-///   chunk.
-///
-/// # Fields
-///
-/// * `hash`: The unique hash of the required data chunk.
-/// * `read_start`: The starting byte offset within the *decompressed* chunk
-///   data from where to begin reading.
-/// * `read_end`: The exclusive ending byte offset within the *decompressed*
-///   chunk data where reading should stop.
-#[repr(C)]
-#[derive(Clone)]
-pub struct FFISeekChunkInfo<H> {
-    pub hash: H,
-    pub read_start: u64,
-    pub read_end: u64,
-}
-
-/// An `FFISeekChunkInfo` specialized for `u64` hashes.
-///
-/// This type is used in the `FFISeekInfoArrayU64` struct that is returned by
-/// `checked_manifest_seek_chunks_u64`, identifying a required chunk with a 64-bit
-/// hash.
-pub type FFISeekChunkInfoU64 = FFISeekChunkInfo<u64>;
-
-/// An `FFISeekChunkInfo` specialized for `u128` hashes.
-///
-/// This type is used in the `FFISeekInfoArrayU64` struct that is returned by
-/// `checked_manifest_seek_chunks_u128`, identifying a required chunk with a 128-bit
-/// hash, represented on the FFI boundary as a [u8; 16] byte array in a
-/// U128Bytes struct.
-pub type FFISeekChunkInfoU128 = FFISeekChunkInfo<U128Bytes>;
-
-/// Converts a tuple containing a chunk's hash and the start/end read
-/// boundaries into the FFI-safe `FFISeekChunkInfo` struct.
-impl<H: Hashable> From<SeekMetadata<H>> for FFISeekChunkInfo<H> {
-    fn from(metadata: SeekMetadata<H>) -> Self {
-        Self {
-            hash: metadata.hash,
-            read_start: metadata.start_offset,
-            read_end: metadata.end_offset
-        }
-    }
-}
-
-/// Holds the result of a file seek calculation, specifying which chunks are
-/// needed to reconstruct a requested byte range.
-///
-/// This struct is returned by the `checked_manifest_seek_chunks_*` functions. It
-/// contains a complete list of all the chunks that must be read and
-/// decompressed to satisfy a seek request, along with the specific byte
-/// ranges to copy from each one.
-///
-/// # Type Parameters
-///
-/// * `H`: The generic hash type (e.g., `u64`, `u128`) used to identify the
-///   chunks.
-///
-/// # Fields
-///
-/// * `chunks`: A pointer to the beginning of a contiguous array of
-///   [`FFISeekChunkInfo`] structs. Each struct in this array identifies a
-///   required chunk and the byte range to read from it after decompression.
-/// * `chunks_len`: The total number of `FFISeekChunkInfo` structs in the
-///   `chunks` array.
-///
-/// # Safety
-///
-/// The C caller takes full ownership of the memory for this struct and the
-/// `chunks` array it points to. To prevent a memory leak, the top-level
-/// pointer to this struct **must** be passed to the corresponding
-/// `free_seek_chunks_ffi_*` function once it is no longer needed.
-#[repr(C)]
-pub struct FFISeekInfoArray<H> {
-    pub chunks: *mut FFISeekChunkInfo<H>,
-    pub chunks_len: usize,
-    pub chunks_cap: usize,
-}
-
-/// An `FFISeekInfoArray` specialized for `u64` hashes.
-///
-/// This type is returned by `checked_manifest_seek_chunks_u64` and is the
-/// expected input for [`free_seek_chunks_ffi_u64`]. It provides a complete
-/// list of all chunks and byte ranges required to fulfill a seek request where
-/// chunks are identified by 64-bit hashes.
-pub type FFISeekInfoArrayU64 = FFISeekInfoArray<u64>;
-
-/// An `FFISeekInfoArray` specialized for `u128` hashes.
-///
-/// This type is returned by `checked_manifest_seek_chunks_u128` and is the
-/// expected input for [`free_seek_chunks_ffi_u128`]. It provides a complete
-/// list of all chunks and byte ranges required to fulfill a seek request where
-/// chunks are identified by 128-bit hashes, represented on the FFI boundary
-/// as a [u8; 16] byte array in a U128Bytes struct.
-pub type FFISeekInfoArrayU128 = FFISeekInfoArray<U128Bytes>;
-
-//Converts a tuple containing a raw pointer to the seek info chunks and
-// their length into the FFI-safe `FFISeekInfoArray` struct.
-impl<H: Hashable> From<(*mut FFISeekChunkInfo<H>, usize, usize)> for
-    FFISeekInfoArray<H> {
-        fn from ((
-            chunks_ptr,
-            chunks_len,
-            chunks_cap
-        ): (*mut FFISeekChunkInfo<H>, usize, usize)) -> Self {
-            Self {
-                chunks: chunks_ptr,
-                chunks_len,
-                chunks_cap
-            }
-        }
-}
-
-
-impl From<(*mut FFISeekChunkInfo<U128Bytes>, usize, usize)> for
-    FFISeekInfoArray<U128Bytes> {
-        fn from((
-            chunks_ptr,
-            chunks_len,
-            chunks_cap
-        ): (*mut FFISeekChunkInfo<U128Bytes>, usize, usize)) -> Self{
-            Self {
-                chunks: chunks_ptr,
-                chunks_len,
-                chunks_cap
-            }
-        }
-    }
 
 /// Holds all the serialized data prepared for the archive-building process.
 ///
@@ -1274,55 +1068,6 @@ pub struct FFITocEntry {
     pub uncompressed_size: u64,
 }
 
-/// An SSMC archive's metadata, returned by `parse_ssmc_prefix_u64` and
-/// `parse_ssmc_prefix_u128`.
-///
-/// # Fields
-///
-/// * `header`, `format_data`: As stored in the archive, in the host's byte
-///   order.
-/// * `toc_ptr`, `toc_len`, `toc_cap`: The table of contents, one entry per
-///   file in the order the files are numbered.
-/// * `manifests_ptr`, `manifests_len`, `manifests_cap`: One manifest per
-///   file, in the same order as the table of contents.
-/// * `dictionary_ptr`, `dictionary_len`, `dictionary_cap`: The zstd
-///   dictionary the chunks were compressed with.
-/// * `chunk_index`: A handle for `lookup_chunk_location_u64` or
-///   `lookup_chunk_location_u128`, matching the parse function's suffix.
-///   The offsets it gives are positions in the archive file, so a host can
-///   seek straight to a chunk.
-///
-/// # Safety
-///
-/// Rust owns everything this struct points to, including `chunk_index`.
-/// Pass the struct to the matching `free_parsed_ssmc_*` function to free
-/// it, and don't use `chunk_index` after that.
-#[repr(C)]
-#[derive(Debug)]
-pub struct FFIParsedSSMC<H> {
-    pub header: FileHeader,
-    pub format_data: SSMCFormatData,
-    pub toc_ptr: *mut FFITocEntry,
-    pub toc_len: usize,
-    pub toc_cap: usize,
-    pub manifests_ptr: *mut FFIFileManifestParent<H>,
-    pub manifests_len: usize,
-    pub manifests_cap: usize,
-    pub dictionary_ptr: *mut u8,
-    pub dictionary_len: usize,
-    pub dictionary_cap: usize,
-    pub chunk_index: *mut c_void,
-}
-
-/// An `FFIParsedSSMC` for archives with `u64` chunk hashes, returned by
-/// `parse_ssmc_prefix_u64`.
-pub type FFIParsedSSMCU64 = FFIParsedSSMC<u64>;
-
-/// An `FFIParsedSSMC` for archives with `u128` chunk hashes, returned by
-/// `parse_ssmc_prefix_u128`. Each hash is a little-endian `U128Bytes`.
-pub type FFIParsedSSMCU128 = FFIParsedSSMC<U128Bytes>;
-
-
 /// A wrapper for a mutable C `void` pointer, used to pass user-defined
 /// context data across the FFI boundary.
 ///
@@ -1389,10 +1134,11 @@ pub struct FFIVecBytes {
 /// * `get_chunks_cb` – Called to fetch the raw data for a batch of hashes.
 ///   It receives `user_data`, a pointer to `hashes_len` `u64` hashes, and
 ///   `out_chunks`. On success it fills `out_chunks` with one `FFIVecBytes`
-///   per hash, in the order asked, and returns `CallbackOk`. The library
+///   per hash, in the order asked, and returns `SS_CALLBACK_STATUS_OK`. The library
 ///   only reads the buffers and copies them, so they can come from any
 ///   allocator. The array and its buffers must stay valid until
-///   `free_chunks_cb` is called with them. Return `Error` or `Cancelled` to stop the verification.
+///   `free_chunks_cb` is called with them. Return `SS_CALLBACK_STATUS_CANCELLED` to cancel the verification, or any
+///   other value to stop it with an error.
 /// * `free_chunks_cb` – Called once with each array `get_chunks_cb` filled
 ///   successfully, after the library has copied it, on the same thread.
 ///   It frees the array and its buffers however the host allocated them.
@@ -1419,7 +1165,7 @@ pub struct VerifySingleFileArgsU64{
         hashes: *const u64,
         hashes_len: usize,
         out_chunks: *mut FFIChunkDataArray,
-    ) -> FFICallbackStatus,
+    ) -> i32,
     pub free_chunks_cb: unsafe extern "C" fn(
         user_data: *mut c_void,
         chunks: FFIChunkDataArray,
@@ -1454,10 +1200,11 @@ pub struct VerifySingleFileArgsU64{
 ///   It receives `user_data`, a pointer to `hashes_len` hashes, each 16
 ///   little-endian bytes, and
 ///   `out_chunks`. On success it fills `out_chunks` with one `FFIVecBytes`
-///   per hash, in the order asked, and returns `CallbackOk`. The library
+///   per hash, in the order asked, and returns `SS_CALLBACK_STATUS_OK`. The library
 ///   only reads the buffers and copies them, so they can come from any
 ///   allocator. The array and its buffers must stay valid until
-///   `free_chunks_cb` is called with them. Return `Error` or `Cancelled` to stop the verification.
+///   `free_chunks_cb` is called with them. Return `SS_CALLBACK_STATUS_CANCELLED` to cancel the verification, or any
+///   other value to stop it with an error.
 /// * `free_chunks_cb`: Called once with each array `get_chunks_cb` filled
 ///   successfully, after the library has copied it, on the same thread.
 ///   It frees the array and its buffers however the host allocated them.
@@ -1484,7 +1231,7 @@ pub struct VerifySingleFileArgsU128{
         hashes: *const u8,
         hashes_len: usize,
         out_chunks: *mut FFIChunkDataArray,
-    ) -> FFICallbackStatus,
+    ) -> i32,
     pub free_chunks_cb: unsafe extern "C" fn(
         user_data: *mut c_void,
         chunks: FFIChunkDataArray,
@@ -1597,10 +1344,11 @@ unsafe impl Sync for ThreadSafeUserData {}
 /// * `get_chunks_cb`: Called to fetch the raw data for a batch of hashes.
 ///   It receives `user_data`, a pointer to `hashes_len` hashes, and
 ///   `out_chunks`. On success it fills `out_chunks` with one `FFIVecBytes`
-///   per hash, in the order asked, and returns `CallbackOk`. The library
+///   per hash, in the order asked, and returns `SS_CALLBACK_STATUS_OK`. The library
 ///   only reads the buffers and copies them, so they can come from any
 ///   allocator. The array and its buffers must stay valid until
-///   `free_chunks_cb` is called with them. Return `Error` or `Cancelled` to stop the estimate.
+///   `free_chunks_cb` is called with them. Return `SS_CALLBACK_STATUS_CANCELLED` to cancel the estimate, or any
+///   other value to stop it with an error.
 /// * `free_chunks_cb`: Called once with each array `get_chunks_cb` filled
 ///   successfully, after the library has copied it, on the same thread.
 ///   It frees the array and its buffers however the host allocated them.
@@ -1619,7 +1367,7 @@ pub struct TestCompressionArgs<H> {
         hashes: *const H,
         hashes_len: usize,
         out_chunks: *mut FFIChunkDataArray,
-    ) -> FFICallbackStatus,
+    ) -> i32,
     pub free_chunks_cb: unsafe extern "C" fn(
         user_data: *mut c_void,
         chunks: FFIChunkDataArray,

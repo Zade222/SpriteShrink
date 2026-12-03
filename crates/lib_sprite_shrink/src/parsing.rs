@@ -22,6 +22,11 @@ use crate::lib_structs::{
     ParsedSSMC, SSMCTocEntry, SSMCFormatData
 };
 
+/// The most bytes zstd compresses a chunk of `MAX_CHUNK_LEN` to: its
+/// `ZSTD_COMPRESSBOUND`, written out because zstd is C, which Miri can't
+/// call. The formula adds a little more for inputs under 128 KiB only.
+const MAX_STORED_CHUNK_LEN: usize = MAX_CHUNK_LEN + (MAX_CHUNK_LEN >> 8);
+
 #[derive(Error, Debug)]
 pub enum ParsingError {
     #[error("File {file} lists a chunk of {length} bytes, more than the \
@@ -439,8 +444,9 @@ pub fn parse_format_data(
 /// file manifest lists a chunk longer than `MAX_CHUNK_LEN`, a manifest
 /// fails the check [`CheckedManifest::new`] makes or disagrees with its
 /// table of contents entry
-/// (`InvalidManifest`), or a chunk's absolute offset doesn't fit in a
-/// `u64`.
+/// (`InvalidManifest`), a chunk is stored as more bytes than zstd
+/// compresses `MAX_CHUNK_LEN` to at most, or a chunk's absolute offset
+/// doesn't fit in a `u64`.
 pub fn parse_ssmc_prefix<H>(
     prefix: &[u8]
 ) -> Result<ParsedSSMC<H>, SpriteShrinkError>
@@ -520,7 +526,16 @@ where
         format_data.enc_chunk_index.bytes_in(prefix, "chunk index")?
     )?;
 
+    /*Readers allocate a chunk's stored length before reading it, so a
+    damaged chunk index could otherwise ask for gigabytes.*/
     for location in chunk_index.values_mut() {
+        if location.compressed_length as usize > MAX_STORED_CHUNK_LEN {
+            return Err(ParsingError::SectionOutOfBounds(format!(
+                "A chunk is stored as {} bytes, more than the \
+                {MAX_STORED_CHUNK_LEN} bytes a chunk compresses to at most.",
+                location.compressed_length
+            )).into());
+        }
         location.offset = location.offset
             .checked_add(format_data.data_offset)
             .ok_or_else(|| ParsingError::SectionOutOfBounds(format!(
@@ -558,6 +573,12 @@ mod tests {
                 .map(|(&(offset, length), hash)| SSAChunkMeta { hash, offset, length })
                 .collect(),
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "zstd is C code, which Miri can't run")]
+    fn the_stored_chunk_limit_is_zstds_bound() {
+        assert_eq!(MAX_STORED_CHUNK_LEN, zstd::zstd_safe::compress_bound(MAX_CHUNK_LEN));
     }
 
     #[test]

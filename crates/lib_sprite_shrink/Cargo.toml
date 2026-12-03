@@ -45,5 +45,9 @@ sprite_shrink_test_support = { path = "../test_support" }
 name = "chunk_index"
 harness = false
 
+[[bench]]
+name = "ssmc_reads"
+harness = false
+
 [lints]
 workspace = true

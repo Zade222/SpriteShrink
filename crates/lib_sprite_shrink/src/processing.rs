@@ -73,11 +73,15 @@ pub enum ProcessingError {
 /// The chunker cuts chunks between a quarter of the window size and four
 /// times it. `FastCDC`'s limits on those three sizes all reduce to its limits
 /// on the average size, which is the window size itself.
-pub const MIN_WINDOW_SIZE: u64 = AVERAGE_MIN as u64;
+// Written out rather than derived from fastcdc's `AVERAGE_MIN`, which
+// cbindgen would copy into the C header, where it isn't defined. A unit test
+// checks it against fastcdc.
+pub const MIN_WINDOW_SIZE: u64 = 256;
 
-/// The largest window size, in bytes, that the chunker accepts. See
+/// The largest window size, in bytes, that the chunker accepts, 4 MiB. See
 /// [`MIN_WINDOW_SIZE`].
-pub const MAX_WINDOW_SIZE: u64 = AVERAGE_MAX as u64;
+// Written out for the same reason, from `AVERAGE_MAX`.
+pub const MAX_WINDOW_SIZE: u64 = 4 * 1024 * 1024;
 
 /// The longest chunk, in bytes, the chunker can cut: four times
 /// [`MAX_WINDOW_SIZE`], or 16 MiB. No valid archive holds a longer chunk,
@@ -916,6 +920,12 @@ mod tests {
     // The CLI streams files through StreamCDC with these settings
     // (`default.rs` and `optical.rs`). If they drift apart, the same file is
     // cut differently depending on which path compressed it.
+    #[test]
+    fn window_size_limits_are_fastcdc_s() {
+        assert_eq!(MIN_WINDOW_SIZE, u64::from(AVERAGE_MIN));
+        assert_eq!(MAX_WINDOW_SIZE, u64::from(AVERAGE_MAX));
+    }
+
     #[test]
     fn max_chunk_len_is_the_largest_window_s_largest_chunk() {
         let (_, _, max_size) = chunker_sizes(MAX_WINDOW_SIZE).unwrap();
