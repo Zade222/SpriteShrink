@@ -12,22 +12,17 @@ use std::{
 
 use fastcdc::v2020::Chunk;
 
-use crate::ffi::ffi_error_handling::{
-    FFIResult
+use crate::ffi::ffi_status::{
+    SsStatus
 };
 use crate::ffi::ffi_ownership::copy_host_chunks;
 use crate::ffi::ffi_types::{
-    CheckedManifestU64, CheckedManifestU128,
     CreateFileManifestAndChunksArgs, FFIChunk, FFIChunkDataArray,
-    ChunkIndexMap, FFIChunkLocation,
     FFIFileManifestChunks,
     FFIFileManifestChunksU64, FFIFileManifestChunksU128,
     FFIFileData, FFIFileManifestParent,
     FFIHashedChunkData,
-    FFIFileManifestParentU64, FFIFileManifestParentU128,
     FFIProcessedFileData,
-    FFISeekChunkInfo, FFISeekInfoArray,
-    FFISeekInfoArrayU64, FFISeekInfoArrayU128,
     FFISSAChunkMeta,
     TestCompressionArgsU64, TestCompressionArgsU128,
     U128Bytes,
@@ -36,7 +31,6 @@ use crate::ffi::ffi_types::{
 use crate::lib_error_handling::{
     SpriteShrinkError
 };
-use crate::parsing::CheckedManifest;
 use crate::processing::{
     create_file_manifest_and_chunks, process_file_in_memory,
     verify_single_file, test_compression};
@@ -62,9 +56,9 @@ use crate::lib_structs::{
 ///
 /// # Returns
 ///
-/// * `FFIResult::StatusOk` - `*out_ptr` now points to a valid
+/// * `SsStatus::Ok` - `*out_ptr` now points to a valid
 ///   `FFIFileManifestChunksU64`
-/// * `FFIResult::NullArgument` - any of the pointers above were `NULL`
+/// * `SsStatus::NullArgument` - any of the pointers above were `NULL`
 ///
 /// # Safety
 ///
@@ -81,10 +75,10 @@ use crate::lib_structs::{
 pub unsafe extern "C" fn create_file_manifest_and_chunks_u64(
     args: *const CreateFileManifestAndChunksArgs,
     out_ptr: *mut *mut FFIFileManifestChunksU64
-) -> FFIResult {
+) -> SsStatus {
     if args.is_null() ||
         out_ptr.is_null() {
-            return FFIResult::NullArgument;
+            return SsStatus::NullArgument;
     };
 
     let args_int = unsafe{&*args};
@@ -92,7 +86,7 @@ pub unsafe extern "C" fn create_file_manifest_and_chunks_u64(
     if args_int.file_name_ptr.is_null() ||
         args_int.file_data_array_ptr.is_null() ||
         args_int.chunks_array_ptr.is_null() {
-            return FFIResult::NullArgument;
+            return SsStatus::NullArgument;
     }
 
     let (file_data, chunks) = unsafe {
@@ -183,7 +177,7 @@ pub unsafe extern "C" fn create_file_manifest_and_chunks_u64(
     unsafe {
         *out_ptr = Box::into_raw(output);
     };
-    FFIResult::StatusOk
+    SsStatus::Ok
 }
 
 /// Creates a file manifest and a list of data chunks via an FFI‑safe interface
@@ -203,9 +197,9 @@ pub unsafe extern "C" fn create_file_manifest_and_chunks_u64(
 ///
 /// # Returns
 ///
-/// * `FFIResult::StatusOk` – `*out_ptr` now points to a valid
+/// * `SsStatus::Ok` – `*out_ptr` now points to a valid
 ///   `FFIFileManifestChunksU128`
-/// * `FFIResult::NullArgument` – any of the pointers above were `NULL`
+/// * `SsStatus::NullArgument` – any of the pointers above were `NULL`
 ///
 /// # Safety
 ///
@@ -222,18 +216,18 @@ pub unsafe extern "C" fn create_file_manifest_and_chunks_u64(
 pub unsafe extern "C" fn create_file_manifest_and_chunks_u128(
     args: *const CreateFileManifestAndChunksArgs,
     out_ptr: *mut *mut FFIFileManifestChunksU128
-) -> FFIResult {
+) -> SsStatus {
     if args.is_null() ||
         out_ptr.is_null() {
-            return FFIResult::NullArgument;
-    };
+            return SsStatus::NullArgument
+    }
 
     let args_int = unsafe{&*args};
 
     if args_int.file_name_ptr.is_null() ||
         args_int.file_data_array_ptr.is_null() ||
         args_int.chunks_array_ptr.is_null() {
-            return FFIResult::NullArgument;
+            return SsStatus::NullArgument;
     }
 
     let (file_data, chunks) = unsafe {
@@ -330,7 +324,7 @@ pub unsafe extern "C" fn create_file_manifest_and_chunks_u128(
         *out_ptr = Box::into_raw(output);
     };
 
-    FFIResult::StatusOk
+    SsStatus::Ok
 }
 
 /// A generic helper to deallocate an `FFIFileManifestChunks` and its contents.
@@ -447,9 +441,9 @@ pub unsafe extern "C" fn free_file_manifest_and_chunks_u128(
 
 /// Processes a single file from memory via an FFI-safe interface.
 ///
-/// On success, returns `FFIResult::StatusOk` and populates `out_ptr`.
-/// Returns `FFIResult::NoDataToProcess` for an empty file, and
-/// `FFIResult::InvalidWindowSize` if `window_size` is outside 256 to
+/// On success, returns `SsStatus::Ok` and populates `out_ptr`.
+/// Returns `SsStatus::InvalidArgument` for an empty file, and
+/// `SsStatus::InvalidWindowSize` if `window_size` is outside 256 to
 /// 4194304 bytes.
 ///
 /// # Safety
@@ -465,11 +459,11 @@ pub unsafe extern "C" fn process_file_in_memory_ffi(
     file_data: FFIFileData,
     window_size: u64,
     out_ptr: *mut *mut FFIProcessedFileData,
-) -> FFIResult {
+) -> SsStatus {
     if file_data.filename.is_null()
         || file_data.file_data.is_null()
         || out_ptr.is_null() {
-        return FFIResult::NullArgument;
+        return SsStatus::NullArgument;
     }
 
     let native_file_data = unsafe{
@@ -489,7 +483,7 @@ pub unsafe extern "C" fn process_file_in_memory_ffi(
         native_file_data,
         window_size){
         Ok(Some(data)) => data,
-        Ok(None) => return FFIResult::NoDataToProcess,
+        Ok(None) => return SsStatus::InvalidArgument,
         Err(e) => return e.into(),
     };
 
@@ -549,7 +543,7 @@ pub unsafe extern "C" fn process_file_in_memory_ffi(
         *out_ptr = Box::into_raw(output);
     };
 
-    FFIResult::StatusOk
+    SsStatus::Ok
 }
 
 /// Frees the memory allocated by `process_file_in_memory_ffi`.
@@ -606,21 +600,21 @@ pub unsafe extern "C" fn free_processed_file_data_ffi(
 ///   must fill `out_chunks` and `free_chunks_cb` must free it, as
 ///   `VerifySingleFileArgsU64` describes.
 ///
-/// If any pointer is null, the function returns `FFIResult::NullArgument`.
+/// If any pointer is null, the function returns `SsStatus::NullArgument`.
 ///
 /// # Return Value
 ///
-/// Returns an `FFIResult` indicating success (`FFIResult::StatusOk`) or the type of
+/// Returns an `SsStatus` indicating success (`SsStatus::Ok`) or the type of
 /// failure (e.g., `NullArgument`, `InvalidArgument`, or an internal error).
 #[unsafe(no_mangle)]
 #[allow(clippy::double_must_use)]
 #[must_use]
 pub unsafe extern "C" fn verify_single_file_u64(
     args: *const VerifySingleFileArgsU64,
-) -> FFIResult {
+) -> SsStatus {
     //Immediately check for null pointers to fail early.
     if args.is_null() {
-        return FFIResult::NullArgument;
+        return SsStatus::NullArgument;
     }
 
     let args_int = unsafe{&*args};
@@ -628,7 +622,7 @@ pub unsafe extern "C" fn verify_single_file_u64(
     if args_int.filename.is_null() ||
         args_int.file_manifest_parent.is_null() ||
         args_int.veri_hash_array_ptr.is_null() {
-            return FFIResult::NullArgument;
+            return SsStatus::NullArgument;
     }
 
     // SAFETY: `file_manifest_parent` was checked for null above, and the
@@ -694,7 +688,7 @@ pub unsafe extern "C" fn verify_single_file_u64(
     match verify_single_file(
         filename, &fmp, &veri_hash, get_chunks_closure, progress_closure
     ){
-        Ok(()) => FFIResult::StatusOk,
+        Ok(()) => SsStatus::Ok,
         Err(e) => e.into(),
     }
 }
@@ -720,21 +714,21 @@ pub unsafe extern "C" fn verify_single_file_u64(
 ///   must fill `out_chunks` and `free_chunks_cb` must free it, as
 ///   `VerifySingleFileArgsU128` describes.
 ///
-/// If any pointer is null, the function returns `FFIResult::NullArgument`.
+/// If any pointer is null, the function returns `SsStatus::NullArgument`.
 ///
 /// # Return Value
 ///
-/// Returns an `FFIResult` indicating success (`FFIResult::StatusOk`) or the type of
+/// Returns an `SsStatus` indicating success (`SsStatus::Ok`) or the type of
 /// failure (e.g., `NullArgument`, `InvalidArgument`, or an internal error).
 #[unsafe(no_mangle)]
 #[allow(clippy::double_must_use)]
 #[must_use]
 pub unsafe extern "C" fn verify_single_file_u128(
     args: *const VerifySingleFileArgsU128,
-) -> FFIResult {
+) -> SsStatus {
     //Immediately check for null pointers to fail early.
     if args.is_null() {
-        return FFIResult::NullArgument;
+        return SsStatus::NullArgument;
     }
 
     let args_int = unsafe{&*args};
@@ -742,7 +736,7 @@ pub unsafe extern "C" fn verify_single_file_u128(
     if args_int.filename.is_null() ||
         args_int.file_manifest_parent.is_null() ||
         args_int.veri_hash_array_ptr.is_null() {
-            return FFIResult::NullArgument;
+            return SsStatus::NullArgument;
     }
 
     // SAFETY: `file_manifest_parent` was checked for null above, and the
@@ -812,7 +806,7 @@ pub unsafe extern "C" fn verify_single_file_u128(
     match verify_single_file(
         filename, &fmp, &veri_hash, get_chunks_closure, progress_closure
     ){
-        Ok(()) => FFIResult::StatusOk,
+        Ok(()) => SsStatus::Ok,
         Err(e) => e.into(),
     }
 }
@@ -820,7 +814,7 @@ pub unsafe extern "C" fn verify_single_file_u128(
 /// Estimates the compressed size of a data store when using
 /// u64 hashes.
 ///
-/// On success, returns `FFIResult::StatusOk` and populates `out_size`.
+/// On success, returns `SsStatus::Ok` and populates `out_size`.
 ///
 /// # Safety
 /// - All input pointers must be non-null and valid for their specified
@@ -832,16 +826,16 @@ pub unsafe extern "C" fn verify_single_file_u128(
 pub unsafe extern "C" fn test_compression_u64(
     args: *const TestCompressionArgsU64,
     out_size: *mut u64
-) -> FFIResult {
+) -> SsStatus {
     if args.is_null() ||
         out_size.is_null() {
-            return FFIResult::NullArgument;
+            return SsStatus::NullArgument;
     };
 
     let args_int = unsafe{&*args};
 
     if args_int.sorted_hashes_array_ptr.is_null() {
-        return FFIResult::NullArgument;
+        return SsStatus::NullArgument;
     }
 
     let sorted_hashes = unsafe {
@@ -898,7 +892,7 @@ pub unsafe extern "C" fn test_compression_u64(
                 *out_size = compressed_size as u64;
             }
 
-            FFIResult::StatusOk
+            SsStatus::Ok
         }
         Err(e) => e.into()
     }
@@ -907,7 +901,7 @@ pub unsafe extern "C" fn test_compression_u64(
 /// Estimates the compressed size of a data store when using
 /// u128 hashes.
 ///
-/// On success, returns `FFIResult::StatusOk` and populates `out_size`.
+/// On success, returns `SsStatus::Ok` and populates `out_size`.
 ///
 /// # Safety
 /// - All input pointers must be non-null and valid for their specified
@@ -919,16 +913,16 @@ pub unsafe extern "C" fn test_compression_u64(
 pub unsafe extern "C" fn test_compression_u128(
     args: *const TestCompressionArgsU128,
     out_size: *mut u64,
-) -> FFIResult {
+) -> SsStatus {
     if args.is_null() ||
         out_size.is_null() {
-            return FFIResult::NullArgument;
+            return SsStatus::NullArgument;
     };
 
     let args_int = unsafe{&*args};
 
     if args_int.sorted_hashes_array_ptr.is_null() {
-        return FFIResult::NullArgument;
+        return SsStatus::NullArgument;
     }
 
     let sorted_hashes_bytes = unsafe {
@@ -994,469 +988,8 @@ pub unsafe extern "C" fn test_compression_u128(
                 *out_size = compressed_size as u64;
             }
 
-            FFIResult::StatusOk
+            SsStatus::Ok
         }
         Err(e) => e.into()
-    }
-}
-
-/// Checks a host's manifest once and returns a handle to a copy of it (see
-/// [`CheckedManifest`]).
-///
-/// # Returns
-///
-/// * `FFIResult::StatusOk`, with the handle written to `out_handle`.
-/// * `FFIResult::NullArgument` if `manifest` or `out_handle` is null, or
-///   the manifest's chunk pointer is null with a nonzero length.
-/// * `FFIResult::ManifestDecodeError` if the manifest's chunks don't lie
-///   end to end from offset 0, or its `chunk_count` is wrong.
-///
-/// # Safety
-///
-/// - `manifest` must point to a valid manifest whose `chunk_metadata`
-///   points to `chunk_metadata_len` chunk records.
-/// - `out_handle` must point to writable memory for one pointer.
-/// - The handle written to `out_handle` is owned by the caller and must be
-///   passed to `checked_manifest_free_u64` exactly once.
-#[unsafe(no_mangle)]
-#[expect(
-    clippy::double_must_use,
-    reason = "cbindgen marks a function SPRITE_SHRINK_MUST_USE in the C \
-              header only if it has #[must_use]"
-)]
-#[must_use]
-pub unsafe extern "C" fn checked_manifest_new_u64(
-    manifest: *const FFIFileManifestParentU64,
-    out_handle: *mut *mut CheckedManifestU64,
-) -> FFIResult {
-    // SAFETY: the caller guarantees both pointers are valid when non-null,
-    // which is what `checked_manifest_new_internal` needs. It checks for
-    // null itself.
-    unsafe { checked_manifest_new_internal::<u64, u64, _>(manifest, out_handle) }
-}
-
-/// [`checked_manifest_new_u64`] for `u128` hashes.
-///
-/// # Safety
-///
-/// The same as `checked_manifest_new_u64`; the handle must be passed to
-/// `checked_manifest_free_u128` exactly once.
-#[unsafe(no_mangle)]
-#[expect(
-    clippy::double_must_use,
-    reason = "cbindgen marks a function SPRITE_SHRINK_MUST_USE in the C \
-              header only if it has #[must_use]"
-)]
-#[must_use]
-pub unsafe extern "C" fn checked_manifest_new_u128(
-    manifest: *const FFIFileManifestParentU128,
-    out_handle: *mut *mut CheckedManifestU128,
-) -> FFIResult {
-    // SAFETY: the caller guarantees both pointers are valid when non-null,
-    // which is what `checked_manifest_new_internal` needs. It checks for
-    // null itself.
-    unsafe {
-        checked_manifest_new_internal::<u128, U128Bytes, _>(manifest, out_handle)
-    }
-}
-
-/// Copies and checks the host's manifest and writes a handle to it.
-///
-/// # Safety
-///
-/// Each non-null pointer must be valid: `manifest` for reading a manifest
-/// and its chunk records, `out_handle` for writing one pointer.
-unsafe fn checked_manifest_new_internal<H, F, Handle>(
-    manifest: *const FFIFileManifestParent<F>,
-    out_handle: *mut *mut Handle,
-) -> FFIResult
-where
-    for<'a> FileManifestParent<H>: TryFrom<&'a FFIFileManifestParent<F>, Error = FFIResult>,
-{
-    if manifest.is_null() || out_handle.is_null() {
-        return FFIResult::NullArgument;
-    }
-
-    // SAFETY: `manifest` is non-null (checked above), and the caller
-    // guarantees it points to a valid, initialized manifest for the whole
-    // call.
-    let ffi_manifest = unsafe { &*manifest };
-    let manifest = match FileManifestParent::<H>::try_from(ffi_manifest) {
-        Ok(manifest) => manifest,
-        Err(status) => return status,
-    };
-    let checked = match CheckedManifest::new(manifest) {
-        Ok(checked) => checked,
-        Err(e) => return e.into(),
-    };
-
-    let handle = Box::into_raw(Box::new(checked)).cast::<Handle>();
-    // SAFETY: `out_handle` is non-null (checked above), and the caller
-    // guarantees it points to writable memory for one pointer.
-    unsafe { out_handle.write(handle) };
-    FFIResult::StatusOk
-}
-
-/// Works out which chunks, and which bytes of each, a read of
-/// `seek_length` bytes from `seek_offset` needs (see
-/// `CheckedManifest::seek_chunks`).
-///
-/// # Returns
-///
-/// * `FFIResult::StatusOk`, with the chunk list written to `out_ptr`.
-/// * `FFIResult::NullArgument` if `handle` or `out_ptr` is null.
-/// * `FFIResult::SeekOutOfBounds` if the range ends past the end of the
-///   file.
-///
-/// # Safety
-///
-/// - `handle` must come from `checked_manifest_new_u64` and not have been
-///   freed.
-/// - `out_ptr` must point to writable memory for one pointer.
-/// - The array written to `out_ptr` is owned by the caller and must be
-///   freed with `free_seek_chunks_u64`.
-#[unsafe(no_mangle)]
-#[expect(
-    clippy::double_must_use,
-    reason = "cbindgen marks a function SPRITE_SHRINK_MUST_USE in the C \
-              header only if it has #[must_use]"
-)]
-#[must_use]
-pub unsafe extern "C" fn checked_manifest_seek_chunks_u64(
-    handle: *const CheckedManifestU64,
-    seek_offset: u64,
-    seek_length: u64,
-    out_ptr: *mut *mut FFISeekInfoArrayU64,
-) -> FFIResult {
-    // SAFETY: the caller guarantees `handle` came from
-    // `checked_manifest_new_u64`, which boxed a `CheckedManifest<u64>`, and
-    // that `out_ptr` is valid when non-null, which is what
-    // `seek_chunks_internal` needs. It checks for null itself.
-    unsafe {
-        seek_chunks_internal::<u64, u64, _>(handle, seek_offset, seek_length, out_ptr)
-    }
-}
-
-/// [`checked_manifest_seek_chunks_u64`] for `u128` hashes.
-///
-/// # Safety
-///
-/// The same as `checked_manifest_seek_chunks_u64`, with a handle from
-/// `checked_manifest_new_u128`; the array must be freed with
-/// `free_seek_chunks_u128`.
-#[unsafe(no_mangle)]
-#[expect(
-    clippy::double_must_use,
-    reason = "cbindgen marks a function SPRITE_SHRINK_MUST_USE in the C \
-              header only if it has #[must_use]"
-)]
-#[must_use]
-pub unsafe extern "C" fn checked_manifest_seek_chunks_u128(
-    handle: *const CheckedManifestU128,
-    seek_offset: u64,
-    seek_length: u64,
-    out_ptr: *mut *mut FFISeekInfoArrayU128,
-) -> FFIResult {
-    // SAFETY: the caller guarantees `handle` came from
-    // `checked_manifest_new_u128`, which boxed a `CheckedManifest<u128>`,
-    // and that `out_ptr` is valid when non-null, which is what
-    // `seek_chunks_internal` needs. It checks for null itself.
-    unsafe {
-        seek_chunks_internal::<u128, U128Bytes, _>(
-            handle, seek_offset, seek_length, out_ptr
-        )
-    }
-}
-
-/// Plans a seek with the `CheckedManifest<H>` behind `handle` and writes
-/// the chunk list, its hashes converted to `F`, to `out_ptr`.
-///
-/// # Safety
-///
-/// A non-null `handle` must point to a live `CheckedManifest<H>` (a handle
-/// from the matching `checked_manifest_new_*`), and a non-null `out_ptr`
-/// to writable memory for one pointer.
-unsafe fn seek_chunks_internal<H, F, Handle>(
-    handle: *const Handle,
-    seek_offset: u64,
-    seek_length: u64,
-    out_ptr: *mut *mut FFISeekInfoArray<F>,
-) -> FFIResult
-where
-    H: Copy,
-    F: From<H>,
-{
-    if handle.is_null() || out_ptr.is_null() {
-        return FFIResult::NullArgument;
-    }
-
-    // SAFETY: `handle` is non-null (checked above), and the caller
-    // guarantees it points to a live `CheckedManifest<H>`, boxed by
-    // `checked_manifest_new_internal` and not yet freed. Seeking only reads
-    // it, so a shared reference is enough.
-    let checked = unsafe { &*handle.cast::<CheckedManifest<H>>() };
-    let seek_info = match checked.seek_chunks(seek_offset, seek_length) {
-        Ok(seek_info) => seek_info,
-        Err(e) => return e.into(),
-    };
-
-    let ffi_chunks: Vec<FFISeekChunkInfo<F>> = seek_info
-        .into_iter()
-        .map(|metadata| FFISeekChunkInfo {
-            hash: metadata.hash.into(),
-            read_start: metadata.start_offset,
-            read_end: metadata.end_offset,
-        })
-        .collect();
-    let mut ffi_chunks = std::mem::ManuallyDrop::new(ffi_chunks);
-    let output = Box::new(FFISeekInfoArray {
-        chunks: ffi_chunks.as_mut_ptr(),
-        chunks_len: ffi_chunks.len(),
-        chunks_cap: ffi_chunks.capacity(),
-    });
-
-    // SAFETY: `out_ptr` is non-null (checked above), and the caller
-    // guarantees it points to writable memory for one pointer.
-    unsafe { out_ptr.write(Box::into_raw(output)) };
-    FFIResult::StatusOk
-}
-
-/// Frees a handle from `checked_manifest_new_u64`. A null handle is
-/// ignored.
-///
-/// # Safety
-///
-/// A non-null `handle` must come from `checked_manifest_new_u64` and not
-/// have been freed already. It must not be used afterwards.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn checked_manifest_free_u64(handle: *mut CheckedManifestU64) {
-    // SAFETY: the caller guarantees a non-null `handle` came from
-    // `checked_manifest_new_u64`, which boxed a `CheckedManifest<u64>`, and
-    // isn't used again.
-    unsafe { checked_manifest_free_internal::<u64, _>(handle) }
-}
-
-/// Frees a handle from `checked_manifest_new_u128`. A null handle is
-/// ignored.
-///
-/// # Safety
-///
-/// A non-null `handle` must come from `checked_manifest_new_u128` and not
-/// have been freed already. It must not be used afterwards.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn checked_manifest_free_u128(handle: *mut CheckedManifestU128) {
-    // SAFETY: the caller guarantees a non-null `handle` came from
-    // `checked_manifest_new_u128`, which boxed a `CheckedManifest<u128>`,
-    // and isn't used again.
-    unsafe { checked_manifest_free_internal::<u128, _>(handle) }
-}
-
-/// Drops the `CheckedManifest<H>` behind `handle`.
-///
-/// # Safety
-///
-/// A non-null `handle` must be a pointer `checked_manifest_new_internal`
-/// made from a boxed `CheckedManifest<H>`, not yet freed and not used
-/// afterwards.
-unsafe fn checked_manifest_free_internal<H, Handle>(handle: *mut Handle) {
-    if handle.is_null() {
-        return;
-    }
-    // SAFETY: `handle` is non-null (checked above), and the caller
-    // guarantees it came from `Box::into_raw` of a `CheckedManifest<H>`
-    // that hasn't been freed, so taking the box back is sound and frees it
-    // once.
-    drop(unsafe { Box::from_raw(handle.cast::<CheckedManifest<H>>()) });
-}
-
-/// A generic helper to deallocate an `FFISeekInfoArray` from an FFI handle.
-///
-/// This internal function provides the core logic for safely freeing the
-/// memory that was allocated by `seek_chunks_internal` and passed to a
-/// C caller. It takes the raw pointer, reconstructs the `Box` for the outer
-/// struct, and then reconstructs the `Vec` for the inner array of
-/// `FFISeekChunkInfo` entries. This allows Rust's memory manager to properly
-/// take back ownership and deallocate all associated memory.
-///
-/// # Type Parameters
-///
-/// * `H`: The generic hash type (e.g., `u64`, `u128`), ensuring the pointer is
-///   cast and deallocated correctly.
-///
-/// # Arguments
-///
-/// * `ptr`: The raw pointer to the `FFISeekInfoArray` struct to be freed.
-///
-/// # Safety
-///
-/// The public FFI function that calls this helper must guarantee that:
-/// - The `ptr` is a valid, non-null pointer that was originally returned from
-///   a successful call to a `checked_manifest_seek_chunks_*` function.
-/// - The pointer has not already been freed.
-/// - The pointer will not be used again after this function is called.
-///
-/// Passing a null, invalid, or double-freed pointer will result in undefined
-/// behavior.
-fn free_seek_chunks_internal<H>(
-    ptr: *mut FFISeekInfoArray<H>
-) {
-    unsafe{
-            /*Retake ownership of the main struct to deallocate it at the
-            end.*/
-            let output_box = Box::from_raw(ptr);
-
-            let _ = Vec::from_raw_parts(
-                output_box.chunks,
-                output_box.chunks_len,
-                output_box.chunks_cap,
-            );
-        }
-}
-
-/// Frees a chunk list from `checked_manifest_seek_chunks_u64`.
-///
-/// # Safety
-/// The `ptr` must be a non-null pointer returned from a successful
-/// call to the `checked_manifest_seek_chunks_u64` function.
-/// Calling this with a null pointer or a pointer that has already
-/// been freed will lead to undefined behavior.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn free_seek_chunks_u64(
-    ptr: *mut FFISeekInfoArrayU64
-) {
-    if ptr.is_null() {
-        return;
-    };
-
-    free_seek_chunks_internal::<u64>(ptr);
-}
-
-/// Frees a chunk list from `checked_manifest_seek_chunks_u128`.
-///
-/// # Safety
-/// The `ptr` must be a non-null pointer returned from a successful
-/// call to the `checked_manifest_seek_chunks_u128` function.
-/// Calling this with a null pointer or a pointer that has already
-/// been freed will lead to undefined behavior.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn free_seek_chunks_u128(
-    ptr: *mut FFISeekInfoArrayU128
-) {
-    if ptr.is_null() {
-        return;
-    };
-
-    free_seek_chunks_internal::<U128Bytes>(ptr);
-}
-
-
-/// Looks up the location of a data chunk in the chunk index using a u64 hash.
-///
-/// This function uses an opaque handle to the `HashMap` (the `chunk_index`
-/// field of a `parse_ssmc_prefix_u64` result) to find the
-/// `FFIChunkLocation` corresponding to the provided hash. Its `offset` is a
-/// position in the archive file.
-///
-/// On success (`FFIResult::StatusOk`), the `chunk_location` out-parameter is
-/// populated with the result. If the hash is not found, the function returns
-/// `FFIResult::HashNotFound`.
-///
-/// # Arguments
-///
-/// * `map_ptr`: An opaque handle to the chunk index `HashMap`, from the
-///   `chunk_index` field of a `parse_ssmc_prefix_u64` result.
-/// * `key_hash`: The `u64` hash of the chunk to look up.
-/// * `chunk_location`: An out-parameter; a pointer to an `FFIChunkLocation`
-///   struct where the result will be written.
-///
-/// # Safety
-///
-/// - `map_ptr` must be a valid, non-null handle that has not yet been freed.
-/// - `chunk_location` must be a valid, non-null pointer to a writable memory
-///   location capable of holding an `FFIChunkLocation`.
-#[unsafe(no_mangle)]
-#[allow(clippy::double_must_use)]
-#[must_use]
-pub unsafe extern "C" fn lookup_chunk_location_u64(
-    map_ptr: *const c_void,
-    key_hash: u64,
-    chunk_location: *mut FFIChunkLocation
-) -> FFIResult {
-    if map_ptr.is_null() ||chunk_location.is_null() {
-        return FFIResult::NullArgument
-    }
-
-    let hash_map_ref = unsafe {&*(map_ptr as *const ChunkIndexMap<u64>)};
-
-    match hash_map_ref.get(&key_hash){
-        Some(chunk_loc) => {
-            unsafe {
-                *chunk_location = FFIChunkLocation::from(*chunk_loc);
-            }
-
-            FFIResult::StatusOk
-        }
-        None => {
-            FFIResult::HashNotFound
-        }
-    }
-}
-
-
-/// Looks up the location of a data chunk in the chunk index using a u128 hash.
-///
-/// This function uses an opaque handle to the `HashMap` (the `chunk_index`
-/// field of a `parse_ssmc_prefix_u128` result) to find the
-/// `FFIChunkLocation` corresponding to the provided hash. Its `offset` is a
-/// position in the archive file.
-///
-/// On success (`FFIResult::StatusOk`), the `chunk_location` out-parameter is
-/// populated with the result. If the hash is not found, the function returns
-/// `FFIResult::HashNotFound`.
-///
-/// # Arguments
-///
-/// * `map_ptr`: An opaque handle to the chunk index `HashMap`, from the
-///   `chunk_index` field of a `parse_ssmc_prefix_u128` result.
-/// * `key_hash_ptr`: A pointer to the 16 bytes of the `u128` hash of the
-///   chunk to look up, little-endian as in `U128Bytes`.
-/// * `chunk_location`: An out-parameter; a pointer to an `FFIChunkLocation`
-///   struct where the result will be written.
-///
-/// # Safety
-///
-/// - `map_ptr` must be a valid, non-null handle that has not yet been freed.
-/// - `chunk_location` must be a valid, non-null pointer to a writable memory
-///   location capable of holding an `FFIChunkLocation`.
-#[unsafe(no_mangle)]
-#[allow(clippy::double_must_use)]
-#[must_use]
-pub unsafe extern "C" fn lookup_chunk_location_u128(
-    map_ptr: *const c_void,
-    key_hash_ptr: *const u8,
-    chunk_location: *mut FFIChunkLocation
-) -> FFIResult {
-    if map_ptr.is_null() || key_hash_ptr.is_null() ||
-        chunk_location.is_null()
-    {
-        return FFIResult::NullArgument
-    }
-
-    let hash_map_ref = unsafe {&*(map_ptr as *const ChunkIndexMap<u128>)};
-
-    let key_hash_array = unsafe {*(key_hash_ptr as *const [u8; 16])};
-    let hash_u128 = u128::from_le_bytes(key_hash_array);
-
-    match hash_map_ref.get(&hash_u128){
-        Some(chunk_loc) => {
-            unsafe {
-                *chunk_location = FFIChunkLocation::from(*chunk_loc);
-            }
-
-            FFIResult::StatusOk
-        }
-        None => {
-            FFIResult::HashNotFound
-        }
     }
 }

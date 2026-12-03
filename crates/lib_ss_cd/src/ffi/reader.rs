@@ -2,13 +2,13 @@
 
 use std::fmt::Display;
 
-use sprite_shrink::{ChunkLocation, Hashable};
+use sprite_shrink::{ChunkLocation, Hashable, ffi::SsStatus};
 
 use crate::{
     disc_reader::{DiscReconstructor, SECTOR_LEN},
     ffi::{
         archive::{Parsed, SsmdArchive, Source},
-        status::{FfiError, SsmdStatus},
+        status::FfiError,
     },
     lib_structs::ParsedSSMD,
 };
@@ -40,11 +40,11 @@ fn open_with<H>(
     parsed: &'static ParsedSSMD<H>,
     source: &'static Source,
     disc: usize,
-) -> Result<DiscReconstructor<'static, H, StoredRead, FfiError>, SsmdStatus>
+) -> Result<DiscReconstructor<'static, H, StoredRead, FfiError>, SsStatus>
 where
     H: Hashable + Display + Copy + Eq,
 {
-    let manifest = parsed.disc_manifests.get(disc).ok_or(SsmdStatus::DiscOutOfRange)?;
+    let manifest = parsed.disc_manifests.get(disc).ok_or(SsStatus::DiscOutOfRange)?;
     let read_stored: StoredRead = Box::new(|location: ChunkLocation| {
         source.read(location.offset, location.compressed_length as usize)
     });
@@ -69,10 +69,10 @@ where
 ///
 /// # Returns
 ///
-/// * `SSMD_STATUS_OK`, with the reader written to `out_reader`.
-/// * `SSMD_STATUS_NULL_ARGUMENT` if `archive` or `out_reader` is null.
-/// * `SSMD_STATUS_DISC_OUT_OF_RANGE`.
-/// * `SSMD_STATUS_DAMAGED_DATA` if the disc's layout is damaged, or its
+/// * `SS_STATUS_OK`, with the reader written to `out_reader`.
+/// * `SS_STATUS_NULL_ARGUMENT` if `archive` or `out_reader` is null.
+/// * `SS_STATUS_DISC_OUT_OF_RANGE`.
+/// * `SS_STATUS_DAMAGED_DATA` if the disc's layout is damaged, or its
 ///   files don't add up to the disc, so its sectors couldn't be numbered
 ///   by file.
 ///
@@ -93,9 +93,9 @@ pub unsafe extern "C" fn ssmd_disc_reader_open(
     archive: *const SsmdArchive,
     disc: usize,
     out_reader: *mut *mut SsmdDiscReader,
-) -> SsmdStatus {
+) -> SsStatus {
     if out_reader.is_null() {
-        return SsmdStatus::NullArgument;
+        return SsStatus::NullArgument;
     }
     // SAFETY: the caller guarantees a non-null `archive` is a live handle,
     // which nothing mutates, and that it isn't freed before the reader made
@@ -103,14 +103,14 @@ pub unsafe extern "C" fn ssmd_disc_reader_open(
     // that `'static` is used for.
     let archive: Option<&'static SsmdArchive> = unsafe { archive.as_ref() };
     let Some(archive) = archive else {
-        return SsmdStatus::NullArgument;
+        return SsStatus::NullArgument;
     };
     /*Through `disc`, so the reader opens the same discs the other
     functions describe. A disc without files, or with names that can't be
     file names, is read by its sector numbers alone, which still hold.*/
     match archive.disc(disc) {
-        Ok(info) if info.unsplittable == Some(SsmdStatus::DamagedData) => {
-            return SsmdStatus::DamagedData;
+        Ok(info) if info.unsplittable == Some(SsStatus::DamagedData) => {
+            return SsStatus::DamagedData;
         }
         Ok(_) => {}
         Err(status) => return status,
@@ -125,7 +125,7 @@ pub unsafe extern "C" fn ssmd_disc_reader_open(
             // SAFETY: `out_reader` is non-null (checked above), and the
             // caller guarantees it's valid for writing one pointer.
             unsafe { out_reader.write(handle) };
-            SsmdStatus::Ok
+            SsStatus::Ok
         }
         Err(status) => status,
     }
@@ -145,13 +145,13 @@ pub unsafe extern "C" fn ssmd_disc_reader_open(
 ///
 /// # Returns
 ///
-/// * `SSMD_STATUS_OK`.
-/// * `SSMD_STATUS_NULL_ARGUMENT` if `reader` or `buffer` is null.
-/// * `SSMD_STATUS_SECTOR_OUT_OF_RANGE` if the sectors run past the end of
+/// * `SS_STATUS_OK`.
+/// * `SS_STATUS_NULL_ARGUMENT` if `reader` or `buffer` is null.
+/// * `SS_STATUS_READ_OUT_OF_RANGE` if the sectors run past the end of
 ///   the disc. Nothing is read.
-/// * `SSMD_STATUS_CANCELLED` or `SSMD_STATUS_CALLBACK_ERROR` if the
+/// * `SS_STATUS_CANCELLED` or `SS_STATUS_CALLBACK_ERROR` if the
 ///   archive's read callback returns that.
-/// * `SSMD_STATUS_DAMAGED_DATA` if the stored data doesn't rebuild a
+/// * `SS_STATUS_DAMAGED_DATA` if the stored data doesn't rebuild a
 ///   sector.
 ///
 /// On an error after the range check, the sectors before the failed one
@@ -177,15 +177,15 @@ pub unsafe extern "C" fn ssmd_disc_reader_read(
     first_sector: u32,
     count: usize,
     buffer: *mut u8,
-) -> SsmdStatus {
+) -> SsStatus {
     if buffer.is_null() {
-        return SsmdStatus::NullArgument;
+        return SsStatus::NullArgument;
     }
     // SAFETY: the caller guarantees a non-null `reader` is a live reader
     // that no other thread uses during this call, so this is the only
     // reference to it while the call lasts.
     let Some(reader) = (unsafe { reader.as_mut() }) else {
-        return SsmdStatus::NullArgument;
+        return SsStatus::NullArgument;
     };
     let sector_count = match &reader.reader {
         Reader::U64(reader) => reader.sector_count(),
@@ -196,7 +196,7 @@ pub unsafe extern "C" fn ssmd_disc_reader_read(
     let in_range = (first_sector as usize).checked_add(count)
         .is_some_and(|end| end <= sector_count);
     if !in_range {
-        return SsmdStatus::SectorOutOfRange;
+        return SsStatus::ReadOutOfRange;
     }
 
     /*Each sector is written through the pointer, never through a slice:
@@ -226,7 +226,7 @@ pub unsafe extern "C" fn ssmd_disc_reader_read(
         // was there, so the memory needn't be initialized.
         unsafe { slot.write(sector) };
     }
-    SsmdStatus::Ok
+    SsStatus::Ok
 }
 
 /// Frees a reader. A null `reader` is ignored.

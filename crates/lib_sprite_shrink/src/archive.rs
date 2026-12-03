@@ -88,6 +88,10 @@ pub enum ArchiveError {
         for it. The archive may be damaged.")]
     ChunkTooShort { expected: usize, actual: usize },
 
+    #[error("Stored data can't be decompressed ({0}). The archive may be \
+        damaged.")]
+    Decompression(#[source] io::Error),
+
     #[error("Operation cancelled by user.")]
     Cancelled,
 }
@@ -318,8 +322,9 @@ where
 ///   different number of chunks than it was asked for; an error from
 ///   `new_compressor` or a compressor (its message is kept); a worker
 ///   thread that panics; a compressed chunk of 4 GiB or more, which the
-///   chunk index can't record; and a `worker_count` of 0 when the available
-///   parallelism can't be determined.
+///   chunk index can't record; a worker thread the OS won't start; and a
+///   `worker_count` of 0 when the available parallelism can't be
+///   determined.
 ///
 /// `new_compressor` is called once before any chunk is read, so a
 /// compressor that can't be made fails before the callbacks are used.
@@ -480,14 +485,15 @@ where
 ///
 /// - `SpriteShrinkError::Cancelled` if either callback reports a
 ///   cancellation.
-/// - `SpriteShrinkError::Io` if zstd can't load `dictionary` (before any
-///   chunk is read), or can't decode a chunk.
-/// - `SpriteShrinkError::Archive` with `ArchiveError::ChunkTooLong`,
-///   `ChunkTooShort` or `ChunkHashMismatch` for a chunk that fails its
-///   checks, and for every other error: an error from either callback, a
+/// - `SpriteShrinkError::Archive` with `ArchiveError::Decompression` if
+///   zstd can't load `dictionary` (before any chunk is read) or can't
+///   decode a chunk, with `ChunkTooLong`, `ChunkTooShort` or
+///   `ChunkHashMismatch` for a chunk that fails its checks, and for every
+///   other error: an error from either callback, a
 ///   read callback that returns a different number of chunks than it was
-///   asked for, a worker thread that panics, or a `worker_count` of 0 when
-///   the available parallelism can't be determined.
+///   asked for, a worker thread that panics or that the OS won't start, or
+///   a `worker_count` of 0 when the available parallelism can't be
+///   determined.
 ///
 /// Nothing after a failed chunk is written.
 pub fn decompress_chunks_with<ERead, EWrite, H, R, W>(
@@ -536,20 +542,14 @@ where
         chunk_list_read_cb,
         write,
     )
-    .map_err(|e| match e {
-        //As decompress_chunk reports them.
-        ArchiveError::Io(e) => SpriteShrinkError::Io(e),
-        e => SpriteShrinkError::from(e),
-    })
+    .map_err(SpriteShrinkError::from)
 }
 
 /// A `SpriteShrinkError` from a `ChunkDecompressor` as an `ArchiveError`,
-/// for the pipeline. `decompress_chunks_with` turns `Io` back into
-/// `SpriteShrinkError::Io`, and `SpriteShrinkError::from` does the rest.
+/// for the pipeline.
 fn into_archive_error(e: SpriteShrinkError) -> ArchiveError {
     match e {
         SpriteShrinkError::Archive(e) => e,
-        SpriteShrinkError::Io(e) => ArchiveError::Io(e),
         SpriteShrinkError::Cancelled => ArchiveError::Cancelled,
         e => ArchiveError::External(e.to_string()),
     }
@@ -578,8 +578,8 @@ fn into_archive_error(e: SpriteShrinkError) -> ArchiveError {
 /// # Arguments
 ///
 /// * `worker_count`: The number of worker threads. `0` uses the available
-///   parallelism. The calling thread coordinates besides these, and
-///   mostly waits.
+///   parallelism. No more workers start than there are items. The calling
+///   thread coordinates besides these, and mostly waits.
 /// * `max_run_len`: The most items handed to a worker at once (at least 1).
 ///   Runs are also kept short enough that each batch reaches every worker.
 /// * `items`: The items, in the order to write them.
@@ -597,7 +597,8 @@ fn into_archive_error(e: SpriteShrinkError) -> ArchiveError {
 /// - `ArchiveError::External` if the read callback returns a different
 ///   number of chunks than it was asked for.
 /// - `ArchiveError::Io` if `worker_count` is 0 and the available
-///   parallelism can't be determined.
+///   parallelism can't be determined, or the OS won't start a worker
+///   thread.
 /// - `ArchiveError::WorkerError` if a worker thread panics.
 /// - Any error from `new_worker`, a transform, or `write`.
 fn run_pipeline<C, ERead, F, R, S, T, W>(
@@ -622,6 +623,10 @@ where
     } else {
         worker_count
     };
+    /*A worker without an item would only load its transform (e.g. a zstd
+    dictionary) and stop. Small files are a few chunks, fewer than most
+    machines have cores.*/
+    let num_workers = num_workers.min(items.len()).max(1);
 
     /*Jobs are runs of items. The coordinator's window already limits how
     far reading runs ahead, and every run holds at least one item, so the
@@ -645,57 +650,68 @@ where
     the dictionary), and are all joined before the scope returns, even when
     the coordinator stops early.*/
     thread::scope(|scope| {
-        let workers: Vec<_> = (0..num_workers)
-            .map(|_| {
-                let to_workers_rx = to_workers_rx.clone();
-                let from_workers_tx = from_workers_tx.clone();
-                //Some for the first worker, None for the rest.
-                let checked = checked_worker.take();
-                scope.spawn(move || {
-                    let mut transform = match checked
-                        .map_or_else(new_worker, Ok)
-                    {
-                        Ok(transform) => transform,
-                        Err(e) => {
-                            /*A failed send means the coordinator has
-                            already stopped and doesn't need the error.*/
-                            let _ignored = from_workers_tx.send(Err(e));
-                            return;
-                        }
-                    };
+        let mut workers = Vec::with_capacity(num_workers);
+        for _ in 0..num_workers {
+            let to_workers_rx = to_workers_rx.clone();
+            let from_workers_tx = from_workers_tx.clone();
+            //Some for the first worker, None for the rest.
+            let checked = checked_worker.take();
+            /*`Builder::spawn_scoped` returns the OS's refusal, where
+            `scope.spawn` panics, which would abort a C host.*/
+            let spawned = thread::Builder::new().spawn_scoped(scope, move || {
+                let mut transform = match checked
+                    .map_or_else(new_worker, Ok)
+                {
+                    Ok(transform) => transform,
+                    Err(e) => {
+                        /*A failed send means the coordinator has
+                        already stopped and doesn't need the error.*/
+                        let _ignored = from_workers_tx.send(Err(e));
+                        return;
+                    }
+                };
 
-                    /*Workers loop until the queue is empty and the
-                    coordinator has dropped its sender.*/
-                    while let Ok((first, run)) = to_workers_rx.recv() {
-                        let mut outputs = Vec::with_capacity(run.len());
-                        let mut failure = None;
-                        for (position, data) in (first..).zip(&run) {
-                            match transform(position, data) {
-                                Ok(output) => outputs.push(output),
-                                Err(e) => {
-                                    failure = Some(e);
-                                    break;
-                                }
+                /*Workers loop until the queue is empty and the
+                coordinator has dropped its sender.*/
+                while let Ok((first, run)) = to_workers_rx.recv() {
+                    let mut outputs = Vec::with_capacity(run.len());
+                    let mut failure = None;
+                    for (position, data) in (first..).zip(&run) {
+                        match transform(position, data) {
+                            Ok(output) => outputs.push(output),
+                            Err(e) => {
+                                failure = Some(e);
+                                break;
                             }
                         }
-
-                        /*Results before a failed item go first, so they're
-                        written as they would be one item at a time. A
-                        failed send means the coordinator has stopped, and
-                        after an error there's nothing more to do.*/
-                        if !outputs.is_empty() &&
-                            from_workers_tx.send(Ok((first, outputs))).is_err()
-                        {
-                            break;
-                        }
-                        if let Some(e) = failure {
-                            let _ignored = from_workers_tx.send(Err(e));
-                            break;
-                        }
                     }
-                })
-            })
-            .collect();
+
+                    /*Results before a failed item go first, so they're
+                    written as they would be one item at a time. A
+                    failed send means the coordinator has stopped, and
+                    after an error there's nothing more to do.*/
+                    if !outputs.is_empty() &&
+                        from_workers_tx.send(Ok((first, outputs))).is_err()
+                    {
+                        break;
+                    }
+                    if let Some(e) = failure {
+                        let _ignored = from_workers_tx.send(Err(e));
+                        break;
+                    }
+                }
+            });
+            match spawned {
+                Ok(worker) => workers.push(worker),
+                Err(e) => {
+                    /*Closing both channels stops the workers already
+                    started, and the scope joins them on return.*/
+                    drop(to_workers_tx);
+                    drop(from_workers_rx);
+                    return Err(ArchiveError::Io(e));
+                }
+            }
+        }
 
         //Only the workers' clones remain, so the coordinator sees them stop.
         drop(to_workers_rx);
@@ -1228,8 +1244,9 @@ where
 /// # Errors
 ///
 /// This function will return an error if:
-/// * The ZSTD decoder cannot be created with the supplied dictionary,
-/// * The decompression process fails while reading the compressed data, or
+/// * The ZSTD decoder cannot be created with the supplied dictionary, or
+///   the decompression process fails while reading the compressed data
+///   (`ArchiveError::Decompression`), or
 /// * The chunk decodes to more than `max_len` bytes, or more than
 ///   [`MAX_CHUNK_LEN`] (`ArchiveError::ChunkTooLong`, with the limit that
 ///   applied).
@@ -1314,8 +1331,8 @@ impl Debug for ChunkDecompressor {
 
 /// A zstd error code as an `io::Error`, as the `zstd` crate's own readers
 /// report it.
-fn zstd_error(code: usize) -> io::Error {
-    io::Error::other(zstd::zstd_safe::get_error_name(code))
+fn zstd_error(code: usize) -> ArchiveError {
+    ArchiveError::Decompression(io::Error::other(zstd::zstd_safe::get_error_name(code)))
 }
 
 impl ChunkDecompressor {
@@ -1324,7 +1341,8 @@ impl ChunkDecompressor {
     ///
     /// # Errors
     ///
-    /// Returns `SpriteShrinkError::Io` if zstd can't load `dictionary`.
+    /// Returns `ArchiveError::Decompression` (inside
+    /// `SpriteShrinkError::Archive`) if zstd can't load `dictionary`.
     pub fn new(dictionary: &[u8]) -> Result<Self, SpriteShrinkError> {
         let mut context = zstd::zstd_safe::DCtx::create();
         context.load_dictionary(dictionary).map_err(zstd_error)?;
@@ -1349,6 +1367,17 @@ impl ChunkDecompressor {
         comp_chunk_data: &[u8],
         max_len: usize,
     ) -> Result<Vec<u8>, SpriteShrinkError> {
+        self.decode(comp_chunk_data, max_len, 0)
+    }
+
+    /// `decompress`, into a buffer allocated with room for `capacity`
+    /// bytes, at most `MAX_CHUNK_LEN`.
+    fn decode(
+        &mut self,
+        comp_chunk_data: &[u8],
+        max_len: usize,
+        capacity: usize,
+    ) -> Result<Vec<u8>, SpriteShrinkError> {
         /*Start a new frame. The last chunk may have stopped part way through
         one, on an error or at the length limit. The dictionary and the
         window limit are kept.*/
@@ -1365,8 +1394,9 @@ impl ChunkDecompressor {
         /*Read one byte more than allowed, so output past `max_len` is seen
         without decoding the rest of it.*/
         let limit = u64::try_from(max_len).map_or(u64::MAX, |len| len.saturating_add(1));
-        let mut decompressed_chunk_data = Vec::new();
-        decoder.take(limit).read_to_end(&mut decompressed_chunk_data)?;
+        let mut decompressed_chunk_data = Vec::with_capacity(capacity.min(MAX_CHUNK_LEN));
+        decoder.take(limit).read_to_end(&mut decompressed_chunk_data)
+            .map_err(ArchiveError::Decompression)?;
 
         if decompressed_chunk_data.len() > max_len {
             return Err(ArchiveError::ChunkTooLong { limit: max_len }.into());
@@ -1387,7 +1417,10 @@ impl ChunkDecompressor {
         expected: H,
         len: usize,
     ) -> Result<Vec<u8>, SpriteShrinkError> {
-        let data = self.decompress(comp_chunk_data, len)?;
+        /*A chunk that checks out is exactly `len` bytes, so the output is
+        allocated once at that size, rather than grown by doubling to up to
+        twice it, which a reader's cache would then hold.*/
+        let data = self.decode(comp_chunk_data, len, len)?;
         if data.len() != len {
             return Err(ArchiveError::ChunkTooShort {
                 expected: len,
@@ -1466,12 +1499,12 @@ mod tests {
         (payload, compressed)
     }
 
-    /// The `io::Error` inside `result`, or a panic naming what was returned
+    /// zstd's error inside `result`, or a panic naming what was returned
     /// instead.
     fn io_error(result: Result<Vec<u8>, SpriteShrinkError>) -> io::Error {
         match result {
-            Err(SpriteShrinkError::Io(e)) => e,
-            other => panic!("expected an I/O error, got {other:?}"),
+            Err(SpriteShrinkError::Archive(ArchiveError::Decompression(e))) => e,
+            other => panic!("expected a decompression error, got {other:?}"),
         }
     }
 
@@ -2374,9 +2407,9 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err(SpriteShrinkError::Io(_)
-                    | SpriteShrinkError::Archive(
-                        ArchiveError::ChunkHashMismatch { .. }
+                Err(SpriteShrinkError::Archive(
+                        ArchiveError::Decompression(_)
+                        | ArchiveError::ChunkHashMismatch { .. }
                         | ArchiveError::ChunkTooShort { .. }
                     ))
             ),

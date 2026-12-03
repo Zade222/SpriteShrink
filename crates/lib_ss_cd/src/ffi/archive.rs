@@ -10,21 +10,22 @@ use std::{
 use sprite_shrink::{
     HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128,
     FileHeader, Hashable, check_entry_name, parse_file_header,
+    ffi::SsStatus,
 };
 
 use crate::{
     cue_gen::{generate_cue_string, generate_split_cue_string},
     decode::{decode_ssmd_format_data, parse_ssmd_prefix},
-    ffi::status::{FfiError, SsmdStatus},
+    ffi::status::FfiError,
     lib_structs::{DiscManifest, ParsedSSMD, SSMD_UID, SSMDFormatData},
 };
 
 /// Reads `length` bytes of the archive, starting `offset` bytes from its
 /// start, into `buffer`.
 ///
-/// It must fill all `length` bytes and return `SSMD_CALLBACK_STATUS_OK`,
+/// It must fill all `length` bytes and return `SS_CALLBACK_STATUS_OK`,
 /// or return another value to fail the operation:
-/// `SSMD_CALLBACK_STATUS_CANCELLED` to cancel it, anything else for an
+/// `SS_CALLBACK_STATUS_CANCELLED` to cancel it, anything else for an
 /// error.
 ///
 /// While a disc is written, the library calls it from several threads at
@@ -52,7 +53,9 @@ pub(crate) type ReadCallback = unsafe extern "C" fn(
 pub(crate) enum Source {
     /// The host's bytes, borrowed until the handle is freed.
     Memory { data: *const u8, len: usize },
-    Reader { read: ReadCallback, user_data: *mut c_void },
+    /// The host's read callback, and the archive's length as the host
+    /// gave it.
+    Reader { read: ReadCallback, user_data: *mut c_void, size: u64 },
 }
 
 // SAFETY: `Source` only reads through its pointers. The memory source's
@@ -84,7 +87,18 @@ impl Source {
                     .map(<[u8]>::to_vec)
                     .ok_or(FfiError::PastEnd { offset, length })
             }
-            Self::Reader { read, user_data } => {
+            Self::Reader { read, user_data, size } => {
+                /*Data past the archive's end is damaged data, as it is for
+                the memory source, and is refused before anything is
+                allocated for it. A Vec can't hold more than isize::MAX
+                bytes, which only a damaged length asks for, as no chunk
+                is stored that long.*/
+                let in_archive = u64::try_from(length).ok()
+                    .and_then(|length| offset.checked_add(length))
+                    .is_some_and(|end| end <= size);
+                if !in_archive || isize::try_from(length).is_err() {
+                    return Err(FfiError::PastEnd { offset, length });
+                }
                 let mut buffer = vec![0_u8; length];
                 // SAFETY: `buffer` is `length` writable, initialised bytes
                 // for the whole call. `ssmd_archive_open_reader`'s contract
@@ -115,7 +129,7 @@ pub(crate) struct DiscInfo {
     pub(crate) keeps_layout: bool,
     pub(crate) files: Vec<FileInfo>,
     /// Why the disc can't be written as its files, if it can't.
-    pub(crate) unsplittable: Option<SsmdStatus>,
+    pub(crate) unsplittable: Option<SsStatus>,
 }
 
 pub(crate) struct FileInfo {
@@ -145,14 +159,14 @@ impl fmt::Debug for SsmdArchive {
 
 impl SsmdArchive {
     /// Parses the metadata in `prefix`, which may run past it.
-    fn open(prefix: &[u8], source: Source) -> Result<Self, SsmdStatus> {
+    fn open(prefix: &[u8], source: Source) -> Result<Self, SsStatus> {
         let header = prefix.get(..FileHeader::HEADER_SIZE as usize)
-            .ok_or(SsmdStatus::InvalidArchive)?;
+            .ok_or(SsStatus::InvalidArchive)?;
         let header = parse_file_header(header)?;
         let parsed = match header.hash_type {
             HASH_TYPE_XXH3_64 => Parsed::U64(parse_ssmd_prefix(prefix)?),
             HASH_TYPE_XXH3_128 => Parsed::U128(parse_ssmd_prefix(prefix)?),
-            _ => return Err(SsmdStatus::UnsupportedHashType),
+            _ => return Err(SsStatus::UnsupportedHashType),
         };
         let discs = match &parsed {
             Parsed::U64(parsed) => disc_infos(parsed)?,
@@ -161,12 +175,12 @@ impl SsmdArchive {
         Ok(Self { parsed, source, discs })
     }
 
-    pub(crate) fn disc(&self, disc: usize) -> Result<&DiscInfo, SsmdStatus> {
-        self.discs.get(disc).ok_or(SsmdStatus::DiscOutOfRange)
+    pub(crate) fn disc(&self, disc: usize) -> Result<&DiscInfo, SsStatus> {
+        self.discs.get(disc).ok_or(SsStatus::DiscOutOfRange)
     }
 }
 
-fn disc_infos<H>(parsed: &ParsedSSMD<H>) -> Result<Vec<DiscInfo>, SsmdStatus> {
+fn disc_infos<H>(parsed: &ParsedSSMD<H>) -> Result<Vec<DiscInfo>, SsStatus> {
     parsed.toc.iter()
         .zip(&parsed.disc_manifests)
         .map(|(entry, manifest)| {
@@ -174,7 +188,7 @@ fn disc_infos<H>(parsed: &ParsedSSMD<H>) -> Result<Vec<DiscInfo>, SsmdStatus> {
             `check_entry_name`, which refuses control characters, so a nul
             byte can't get here.*/
             let name = CString::new(entry.filename.as_str())
-                .map_err(|_nul_byte| SsmdStatus::InvalidName)?;
+                .map_err(|_nul_byte| SsStatus::InvalidName)?;
             let size = disc_size(manifest);
             let files: Vec<FileInfo> = manifest.files.iter()
                 .map(|file| FileInfo {
@@ -211,21 +225,21 @@ fn unsplittable<H>(
     manifest: &DiscManifest<H>,
     files: &[FileInfo],
     size: u64,
-) -> Option<SsmdStatus> {
+) -> Option<SsStatus> {
     if manifest.files.is_empty() {
-        return Some(SsmdStatus::NoFileLayout);
+        return Some(SsStatus::NoFileLayout);
     }
     /*Damage first: a disc reader refuses only a disc whose files don't add
     up, so that must show even when a name is unusable too.*/
     let total = files.iter().fold(0_u64, |total, file| total.saturating_add(file.size));
     if total != size {
-        return Some(SsmdStatus::DamagedData);
+        return Some(SsStatus::DamagedData);
     }
     let mut seen = HashSet::new();
     let names_ok = files.iter().zip(&manifest.files).all(|(info, file)| {
         info.name.is_some() && seen.insert(file.name.to_lowercase())
     });
-    (!names_ok).then_some(SsmdStatus::InvalidName)
+    (!names_ok).then_some(SsStatus::InvalidName)
 }
 
 /// Writes `value` to `out`, or returns `NullArgument` if `out` is null.
@@ -233,14 +247,14 @@ fn unsplittable<H>(
 /// # Safety
 ///
 /// A non-null `out` must be valid for writing one `T`.
-unsafe fn write_out<T>(out: *mut T, value: T) -> SsmdStatus {
+unsafe fn write_out<T>(out: *mut T, value: T) -> SsStatus {
     if out.is_null() {
-        return SsmdStatus::NullArgument;
+        return SsStatus::NullArgument;
     }
     // SAFETY: `out` is non-null (checked above), and the caller guarantees
     // it's valid for writing one `T`.
     unsafe { out.write(value) };
-    SsmdStatus::Ok
+    SsStatus::Ok
 }
 
 /// Borrows the archive behind `archive`, or returns `NullArgument`.
@@ -249,10 +263,10 @@ unsafe fn write_out<T>(out: *mut T, value: T) -> SsmdStatus {
 ///
 /// A non-null `archive` must come from one of the open functions and not
 /// have been freed; the reference must not outlive it.
-unsafe fn archive_ref<'a>(archive: *const SsmdArchive) -> Result<&'a SsmdArchive, SsmdStatus> {
+unsafe fn archive_ref<'a>(archive: *const SsmdArchive) -> Result<&'a SsmdArchive, SsStatus> {
     // SAFETY: the caller guarantees a non-null `archive` points to a live
     // `SsmdArchive` boxed by `into_handle`, which nothing mutates.
-    unsafe { archive.as_ref() }.ok_or(SsmdStatus::NullArgument)
+    unsafe { archive.as_ref() }.ok_or(SsStatus::NullArgument)
 }
 
 /// Boxes `archive` and writes it to `out_archive`.
@@ -261,15 +275,15 @@ unsafe fn archive_ref<'a>(archive: *const SsmdArchive) -> Result<&'a SsmdArchive
 ///
 /// `out_archive` must be non-null and valid for writing one pointer.
 unsafe fn into_handle(
-    archive: Result<SsmdArchive, SsmdStatus>,
+    archive: Result<SsmdArchive, SsStatus>,
     out_archive: *mut *mut SsmdArchive,
-) -> SsmdStatus {
+) -> SsStatus {
     match archive {
         Ok(archive) => {
             // SAFETY: the caller guarantees `out_archive` is non-null and
             // valid for writing one pointer.
             unsafe { out_archive.write(Box::into_raw(Box::new(archive))) };
-            SsmdStatus::Ok
+            SsStatus::Ok
         }
         Err(status) => status,
     }
@@ -290,10 +304,10 @@ unsafe fn into_handle(
 ///
 /// # Returns
 ///
-/// * `SSMD_STATUS_OK`, with the handle written to `out_archive`.
-/// * `SSMD_STATUS_NULL_ARGUMENT` if `data` or `out_archive` is null.
-/// * `SSMD_STATUS_INVALID_ARCHIVE`, `SSMD_STATUS_UNSUPPORTED_VERSION`,
-///   `SSMD_STATUS_UNSUPPORTED_HASH_TYPE` or `SSMD_STATUS_INVALID_NAME` (a
+/// * `SS_STATUS_OK`, with the handle written to `out_archive`.
+/// * `SS_STATUS_NULL_ARGUMENT` if `data` or `out_archive` is null.
+/// * `SS_STATUS_INVALID_ARCHIVE`, `SS_STATUS_UNSUPPORTED_VERSION`,
+///   `SS_STATUS_UNSUPPORTED_HASH_TYPE` or `SS_STATUS_INVALID_NAME` (a
 ///   disc's name can't be a file name) if the archive can't be read.
 ///
 /// # Safety
@@ -313,9 +327,9 @@ pub unsafe extern "C" fn ssmd_archive_open_memory(
     data: *const u8,
     len: usize,
     out_archive: *mut *mut SsmdArchive,
-) -> SsmdStatus {
+) -> SsStatus {
     if data.is_null() || out_archive.is_null() {
-        return SsmdStatus::NullArgument;
+        return SsStatus::NullArgument;
     }
     // SAFETY: `data` is non-null (checked above), and the caller guarantees
     // it points to `len` readable bytes, unchanged while this borrow lives.
@@ -337,14 +351,14 @@ pub unsafe extern "C" fn ssmd_archive_open_memory(
 ///
 /// # Returns
 ///
-/// * `SSMD_STATUS_OK`, with the handle written to `out_archive`.
-/// * `SSMD_STATUS_NULL_ARGUMENT` if `read` or `out_archive` is null.
-/// * `SSMD_STATUS_ARCHIVE_TOO_LARGE` if the metadata runs past
+/// * `SS_STATUS_OK`, with the handle written to `out_archive`.
+/// * `SS_STATUS_NULL_ARGUMENT` if `read` or `out_archive` is null.
+/// * `SS_STATUS_ARCHIVE_TOO_LARGE` if the metadata runs past
 ///   `archive_size` or doesn't fit in this platform's memory.
-/// * `SSMD_STATUS_CANCELLED` or `SSMD_STATUS_CALLBACK_ERROR` if `read`
+/// * `SS_STATUS_CANCELLED` or `SS_STATUS_CALLBACK_ERROR` if `read`
 ///   fails.
-/// * `SSMD_STATUS_INVALID_ARCHIVE`, `SSMD_STATUS_UNSUPPORTED_VERSION`,
-///   `SSMD_STATUS_UNSUPPORTED_HASH_TYPE` or `SSMD_STATUS_INVALID_NAME` (a
+/// * `SS_STATUS_INVALID_ARCHIVE`, `SS_STATUS_UNSUPPORTED_VERSION`,
+///   `SS_STATUS_UNSUPPORTED_HASH_TYPE` or `SS_STATUS_INVALID_NAME` (a
 ///   disc's name can't be a file name) if the archive can't be read.
 ///
 /// # Safety
@@ -366,14 +380,14 @@ pub unsafe extern "C" fn ssmd_archive_open_reader(
     user_data: *mut c_void,
     archive_size: u64,
     out_archive: *mut *mut SsmdArchive,
-) -> SsmdStatus {
+) -> SsStatus {
     let Some(read) = read else {
-        return SsmdStatus::NullArgument;
+        return SsStatus::NullArgument;
     };
     if out_archive.is_null() {
-        return SsmdStatus::NullArgument;
+        return SsStatus::NullArgument;
     }
-    let source = Source::Reader { read, user_data };
+    let source = Source::Reader { read, user_data, size: archive_size };
     let archive = read_prefix(&source, archive_size)
         .and_then(|prefix| SsmdArchive::open(&prefix, source));
     // SAFETY: `out_archive` is non-null (checked above), and the caller
@@ -383,20 +397,22 @@ pub unsafe extern "C" fn ssmd_archive_open_reader(
 
 /// Reads the archive's metadata prefix through `source`: the header, then
 /// the format data it points to, then everything before the audio data.
-fn read_prefix(source: &Source, archive_size: u64) -> Result<Vec<u8>, SsmdStatus> {
+fn read_prefix(source: &Source, archive_size: u64) -> Result<Vec<u8>, SsStatus> {
     let read = |offset: u64, length: u64| {
-        let end = offset.checked_add(length).ok_or(SsmdStatus::ArchiveTooLarge)?;
+        let end = offset.checked_add(length).ok_or(SsStatus::ArchiveTooLarge)?;
         if end > archive_size {
-            return Err(SsmdStatus::ArchiveTooLarge);
+            return Err(SsStatus::ArchiveTooLarge);
         }
-        let length = usize::try_from(length)
-            .map_err(|_too_long| SsmdStatus::ArchiveTooLarge)?;
-        source.read(offset, length).map_err(SsmdStatus::from)
+        // A Vec holds at most isize::MAX bytes, less than usize::MAX.
+        let length = isize::try_from(length)
+            .map_err(|_too_long| SsStatus::ArchiveTooLarge)?
+            .unsigned_abs();
+        source.read(offset, length).map_err(SsStatus::from)
     };
 
     let header = parse_file_header(&read(0, FileHeader::HEADER_SIZE.into())?)?;
     if header.format_id != SSMD_UID {
-        return Err(SsmdStatus::InvalidArchive);
+        return Err(SsStatus::InvalidArchive);
     }
     let format_data = decode_ssmd_format_data(&read(
         header.format_data_offset.into(),
@@ -427,7 +443,7 @@ pub unsafe extern "C" fn ssmd_archive_free(archive: *mut SsmdArchive) {
 ///
 /// # Returns
 ///
-/// `SSMD_STATUS_OK`, or `SSMD_STATUS_NULL_ARGUMENT` if a pointer is null.
+/// `SS_STATUS_OK`, or `SS_STATUS_NULL_ARGUMENT` if a pointer is null.
 ///
 /// # Safety
 ///
@@ -443,7 +459,7 @@ pub unsafe extern "C" fn ssmd_archive_free(archive: *mut SsmdArchive) {
 pub unsafe extern "C" fn ssmd_archive_disc_count(
     archive: *const SsmdArchive,
     out_count: *mut usize,
-) -> SsmdStatus {
+) -> SsStatus {
     // SAFETY: the caller guarantees `archive` is null or a live handle.
     let archive = match unsafe { archive_ref(archive) } {
         Ok(archive) => archive,
@@ -464,10 +480,10 @@ unsafe fn disc_value<T>(
     archive: *const SsmdArchive,
     disc: usize,
     out: *mut T,
-    get: impl FnOnce(&DiscInfo) -> Result<T, SsmdStatus>,
-) -> SsmdStatus {
+    get: impl FnOnce(&DiscInfo) -> Result<T, SsStatus>,
+) -> SsStatus {
     if out.is_null() {
-        return SsmdStatus::NullArgument;
+        return SsStatus::NullArgument;
     }
     // SAFETY: the caller guarantees `archive` is null or a live handle.
     let value = unsafe { archive_ref(archive) }
@@ -488,8 +504,8 @@ unsafe fn disc_value<T>(
 ///
 /// # Returns
 ///
-/// `SSMD_STATUS_OK`, `SSMD_STATUS_NULL_ARGUMENT` if a pointer is null, or
-/// `SSMD_STATUS_DISC_OUT_OF_RANGE`.
+/// `SS_STATUS_OK`, `SS_STATUS_NULL_ARGUMENT` if a pointer is null, or
+/// `SS_STATUS_DISC_OUT_OF_RANGE`.
 ///
 /// # Safety
 ///
@@ -506,7 +522,7 @@ pub unsafe extern "C" fn ssmd_disc_name(
     archive: *const SsmdArchive,
     disc: usize,
     out_name: *mut *const c_char,
-) -> SsmdStatus {
+) -> SsStatus {
     // SAFETY: the caller guarantees `archive` is null or a live handle and
     // `out_name` null or valid for writing one pointer.
     unsafe { disc_value(archive, disc, out_name, |info| Ok(info.name.as_ptr())) }
@@ -517,8 +533,8 @@ pub unsafe extern "C" fn ssmd_disc_name(
 ///
 /// # Returns
 ///
-/// `SSMD_STATUS_OK`, `SSMD_STATUS_NULL_ARGUMENT` if a pointer is null, or
-/// `SSMD_STATUS_DISC_OUT_OF_RANGE`.
+/// `SS_STATUS_OK`, `SS_STATUS_NULL_ARGUMENT` if a pointer is null, or
+/// `SS_STATUS_DISC_OUT_OF_RANGE`.
 ///
 /// # Safety
 ///
@@ -535,7 +551,7 @@ pub unsafe extern "C" fn ssmd_disc_size(
     archive: *const SsmdArchive,
     disc: usize,
     out_size: *mut u64,
-) -> SsmdStatus {
+) -> SsStatus {
     // SAFETY: the caller guarantees `archive` is null or a live handle and
     // `out_size` null or valid for writing one `u64`.
     unsafe { disc_value(archive, disc, out_size, |info| Ok(info.size)) }
@@ -546,8 +562,8 @@ pub unsafe extern "C" fn ssmd_disc_size(
 ///
 /// # Returns
 ///
-/// `SSMD_STATUS_OK`, `SSMD_STATUS_NULL_ARGUMENT` if a pointer is null, or
-/// `SSMD_STATUS_DISC_OUT_OF_RANGE`.
+/// `SS_STATUS_OK`, `SS_STATUS_NULL_ARGUMENT` if a pointer is null, or
+/// `SS_STATUS_DISC_OUT_OF_RANGE`.
 ///
 /// # Safety
 ///
@@ -564,7 +580,7 @@ pub unsafe extern "C" fn ssmd_disc_collection(
     archive: *const SsmdArchive,
     disc: usize,
     out_collection: *mut u8,
-) -> SsmdStatus {
+) -> SsStatus {
     // SAFETY: the caller guarantees `archive` is null or a live handle and
     // `out_collection` null or valid for writing one `u8`.
     unsafe { disc_value(archive, disc, out_collection, |info| Ok(info.collection)) }
@@ -576,8 +592,8 @@ pub unsafe extern "C" fn ssmd_disc_collection(
 ///
 /// # Returns
 ///
-/// `SSMD_STATUS_OK`, `SSMD_STATUS_NULL_ARGUMENT` if a pointer is null, or
-/// `SSMD_STATUS_DISC_OUT_OF_RANGE`.
+/// `SS_STATUS_OK`, `SS_STATUS_NULL_ARGUMENT` if a pointer is null, or
+/// `SS_STATUS_DISC_OUT_OF_RANGE`.
 ///
 /// # Safety
 ///
@@ -594,7 +610,7 @@ pub unsafe extern "C" fn ssmd_disc_keeps_layout(
     archive: *const SsmdArchive,
     disc: usize,
     out_keeps_layout: *mut bool,
-) -> SsmdStatus {
+) -> SsStatus {
     // SAFETY: the caller guarantees `archive` is null or a live handle and
     // `out_keeps_layout` null or valid for writing one `bool`.
     unsafe {
@@ -609,8 +625,8 @@ pub unsafe extern "C" fn ssmd_disc_keeps_layout(
 ///
 /// # Returns
 ///
-/// `SSMD_STATUS_OK`, `SSMD_STATUS_NULL_ARGUMENT` if a pointer is null, or
-/// `SSMD_STATUS_DISC_OUT_OF_RANGE`.
+/// `SS_STATUS_OK`, `SS_STATUS_NULL_ARGUMENT` if a pointer is null, or
+/// `SS_STATUS_DISC_OUT_OF_RANGE`.
 ///
 /// # Safety
 ///
@@ -627,7 +643,7 @@ pub unsafe extern "C" fn ssmd_disc_file_count(
     archive: *const SsmdArchive,
     disc: usize,
     out_count: *mut usize,
-) -> SsmdStatus {
+) -> SsStatus {
     // SAFETY: the caller guarantees `archive` is null or a live handle and
     // `out_count` null or valid for writing one `usize`.
     unsafe { disc_value(archive, disc, out_count, |info| Ok(info.files.len())) }
@@ -639,10 +655,10 @@ pub unsafe extern "C" fn ssmd_disc_file_count(
 ///
 /// # Returns
 ///
-/// * `SSMD_STATUS_OK`.
-/// * `SSMD_STATUS_NULL_ARGUMENT` if a pointer is null.
-/// * `SSMD_STATUS_DISC_OUT_OF_RANGE` or `SSMD_STATUS_FILE_OUT_OF_RANGE`.
-/// * `SSMD_STATUS_INVALID_NAME` if the name can't be used as a file name
+/// * `SS_STATUS_OK`.
+/// * `SS_STATUS_NULL_ARGUMENT` if a pointer is null.
+/// * `SS_STATUS_DISC_OUT_OF_RANGE` or `SS_STATUS_FILE_OUT_OF_RANGE`.
+/// * `SS_STATUS_INVALID_NAME` if the name can't be used as a file name
 ///   in a folder: it is empty, has a path separator, a colon or a control
 ///   character, ends with a dot or a space, or is a Windows device name.
 ///   The disc can then only be written as one file.
@@ -663,13 +679,13 @@ pub unsafe extern "C" fn ssmd_disc_file_name(
     disc: usize,
     file: usize,
     out_name: *mut *const c_char,
-) -> SsmdStatus {
+) -> SsStatus {
     // SAFETY: the caller guarantees `archive` is null or a live handle and
     // `out_name` null or valid for writing one pointer.
     unsafe {
         disc_value(archive, disc, out_name, |info| {
-            let file = info.files.get(file).ok_or(SsmdStatus::FileOutOfRange)?;
-            let name = file.name.as_ref().ok_or(SsmdStatus::InvalidName)?;
+            let file = info.files.get(file).ok_or(SsStatus::FileOutOfRange)?;
+            let name = file.name.as_ref().ok_or(SsStatus::InvalidName)?;
             Ok(name.as_ptr())
         })
     }
@@ -679,8 +695,8 @@ pub unsafe extern "C" fn ssmd_disc_file_name(
 ///
 /// # Returns
 ///
-/// `SSMD_STATUS_OK`, `SSMD_STATUS_NULL_ARGUMENT` if a pointer is null,
-/// `SSMD_STATUS_DISC_OUT_OF_RANGE` or `SSMD_STATUS_FILE_OUT_OF_RANGE`.
+/// `SS_STATUS_OK`, `SS_STATUS_NULL_ARGUMENT` if a pointer is null,
+/// `SS_STATUS_DISC_OUT_OF_RANGE` or `SS_STATUS_FILE_OUT_OF_RANGE`.
 ///
 /// # Safety
 ///
@@ -698,14 +714,14 @@ pub unsafe extern "C" fn ssmd_disc_file_size(
     disc: usize,
     file: usize,
     out_size: *mut u64,
-) -> SsmdStatus {
+) -> SsStatus {
     // SAFETY: the caller guarantees `archive` is null or a live handle and
     // `out_size` null or valid for writing one `u64`.
     unsafe {
         disc_value(archive, disc, out_size, |info| {
             info.files.get(file)
                 .map(|file| file.size)
-                .ok_or(SsmdStatus::FileOutOfRange)
+                .ok_or(SsStatus::FileOutOfRange)
         })
     }
 }
@@ -720,12 +736,12 @@ pub unsafe extern "C" fn ssmd_disc_file_size(
 ///
 /// # Returns
 ///
-/// * `SSMD_STATUS_OK`.
-/// * `SSMD_STATUS_NULL_ARGUMENT` if a pointer is null.
-/// * `SSMD_STATUS_DISC_OUT_OF_RANGE`.
-/// * `SSMD_STATUS_SPLIT_REQUIRED` with `split` false, for a disc that
+/// * `SS_STATUS_OK`.
+/// * `SS_STATUS_NULL_ARGUMENT` if a pointer is null.
+/// * `SS_STATUS_DISC_OUT_OF_RANGE`.
+/// * `SS_STATUS_SPLIT_REQUIRED` with `split` false, for a disc that
 ///   can only be written as its files (see `ssmd_disc_keeps_layout`).
-/// * `SSMD_STATUS_NO_FILE_LAYOUT` with `split` true, for a disc with no
+/// * `SS_STATUS_NO_FILE_LAYOUT` with `split` true, for a disc with no
 ///   stored files (see `ssmd_disc_file_count`).
 ///
 /// # Safety
@@ -745,9 +761,9 @@ pub unsafe extern "C" fn ssmd_disc_cue_sheet(
     split: bool,
     out_sheet: *mut *mut c_char,
     out_len: *mut usize,
-) -> SsmdStatus {
+) -> SsStatus {
     if out_sheet.is_null() || out_len.is_null() {
-        return SsmdStatus::NullArgument;
+        return SsStatus::NullArgument;
     }
     // SAFETY: the caller guarantees `archive` is null or a live handle.
     let archive = match unsafe { archive_ref(archive) } {
@@ -761,7 +777,7 @@ pub unsafe extern "C" fn ssmd_disc_cue_sheet(
     /*A CUE sheet is built from names that were nul-free CStrings and
     numbers, so it has no nul byte.*/
     let sheet = match sheet.and_then(|sheet| {
-        CString::new(sheet).map_err(|_nul_byte| SsmdStatus::InternalError)
+        CString::new(sheet).map_err(|_nul_byte| SsStatus::InternalError)
     }) {
         Ok(sheet) => sheet,
         Err(status) => return status,
@@ -773,7 +789,7 @@ pub unsafe extern "C" fn ssmd_disc_cue_sheet(
     // SAFETY: `out_sheet` is non-null (checked above), and the caller
     // guarantees it's valid for writing one pointer.
     unsafe { out_sheet.write(sheet.into_raw()) };
-    SsmdStatus::Ok
+    SsStatus::Ok
 }
 
 fn cue_sheet<H: Hashable>(
@@ -781,18 +797,18 @@ fn cue_sheet<H: Hashable>(
     parsed: &ParsedSSMD<H>,
     disc: usize,
     split: bool,
-) -> Result<String, SsmdStatus> {
+) -> Result<String, SsStatus> {
     let info = archive.disc(disc)?;
-    let manifest = parsed.disc_manifests.get(disc).ok_or(SsmdStatus::DiscOutOfRange)?;
+    let manifest = parsed.disc_manifests.get(disc).ok_or(SsStatus::DiscOutOfRange)?;
     if split {
-        generate_split_cue_string(manifest).ok_or(SsmdStatus::NoFileLayout)
+        generate_split_cue_string(manifest).ok_or(SsStatus::NoFileLayout)
     } else if info.keeps_layout {
-        Err(SsmdStatus::SplitRequired)
+        Err(SsStatus::SplitRequired)
     } else {
-        let entry = parsed.toc.get(disc).ok_or(SsmdStatus::DiscOutOfRange)?;
+        let entry = parsed.toc.get(disc).ok_or(SsStatus::DiscOutOfRange)?;
         /*Writing to a `String` can't fail.*/
         generate_cue_string(manifest, &entry.filename)
-            .map_err(|_fmt_error| SsmdStatus::InternalError)
+            .map_err(|_fmt_error| SsStatus::InternalError)
     }
 }
 

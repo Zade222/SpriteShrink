@@ -11,18 +11,13 @@ use std::{
 
 use bitcode::Encode;
 
-use crate::archive::{
-    ArchiveBuilder, ArchiveError, ChunkDecompressor,
-    check_chunk_hash, decompress_chunk
-};
-use crate::ffi::ffi_error_handling::{
-    FFIResult
-};
+use crate::archive::ArchiveBuilder;
+use crate::ffi::ffi_status::{SsStatus, host_callback};
 use crate::ffi::ffi_ownership::copy_host_chunks;
 use crate::ffi::ffi_types::{
     ArchiveBuilderU64, ArchiveBuilderU128,
     ArchiveBuilderArgsU64, ArchiveBuilderArgsU128,
-    FFIChunkDataArray, FFIChunkDecompressor, FFICompData,
+    FFIChunkDataArray, FFICompData,
     FFIProgress
 };
 use crate::lib_error_handling::{
@@ -95,15 +90,6 @@ where
     }
 }
 
-/// The input and output buffers a host passes to the chunk decompression
-/// functions.
-#[derive(Clone, Copy)]
-struct HostBuffers {
-    comp: *const u8,
-    comp_len: usize,
-    out: *mut u8,
-    out_len: usize,
-}
 
 /// Creates and initializes a new `ArchiveBuilder` for u64 hashes.
 ///
@@ -125,9 +111,9 @@ struct HostBuffers {
 ///
 /// # Returns
 ///
-/// * `FFIResult::StatusOk` on success, and `out_ptr` will be populated with a valid
+/// * `SsStatus::Ok` on success, and `out_ptr` will be populated with a valid
 ///   handle.
-/// * `FFIResult::NullArgument` if any of the essential pointer arguments
+/// * `SsStatus::NullArgument` if any of the essential pointer arguments
 ///   (`manifest_array_ptr`, `sorted_hashes_array_ptr`, `out_ptr`) are null.
 ///
 /// # Safety
@@ -147,16 +133,16 @@ struct HostBuffers {
 pub unsafe extern "C" fn archive_builder_new_u64(
     args: *const ArchiveBuilderArgsU64,
     out_ptr: *mut *mut ArchiveBuilderU64,
-) -> FFIResult {
+) -> SsStatus {
     if args.is_null() || out_ptr.is_null() {
-        return FFIResult::NullArgument;
+        return SsStatus::NullArgument;
     }
 
     let args_int = unsafe{&*args};
 
     if args_int.manifest_array_ptr.is_null() ||
         args_int.sorted_hashes_array_ptr.is_null() {
-            return FFIResult::NullArgument;
+            return SsStatus::NullArgument;
     }
 
     /*SAFETY: `sorted_hashes_array_ptr` was checked for null above, and
@@ -224,8 +210,7 @@ pub unsafe extern "C" fn archive_builder_new_u64(
             )
         };
 
-        Result::from(status)?;
-        Ok(())
+        host_callback(status)
     }};
 
     let builder = ArchiveBuilder::new(
@@ -246,7 +231,7 @@ pub unsafe extern "C" fn archive_builder_new_u64(
         *out_ptr = Box::into_raw(handle) as *mut ArchiveBuilderU64;
     };
 
-    FFIResult::StatusOk
+    SsStatus::Ok
 }
 
 /// Creates and initializes a new `ArchiveBuilder` for u128 hashes.
@@ -269,9 +254,9 @@ pub unsafe extern "C" fn archive_builder_new_u64(
 ///
 /// # Returns
 ///
-/// * `FFIResult::StatusOk` on success, and `out_ptr` will be populated with a valid
+/// * `SsStatus::Ok` on success, and `out_ptr` will be populated with a valid
 ///   handle.
-/// * `FFIResult::NullArgument` if any of the essential pointer arguments
+/// * `SsStatus::NullArgument` if any of the essential pointer arguments
 ///   (`manifest_array_ptr`, `sorted_hashes_array_ptr`, `out_ptr`) are null.
 ///
 /// # Safety
@@ -291,16 +276,16 @@ pub unsafe extern "C" fn archive_builder_new_u64(
 pub unsafe extern "C" fn archive_builder_new_u128(
     args: *const ArchiveBuilderArgsU128,
     out_ptr: *mut *mut ArchiveBuilderU128,
-) -> FFIResult {
+) -> SsStatus {
     if args.is_null() || out_ptr.is_null() {
-        return FFIResult::NullArgument;
+        return SsStatus::NullArgument;
     }
 
     let args_int = unsafe{&*args};
 
     if args_int.manifest_array_ptr.is_null() ||
         args_int.sorted_hashes_array_ptr.is_null() {
-            return FFIResult::NullArgument;
+            return SsStatus::NullArgument;
     }
 
     let hash_byte_slice = unsafe{slice::from_raw_parts(
@@ -370,8 +355,7 @@ pub unsafe extern "C" fn archive_builder_new_u128(
                 data.len(),
             )
         };
-        Result::from(status)?;
-        Ok(())
+        host_callback(status)
     }};
 
     /*The builder takes ownership of the decoded hashes. They're a new list,
@@ -395,574 +379,7 @@ pub unsafe extern "C" fn archive_builder_new_u128(
         *out_ptr = Box::into_raw(handle) as *mut ArchiveBuilderU128;
     };
 
-    FFIResult::StatusOk
-}
-
-/// The `len` bytes at `ptr`, or `None` if `ptr` is null.
-///
-/// # Safety
-///
-/// A non-null `ptr` must point to `len` readable bytes that stay valid and
-/// unchanged for `'a`.
-unsafe fn host_bytes<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: `ptr` is non-null (checked above), and the caller guarantees
-    // it points to `len` readable bytes valid for `'a`. `u8` has alignment
-    // 1, so any non-null pointer is aligned.
-    Some(unsafe { slice::from_raw_parts(ptr, len) })
-}
-
-/// Decompresses the chunk in `buffers` with `decompress` and copies the
-/// result into the host's output buffer. `decompress` gets the output
-/// buffer's length as its limit, so it never decodes more than fits.
-/// Errors from `decompress` become the status `on_error` returns.
-///
-/// # Safety
-///
-/// Each non-null pointer in `buffers` must point to at least its length in
-/// bytes, readable for `comp` and writable for `out`, for the whole call.
-/// `out` must not overlap `comp`, or anything `decompress` reads.
-unsafe fn decompress_into(
-    buffers: HostBuffers,
-    decompress: impl FnOnce(&[u8], usize) -> Result<Vec<u8>, SpriteShrinkError>,
-    on_error: impl FnOnce(SpriteShrinkError) -> FFIResult,
-) -> FFIResult {
-    if buffers.comp.is_null() || buffers.out.is_null() {
-        return FFIResult::NullArgument;
-    }
-
-    // SAFETY: `comp` is non-null (checked above), and the caller guarantees
-    // it points to `comp_len` readable bytes for the whole call. `u8` has
-    // alignment 1, so any non-null pointer is aligned.
-    let comp = unsafe { slice::from_raw_parts(buffers.comp, buffers.comp_len) };
-
-    let data = match decompress(comp, buffers.out_len) {
-        Ok(data) => data,
-        Err(err) => return on_error(err),
-    };
-
-    // SAFETY: `out` is non-null (checked above), and the caller guarantees
-    // it points to `out_len` writable bytes that don't overlap `comp` or
-    // anything `decompress` read, so this is the only reference to them.
-    // `u8` has alignment 1.
-    let out = unsafe { slice::from_raw_parts_mut(buffers.out, buffers.out_len) };
-    let Some(target) = out.get_mut(..data.len()) else {
-        return FFIResult::BufferTooSmall;
-    };
-    target.copy_from_slice(&data);
-    FFIResult::StatusOk
-}
-
-/// Reads a `u128` hash from the 16 little-endian bytes at `ptr`, as in
-/// `U128Bytes`.
-///
-/// # Safety
-///
-/// `ptr` must be non-null and point to 16 readable bytes.
-unsafe fn read_u128_hash(ptr: *const u8) -> u128 {
-    // SAFETY: the caller guarantees `ptr` points to 16 readable bytes.
-    // `[u8; 16]` has alignment 1, so any non-null pointer is aligned.
-    let bytes = unsafe { ptr.cast::<[u8; 16]>().read() };
-    u128::from_le_bytes(bytes)
-}
-
-/// Decompress a chunk of data using a zstd dictionary.
-///
-/// The output is not checked against the chunk's hash, and chunks are
-/// written without a zstd checksum, so most damage to the compressed data
-/// decodes to wrong bytes with no error. Use `decompress_chunk_checked_c_u64`
-/// or `decompress_chunk_checked_c_u128` unless the host hashes the output
-/// itself.
-///
-/// # Safety
-///
-/// This function is unsafe because it dereferences raw pointers supplied by
-/// callers from other languages (e.g., C). The caller must guarantee:
-///
-/// * `comp_chunk_data_ptr` points to a valid buffer of at least
-///   `comp_chunk_data_len` bytes.
-/// * `dictionary_ptr` points to a valid buffer of at least `dictionary_len`
-///   bytes.
-/// * `data_out_ptr` points to a mutable buffer of at least `data_out_len`
-///   bytes, which doesn't overlap the other two.
-///
-/// If any of the pointers are null, the function returns
-/// `FFIResult::NullArgument`.
-///
-/// # Parameters
-///
-/// - `comp_chunk_data_ptr`: Pointer to the compressed chunk data.
-/// - `comp_chunk_data_len`: Length of the compressed data buffer.
-/// - `dictionary_ptr`: Pointer to the dictionary used for decompression.
-/// - `dictionary_len`: Length of the dictionary buffer.
-/// - `data_out_ptr`: Pointer to the buffer where decompressed data will be
-///   written.
-/// - `data_out_len`: Capacity of the output buffer. This is known prior to
-///   calling this function as it is stored as part of the chunk's metadata.
-///   Decoding stops one byte past it, or past `MAX_CHUNK_LEN` (16 MiB) if
-///   that's smaller, so a chunk that expands without end can't use more
-///   memory than this.
-///
-/// # Return Value
-///
-/// The function returns an `FFIResult` indicating the outcome:
-///
-/// * `FFIResult::StatusOk`: Decompression succeeded and the output was
-///   written.
-/// * `FFIResult::NullArgument`: One or more supplied pointers were null.
-/// * `FFIResult::BufferTooSmall`: The chunk decodes to more than
-///   `data_out_len` bytes, or more than `MAX_CHUNK_LEN`, which no valid
-///   chunk does. Nothing was written to the output buffer.
-/// * `FFIResult::InternalError`: Decompression failed for an internal reason
-///   (e.g., invalid data).
-#[unsafe(no_mangle)]
-#[expect(
-    clippy::double_must_use,
-    reason = "cbindgen marks a function SPRITE_SHRINK_MUST_USE in the C \
-              header only if it has #[must_use]"
-)]
-#[must_use]
-pub unsafe extern "C" fn decompress_chunk_c(
-    comp_chunk_data_ptr: *const u8,
-    comp_chunk_data_len: usize,
-    dictionary_ptr: *const u8,
-    dictionary_len: usize,
-    data_out_ptr: *mut u8,
-    data_out_len: usize
-) -> FFIResult {
-    // SAFETY: the caller guarantees a non-null `dictionary_ptr` points to
-    // `dictionary_len` readable bytes for the whole call.
-    let Some(dict) = (unsafe { host_bytes(dictionary_ptr, dictionary_len) })
-    else {
-        return FFIResult::NullArgument;
-    };
-    let buffers = HostBuffers {
-        comp: comp_chunk_data_ptr,
-        comp_len: comp_chunk_data_len,
-        out: data_out_ptr,
-        out_len: data_out_len,
-    };
-    // SAFETY: the caller guarantees each non-null pointer points to its
-    // length in bytes (readable, or writable for the output) and that the
-    // output doesn't overlap the inputs, which is what `decompress_into`
-    // needs. It checks for null itself.
-    unsafe {
-        decompress_into(
-            buffers,
-            |comp, max_len| decompress_chunk(comp, dict, max_len),
-            |err| unchecked_status(&err),
-        )
-    }
-}
-
-/// The status for an error from decompressing a chunk without checking
-/// its hash: one too long for the output buffer is `BufferTooSmall`, any
-/// other `InternalError`.
-fn unchecked_status(err: &SpriteShrinkError) -> FFIResult {
-    match err {
-        SpriteShrinkError::Archive(ArchiveError::ChunkTooLong { .. }) => {
-            FFIResult::BufferTooSmall
-        }
-        _ => FFIResult::InternalError,
-    }
-}
-
-/// Decompresses a chunk like `decompress_chunk_c`, then checks that the
-/// output hashes to `expected_hash`, the `u64` hash the chunk is stored
-/// under in the archive's chunk index.
-///
-/// # Safety
-///
-/// The same as `decompress_chunk_c`.
-///
-/// # Return Value
-///
-/// The statuses of `decompress_chunk_c`, except that a failed decompression
-/// returns the status for its error (such as `FFIResult::IoError` for data
-/// zstd can't decode), and:
-///
-/// * `FFIResult::VerificationHashMismatch`: The chunk decompressed, but not
-///   to the bytes it was stored as. The archive is damaged. Nothing was
-///   written to the output buffer.
-#[unsafe(no_mangle)]
-#[expect(
-    clippy::double_must_use,
-    reason = "cbindgen marks a function SPRITE_SHRINK_MUST_USE in the C \
-              header only if it has #[must_use]"
-)]
-#[must_use]
-pub unsafe extern "C" fn decompress_chunk_checked_c_u64(
-    comp_chunk_data_ptr: *const u8,
-    comp_chunk_data_len: usize,
-    dictionary_ptr: *const u8,
-    dictionary_len: usize,
-    expected_hash: u64,
-    data_out_ptr: *mut u8,
-    data_out_len: usize
-) -> FFIResult {
-    // SAFETY: the caller guarantees a non-null `dictionary_ptr` points to
-    // `dictionary_len` readable bytes for the whole call.
-    let Some(dict) = (unsafe { host_bytes(dictionary_ptr, dictionary_len) })
-    else {
-        return FFIResult::NullArgument;
-    };
-    let buffers = HostBuffers {
-        comp: comp_chunk_data_ptr,
-        comp_len: comp_chunk_data_len,
-        out: data_out_ptr,
-        out_len: data_out_len,
-    };
-    // SAFETY: the caller guarantees each non-null pointer points to its
-    // length in bytes (readable, or writable for the output) and that the
-    // output doesn't overlap the inputs, which is what `decompress_into`
-    // needs. It checks for null itself.
-    unsafe {
-        decompress_into(
-            buffers,
-            |comp, max_len| {
-                let data = decompress_chunk(comp, dict, max_len)?;
-                check_chunk_hash(&data, expected_hash)?;
-                Ok(data)
-            },
-            FFIResult::from,
-        )
-    }
-}
-
-/// Decompresses a chunk like `decompress_chunk_c`, then checks that the
-/// output hashes to the `u128` hash the chunk is stored under in the
-/// archive's chunk index.
-///
-/// `expected_hash_ptr` points to the hash's 16 bytes, little-endian as in
-/// `U128Bytes`.
-///
-/// # Safety
-///
-/// The same as `decompress_chunk_c`, and `expected_hash_ptr` must point to
-/// 16 readable bytes.
-///
-/// # Return Value
-///
-/// The same as `decompress_chunk_checked_c_u64`. A null
-/// `expected_hash_ptr` returns `FFIResult::NullArgument`.
-#[unsafe(no_mangle)]
-#[expect(
-    clippy::double_must_use,
-    reason = "cbindgen marks a function SPRITE_SHRINK_MUST_USE in the C \
-              header only if it has #[must_use]"
-)]
-#[must_use]
-pub unsafe extern "C" fn decompress_chunk_checked_c_u128(
-    comp_chunk_data_ptr: *const u8,
-    comp_chunk_data_len: usize,
-    dictionary_ptr: *const u8,
-    dictionary_len: usize,
-    expected_hash_ptr: *const u8,
-    data_out_ptr: *mut u8,
-    data_out_len: usize
-) -> FFIResult {
-    if expected_hash_ptr.is_null() {
-        return FFIResult::NullArgument;
-    }
-    // SAFETY: `expected_hash_ptr` is non-null (checked above), and the
-    // caller guarantees it points to 16 readable bytes.
-    let expected_hash = unsafe { read_u128_hash(expected_hash_ptr) };
-
-    // SAFETY: the caller guarantees a non-null `dictionary_ptr` points to
-    // `dictionary_len` readable bytes for the whole call.
-    let Some(dict) = (unsafe { host_bytes(dictionary_ptr, dictionary_len) })
-    else {
-        return FFIResult::NullArgument;
-    };
-    let buffers = HostBuffers {
-        comp: comp_chunk_data_ptr,
-        comp_len: comp_chunk_data_len,
-        out: data_out_ptr,
-        out_len: data_out_len,
-    };
-    // SAFETY: the caller guarantees each non-null pointer points to its
-    // length in bytes (readable, or writable for the output) and that the
-    // output doesn't overlap the inputs, which is what `decompress_into`
-    // needs. It checks for null itself.
-    unsafe {
-        decompress_into(
-            buffers,
-            |comp, max_len| {
-                let data = decompress_chunk(comp, dict, max_len)?;
-                check_chunk_hash(&data, expected_hash)?;
-                Ok(data)
-            },
-            FFIResult::from,
-        )
-    }
-}
-
-/// Makes a chunk decompressor: a Zstandard decoder with `dictionary`
-/// loaded, for decoding many chunks without setting one up for each (see
-/// `ChunkDecompressor`). The dictionary is copied, so the host may free it
-/// once this returns.
-///
-/// # Returns
-///
-/// * `FFIResult::StatusOk`, with the handle written to `out_handle`.
-/// * `FFIResult::NullArgument` if `dictionary_ptr` or `out_handle` is null.
-///   An archive without a dictionary passes a non-null pointer and a
-///   length of 0.
-/// * The status for the error if zstd can't load the dictionary (such as
-///   `FFIResult::IoError`).
-///
-/// # Safety
-///
-/// - A non-null `dictionary_ptr` must point to `dictionary_len` readable
-///   bytes for the whole call.
-/// - `out_handle` must point to writable memory for one pointer.
-/// - The handle written to `out_handle` is owned by the caller and must be
-///   passed to `chunk_decompressor_free_c` exactly once. One thread at a
-///   time may use it.
-#[unsafe(no_mangle)]
-#[expect(
-    clippy::double_must_use,
-    reason = "cbindgen marks a function SPRITE_SHRINK_MUST_USE in the C \
-              header only if it has #[must_use]"
-)]
-#[must_use]
-pub unsafe extern "C" fn chunk_decompressor_new_c(
-    dictionary_ptr: *const u8,
-    dictionary_len: usize,
-    out_handle: *mut *mut FFIChunkDecompressor,
-) -> FFIResult {
-    if out_handle.is_null() {
-        return FFIResult::NullArgument;
-    }
-    // SAFETY: the caller guarantees a non-null `dictionary_ptr` points to
-    // `dictionary_len` readable bytes for the whole call.
-    let Some(dict) = (unsafe { host_bytes(dictionary_ptr, dictionary_len) })
-    else {
-        return FFIResult::NullArgument;
-    };
-
-    let decompressor = match ChunkDecompressor::new(dict) {
-        Ok(decompressor) => decompressor,
-        Err(e) => return e.into(),
-    };
-    let handle = Box::into_raw(Box::new(decompressor))
-        .cast::<FFIChunkDecompressor>();
-    // SAFETY: `out_handle` is non-null (checked above), and the caller
-    // guarantees it points to writable memory for one pointer.
-    unsafe { out_handle.write(handle) };
-    FFIResult::StatusOk
-}
-
-/// The decompressor behind `handle`, or `None` if it's null.
-///
-/// # Safety
-///
-/// A non-null `handle` must come from `chunk_decompressor_new_c`, not be
-/// freed, and not be in use anywhere else for `'a`.
-unsafe fn decompressor_from<'a>(
-    handle: *mut FFIChunkDecompressor
-) -> Option<&'a mut ChunkDecompressor> {
-    if handle.is_null() {
-        return None;
-    }
-    // SAFETY: `handle` is non-null (checked above), and the caller
-    // guarantees it points to the live `ChunkDecompressor` that
-    // `chunk_decompressor_new_c` boxed, with no other reference to it for
-    // `'a`, so a unique reference is sound.
-    Some(unsafe { &mut *handle.cast::<ChunkDecompressor>() })
-}
-
-/// Decompresses a chunk like `decompress_chunk_c`, with the handle's
-/// dictionary and decoder.
-///
-/// # Safety
-///
-/// The same as `decompress_chunk_c` for the chunk and output buffers, and
-/// `handle` must come from `chunk_decompressor_new_c`, not have been freed,
-/// and not be in use on another thread.
-///
-/// # Return Value
-///
-/// The statuses of `decompress_chunk_c`; a null `handle` returns
-/// `FFIResult::NullArgument`.
-#[unsafe(no_mangle)]
-#[expect(
-    clippy::double_must_use,
-    reason = "cbindgen marks a function SPRITE_SHRINK_MUST_USE in the C \
-              header only if it has #[must_use]"
-)]
-#[must_use]
-pub unsafe extern "C" fn chunk_decompressor_decompress_c(
-    handle: *mut FFIChunkDecompressor,
-    comp_chunk_data_ptr: *const u8,
-    comp_chunk_data_len: usize,
-    data_out_ptr: *mut u8,
-    data_out_len: usize
-) -> FFIResult {
-    // SAFETY: the caller guarantees a non-null `handle` came from
-    // `chunk_decompressor_new_c`, isn't freed, and isn't in use on another
-    // thread during this call.
-    let Some(decompressor) = (unsafe { decompressor_from(handle) }) else {
-        return FFIResult::NullArgument;
-    };
-    let buffers = HostBuffers {
-        comp: comp_chunk_data_ptr,
-        comp_len: comp_chunk_data_len,
-        out: data_out_ptr,
-        out_len: data_out_len,
-    };
-    // SAFETY: the caller guarantees each non-null pointer points to its
-    // length in bytes (readable, or writable for the output) and that the
-    // output doesn't overlap the input, which is what `decompress_into`
-    // needs. It checks for null itself.
-    unsafe {
-        decompress_into(
-            buffers,
-            |comp, max_len| decompressor.decompress(comp, max_len),
-            |err| unchecked_status(&err),
-        )
-    }
-}
-
-/// Decompresses a chunk like `decompress_chunk_checked_c_u64`, with the
-/// handle's dictionary and decoder.
-///
-/// # Safety
-///
-/// The same as `chunk_decompressor_decompress_c`.
-///
-/// # Return Value
-///
-/// The statuses of `decompress_chunk_checked_c_u64`; a null `handle`
-/// returns `FFIResult::NullArgument`.
-#[unsafe(no_mangle)]
-#[expect(
-    clippy::double_must_use,
-    reason = "cbindgen marks a function SPRITE_SHRINK_MUST_USE in the C \
-              header only if it has #[must_use]"
-)]
-#[must_use]
-pub unsafe extern "C" fn chunk_decompressor_decompress_checked_c_u64(
-    handle: *mut FFIChunkDecompressor,
-    comp_chunk_data_ptr: *const u8,
-    comp_chunk_data_len: usize,
-    expected_hash: u64,
-    data_out_ptr: *mut u8,
-    data_out_len: usize
-) -> FFIResult {
-    // SAFETY: the caller guarantees a non-null `handle` came from
-    // `chunk_decompressor_new_c`, isn't freed, and isn't in use on another
-    // thread during this call.
-    let Some(decompressor) = (unsafe { decompressor_from(handle) }) else {
-        return FFIResult::NullArgument;
-    };
-    let buffers = HostBuffers {
-        comp: comp_chunk_data_ptr,
-        comp_len: comp_chunk_data_len,
-        out: data_out_ptr,
-        out_len: data_out_len,
-    };
-    // SAFETY: the caller guarantees each non-null pointer points to its
-    // length in bytes (readable, or writable for the output) and that the
-    // output doesn't overlap the input, which is what `decompress_into`
-    // needs. It checks for null itself.
-    unsafe {
-        decompress_into(
-            buffers,
-            |comp, max_len| {
-                let data = decompressor.decompress(comp, max_len)?;
-                check_chunk_hash(&data, expected_hash)?;
-                Ok(data)
-            },
-            FFIResult::from,
-        )
-    }
-}
-
-/// Decompresses a chunk like `decompress_chunk_checked_c_u128`, with the
-/// handle's dictionary and decoder.
-///
-/// # Safety
-///
-/// The same as `chunk_decompressor_decompress_c`, and `expected_hash_ptr`
-/// must point to 16 readable bytes.
-///
-/// # Return Value
-///
-/// The statuses of `decompress_chunk_checked_c_u128`; a null `handle`
-/// returns `FFIResult::NullArgument`.
-#[unsafe(no_mangle)]
-#[expect(
-    clippy::double_must_use,
-    reason = "cbindgen marks a function SPRITE_SHRINK_MUST_USE in the C \
-              header only if it has #[must_use]"
-)]
-#[must_use]
-pub unsafe extern "C" fn chunk_decompressor_decompress_checked_c_u128(
-    handle: *mut FFIChunkDecompressor,
-    comp_chunk_data_ptr: *const u8,
-    comp_chunk_data_len: usize,
-    expected_hash_ptr: *const u8,
-    data_out_ptr: *mut u8,
-    data_out_len: usize
-) -> FFIResult {
-    if expected_hash_ptr.is_null() {
-        return FFIResult::NullArgument;
-    }
-    // SAFETY: `expected_hash_ptr` is non-null (checked above), and the
-    // caller guarantees it points to 16 readable bytes.
-    let expected_hash = unsafe { read_u128_hash(expected_hash_ptr) };
-
-    // SAFETY: the caller guarantees a non-null `handle` came from
-    // `chunk_decompressor_new_c`, isn't freed, and isn't in use on another
-    // thread during this call.
-    let Some(decompressor) = (unsafe { decompressor_from(handle) }) else {
-        return FFIResult::NullArgument;
-    };
-    let buffers = HostBuffers {
-        comp: comp_chunk_data_ptr,
-        comp_len: comp_chunk_data_len,
-        out: data_out_ptr,
-        out_len: data_out_len,
-    };
-    // SAFETY: the caller guarantees each non-null pointer points to its
-    // length in bytes (readable, or writable for the output) and that the
-    // output doesn't overlap the input, which is what `decompress_into`
-    // needs. It checks for null itself.
-    unsafe {
-        decompress_into(
-            buffers,
-            |comp, max_len| {
-                let data = decompressor.decompress(comp, max_len)?;
-                check_chunk_hash(&data, expected_hash)?;
-                Ok(data)
-            },
-            FFIResult::from,
-        )
-    }
-}
-
-/// Frees a handle from `chunk_decompressor_new_c`. A null handle is
-/// ignored.
-///
-/// # Safety
-///
-/// A non-null `handle` must come from `chunk_decompressor_new_c`, not have
-/// been freed already, and not be in use. It must not be used afterwards.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn chunk_decompressor_free_c(
-    handle: *mut FFIChunkDecompressor
-) {
-    if handle.is_null() {
-        return;
-    }
-    // SAFETY: `handle` is non-null (checked above), and the caller
-    // guarantees it came from `Box::into_raw` of a `ChunkDecompressor` in
-    // `chunk_decompressor_new_c` that hasn't been freed and isn't in use,
-    // so taking the box back is sound and frees it once.
-    drop(unsafe { Box::from_raw(handle.cast::<ChunkDecompressor>()) });
+    SsStatus::Ok
 }
 
 /// A generic helper to safely update the internal state of an
@@ -992,14 +409,14 @@ pub unsafe extern "C" fn chunk_decompressor_free_c(
 ///
 /// # Returns
 ///
-/// * `FFIResult::StatusOk` if the `builder_handle` is valid and the update was
+/// * `SsStatus::Ok` if the `builder_handle` is valid and the update was
 ///   applied.
-/// * `FFIResult::NullArgument` if the provided `builder_handle` is a null
+/// * `SsStatus::NullArgument` if the provided `builder_handle` is a null
 ///   pointer.
 fn update_builder_internal<T>(
     builder_handle: *mut T,
     update_fn: impl FnOnce(&mut Box<dyn ArchiveBuilderTrait<T::HashType>>),
-) -> FFIResult
+) -> SsStatus
 where
     T: FFIBuilderHandle,
 {
@@ -1009,9 +426,9 @@ where
     };
     if let Some(builder) = builder {
         update_fn(builder);
-        FFIResult::StatusOk
+        SsStatus::Ok
     } else {
-        FFIResult::NullArgument
+        SsStatus::NullArgument
     }
 }
 
@@ -1027,7 +444,7 @@ where
 pub unsafe extern "C" fn archive_builder_set_compression_algorithm_u64(
     builder_handle: *mut ArchiveBuilderU64,
     code: u16
-) -> FFIResult {
+) -> SsStatus {
     update_builder_internal(
         builder_handle,
         |b| b.set_compression_algorithm(code)
@@ -1046,7 +463,7 @@ pub unsafe extern "C" fn archive_builder_set_compression_algorithm_u64(
 pub unsafe extern "C" fn archive_builder_set_compression_algorithm_u128(
     builder_handle: *mut ArchiveBuilderU128,
     code: u16
-) -> FFIResult {
+) -> SsStatus {
     update_builder_internal(
         builder_handle,
         |b| b.set_compression_algorithm(code)
@@ -1065,7 +482,7 @@ pub unsafe extern "C" fn archive_builder_set_compression_algorithm_u128(
 pub unsafe extern "C" fn archive_builder_set_compression_level_u64(
     builder_handle: *mut ArchiveBuilderU64,
     level: i32,
-) -> FFIResult {
+) -> SsStatus {
     update_builder_internal(
         builder_handle,
         |b| b.set_compression_level(level)
@@ -1083,7 +500,7 @@ pub unsafe extern "C" fn archive_builder_set_compression_level_u64(
 pub unsafe extern "C" fn archive_builder_set_compression_level_u128(
     builder_handle: *mut ArchiveBuilderU128,
     level: i32,
-) -> FFIResult {
+) -> SsStatus {
     update_builder_internal(
         builder_handle,
         |b| b.set_compression_level(level)
@@ -1101,7 +518,7 @@ pub unsafe extern "C" fn archive_builder_set_compression_level_u128(
 pub unsafe extern "C" fn archive_builder_set_dictionary_size_u64(
     builder_handle: *mut ArchiveBuilderU64,
     size: u64,
-) -> FFIResult {
+) -> SsStatus {
     update_builder_internal(
         builder_handle,
         |b| b.set_dictionary_size(size)
@@ -1119,7 +536,7 @@ pub unsafe extern "C" fn archive_builder_set_dictionary_size_u64(
 pub unsafe extern "C" fn archive_builder_set_dictionary_size_u128(
     builder_handle: *mut ArchiveBuilderU128,
     size: u64,
-) -> FFIResult {
+) -> SsStatus {
     update_builder_internal(
         builder_handle,
         |b| b.set_dictionary_size(size)
@@ -1137,7 +554,7 @@ pub unsafe extern "C" fn archive_builder_set_dictionary_size_u128(
 pub unsafe extern "C" fn archive_builder_set_worker_count_u64(
     builder_handle: *mut ArchiveBuilderU64,
     threads: usize,
-) -> FFIResult {
+) -> SsStatus {
     update_builder_internal(
         builder_handle,
         |b| b.set_worker_threads(threads)
@@ -1155,7 +572,7 @@ pub unsafe extern "C" fn archive_builder_set_worker_count_u64(
 pub unsafe extern "C" fn archive_builder_set_worker_count_u128(
     builder_handle: *mut ArchiveBuilderU128,
     threads: usize,
-) -> FFIResult {
+) -> SsStatus {
     update_builder_internal(
         builder_handle,
         |b| b.set_worker_threads(threads)
@@ -1173,7 +590,7 @@ pub unsafe extern "C" fn archive_builder_set_worker_count_u128(
 pub unsafe extern "C" fn archive_builder_set_optimize_dictionary_u64(
     builder_handle: *mut ArchiveBuilderU64,
     optimize: bool,
-) -> FFIResult {
+) -> SsStatus {
     update_builder_internal(
         builder_handle,
         |b| b.set_optimize_dictionary(optimize)
@@ -1191,7 +608,7 @@ pub unsafe extern "C" fn archive_builder_set_optimize_dictionary_u64(
 pub unsafe extern "C" fn archive_builder_set_optimize_dictionary_u128(
     builder_handle: *mut ArchiveBuilderU128,
     optimize: bool,
-) -> FFIResult {
+) -> SsStatus {
     update_builder_internal(
         builder_handle,
         |b| b.set_optimize_dictionary(optimize)
@@ -1222,8 +639,8 @@ pub unsafe extern "C" fn archive_builder_set_optimize_dictionary_u128(
 ///
 /// # Returns
 ///
-/// * `FFIResult::StatusOk` if the `builder_handle` is valid and the callback was set.
-/// * `FFIResult::NullArgument` if the provided `builder_handle` is a null
+/// * `SsStatus::Ok` if the `builder_handle` is valid and the callback was set.
+/// * `SsStatus::NullArgument` if the provided `builder_handle` is a null
 ///   pointer.
 ///
 /// # Safety
@@ -1237,7 +654,7 @@ fn ffi_builder_progress_internal<T>(
     builder_handle: *mut T,
     callback: extern "C" fn(FFIProgress, *mut c_void),
     user_data: *mut c_void,
-) -> FFIResult
+) -> SsStatus
 where
     T: FFIBuilderHandle,
 {
@@ -1249,9 +666,9 @@ where
         if let Some(builder_box) = handle_box_ptr.as_mut() {
             let builder = builder_box.as_mut();
             builder.with_c_progress(callback, user_data);
-            FFIResult::StatusOk
+            SsStatus::Ok
         } else {
-            FFIResult::NullArgument
+            SsStatus::NullArgument
         }
     }
 }
@@ -1269,7 +686,7 @@ pub unsafe extern "C" fn archive_builder_set_c_progress_u64(
     builder_handle: *mut ArchiveBuilderU64,
     callback: extern "C" fn(FFIProgress, *mut c_void),
     user_data: *mut c_void,
-) -> FFIResult {
+) -> SsStatus {
     ffi_builder_progress_internal(
         builder_handle,
         callback,
@@ -1290,7 +707,7 @@ pub unsafe extern "C" fn archive_builder_set_c_progress_u128(
     builder_handle: *mut ArchiveBuilderU128,
     callback: extern "C" fn(FFIProgress, *mut c_void),
     user_data: *mut c_void,
-) -> FFIResult {
+) -> SsStatus {
     ffi_builder_progress_internal(
         builder_handle,
         callback,
@@ -1309,7 +726,7 @@ pub unsafe extern "C" fn archive_builder_set_c_progress_u128(
 /// underlying byte buffer to the C caller via the `out_ptr`.
 ///
 /// If the build failed (`Err`), it converts the `SpriteShrinkError` into an
-/// appropriate `FFIResult` status code to be returned to the caller.
+/// appropriate `SsStatus` status code to be returned to the caller.
 ///
 /// # Arguments
 ///
@@ -1320,7 +737,7 @@ pub unsafe extern "C" fn archive_builder_set_c_progress_u128(
 ///
 /// # Returns
 ///
-/// * `FFIResult::StatusOk` on success, with `out_ptr` pointing to the
+/// * `SsStatus::Ok` on success, with `out_ptr` pointing to the
 ///   `FFIArchiveData` struct.
 /// * An FFI-safe error code corresponding to the `SpriteShrinkError` on
 ///   failure.
@@ -1329,14 +746,14 @@ pub unsafe extern "C" fn archive_builder_set_c_progress_u128(
 ///
 /// The caller must uphold the following safety invariants:
 /// - The `out_ptr` must be a valid, non-null pointer.
-/// - If the function returns `FFIResult::StatusOk`, the C caller takes ownership of
+/// - If the function returns `SsStatus::Ok`, the C caller takes ownership of
 ///   the `FFIArchiveData` pointer written to `out_ptr`. This pointer must
 ///   be passed to `archive_data_free` to deallocate the struct and the
 ///   underlying byte buffer, preventing a memory leak.
 unsafe fn handle_build_result(
     result: Result<CompressionResult, SpriteShrinkError>,
     out_ptr: *mut *mut FFICompData,
-) -> FFIResult {
+) -> SsStatus {
     match result {
         Ok(mut comp_data) => {
             let dictionary_data_ptr = comp_data.dictionary.as_mut_ptr();
@@ -1363,7 +780,7 @@ unsafe fn handle_build_result(
             unsafe {
                     *out_ptr = Box::into_raw(output);
                 }
-            FFIResult::StatusOk
+            SsStatus::Ok
         }
         Err(e) => e.into(),
     }
@@ -1386,9 +803,9 @@ unsafe fn handle_build_result(
 pub unsafe extern "C" fn archive_builder_build_u64(
     builder_handle: *mut ArchiveBuilderU64,
     out_ptr: *mut *mut FFICompData,
-) -> FFIResult {
+) -> SsStatus {
     if builder_handle.is_null() || out_ptr.is_null() {
-        return FFIResult::NullArgument;
+        return SsStatus::NullArgument;
     }
 
     let handle_box = unsafe {
@@ -1421,9 +838,9 @@ pub unsafe extern "C" fn archive_builder_build_u64(
 pub unsafe extern "C" fn archive_builder_build_u128(
     builder_handle: *mut ArchiveBuilderU128,
     out_ptr: *mut *mut FFICompData,
-) -> FFIResult {
+) -> SsStatus {
     if builder_handle.is_null() || out_ptr.is_null() {
-        return FFIResult::NullArgument;
+        return SsStatus::NullArgument;
     }
 
     let handle_box = unsafe {
@@ -1542,164 +959,5 @@ pub unsafe extern "C" fn archive_data_free(
                 comp_box.enc_chunk_index_data_cap
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::ptr;
-
-    use super::*;
-
-    /// Buffers over `comp` and `out`.
-    fn buffers(comp: &[u8], out: &mut [u8]) -> HostBuffers {
-        HostBuffers {
-            comp: comp.as_ptr(),
-            comp_len: comp.len(),
-            out: out.as_mut_ptr(),
-            out_len: out.len(),
-        }
-    }
-
-    /// A stand-in for zstd, which Miri can't run: returns the compressed
-    /// bytes followed by `d`.
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "it stands in for a decompress function, which returns a \
-                  Result"
-    )]
-    fn concat(comp: &[u8], _max_len: usize) -> Result<Vec<u8>, SpriteShrinkError> {
-        Ok([comp, b"d"].concat())
-    }
-
-    #[test]
-    fn decompressed_bytes_are_copied_to_the_front_of_the_output() {
-        let mut out = [0xEE_u8; 6];
-        // SAFETY: every pointer comes from a live local slice of its stated
-        // length, and `out` is a separate array.
-        let status = unsafe {
-            decompress_into(
-                buffers(b"abc", &mut out),
-                concat,
-                |_err| FFIResult::InternalError,
-            )
-        };
-        assert!(matches!(status, FFIResult::StatusOk));
-        assert_eq!(&out, b"abcd\xEE\xEE");
-    }
-
-    #[test]
-    fn the_output_buffer_length_is_the_decode_limit() {
-        let mut out = [0_u8; 5];
-        // SAFETY: every pointer comes from a live local slice of its stated
-        // length, and `out` is a separate array.
-        let status = unsafe {
-            decompress_into(
-                buffers(b"abc", &mut out),
-                |_comp, max_len| {
-                    assert_eq!(max_len, 5);
-                    Ok(Vec::new())
-                },
-                |_err| FFIResult::InternalError,
-            )
-        };
-        assert!(matches!(status, FFIResult::StatusOk));
-    }
-
-    #[test]
-    fn an_output_buffer_too_small_is_left_untouched() {
-        let mut out = [0xEE_u8; 3];
-        // SAFETY: every pointer comes from a live local slice of its stated
-        // length, and `out` is a separate array.
-        let status = unsafe {
-            decompress_into(
-                buffers(b"abc", &mut out),
-                concat,
-                |_err| FFIResult::InternalError,
-            )
-        };
-        assert!(matches!(status, FFIResult::BufferTooSmall));
-        assert_eq!(out, [0xEE; 3]);
-    }
-
-    #[test]
-    fn a_failed_decompress_returns_its_status_and_writes_nothing() {
-        let mut out = [0xEE_u8; 4];
-        // SAFETY: every pointer comes from a live local slice of its stated
-        // length, and `out` is a separate array.
-        let status = unsafe {
-            decompress_into(
-                buffers(b"abc", &mut out),
-                |_comp, _max_len| Err(SpriteShrinkError::Cancelled),
-                FFIResult::from,
-            )
-        };
-        assert!(matches!(status, FFIResult::StatusCancelled));
-        assert_eq!(out, [0xEE; 4]);
-    }
-
-    #[test]
-    fn empty_buffers_are_read_as_empty_slices() {
-        // An empty chunk decompresses to nothing.
-        let mut out = [0xEE_u8; 0];
-        // SAFETY: both pointers come from live local slices; both are
-        // empty, so no bytes are read or written.
-        let status = unsafe {
-            decompress_into(
-                buffers(b"", &mut out),
-                |_comp, _max_len| Ok(Vec::new()),
-                |_err| FFIResult::InternalError,
-            )
-        };
-        assert!(matches!(status, FFIResult::StatusOk));
-    }
-
-    #[test]
-    fn host_bytes_reads_a_buffer_and_rejects_null() {
-        // SAFETY: a static of 4 readable bytes.
-        let dict = unsafe { host_bytes(b"dict".as_ptr(), 4) };
-        assert_eq!(dict, Some(&b"dict"[..]));
-        // An archive without a dictionary passes an empty one.
-        // SAFETY: a non-null pointer to an empty static; no bytes are read.
-        let empty = unsafe { host_bytes(b"".as_ptr(), 0) };
-        assert_eq!(empty, Some(&b""[..]));
-        // SAFETY: null, which `host_bytes` checks before reading.
-        let null = unsafe { host_bytes(ptr::null(), 4) };
-        assert_eq!(null, None);
-    }
-
-    #[test]
-    fn each_null_buffer_is_rejected_before_decompressing() {
-        let mut out = [0_u8; 4];
-        let valid = buffers(b"abc", &mut out);
-        let nulled = [
-            HostBuffers { comp: ptr::null(), ..valid },
-            HostBuffers { out: ptr::null_mut(), ..valid },
-        ];
-        for buffers in nulled {
-            // SAFETY: one pointer is null, which `decompress_into` checks
-            // before reading anything; the others point into live locals.
-            let status = unsafe {
-                decompress_into(
-                    buffers,
-                    |_comp, _max_len| {
-                        panic!("decompressed with a null buffer")
-                    },
-                    |_err| FFIResult::InternalError,
-                )
-            };
-            assert!(matches!(status, FFIResult::NullArgument));
-        }
-    }
-
-    #[test]
-    fn a_u128_hash_is_read_little_endian_from_any_alignment() {
-        let hash = 0x0011_2233_4455_6677_8899_AABB_CCDD_EEFF_u128;
-        // One byte in front, so the hash starts at an odd address.
-        let mut bytes = [0_u8; 17];
-        bytes[1..].copy_from_slice(&hash.to_le_bytes());
-        // SAFETY: `bytes[1..]` is 16 readable bytes in a live local.
-        let read = unsafe { read_u128_hash(bytes[1..].as_ptr()) };
-        assert_eq!(read, hash);
     }
 }

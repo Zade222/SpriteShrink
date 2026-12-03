@@ -12,7 +12,11 @@ use std::{
     ffi::{CStr, CString, c_char, c_void},
     fmt::{Debug, Display},
     hash::Hash,
-    mem::{ManuallyDrop, MaybeUninit},
+    marker::PhantomData,
+    mem::{
+        ManuallyDrop, MaybeUninit,
+        offset_of
+    },
     ptr, slice,
     sync::{Arc, Mutex, atomic::{AtomicU64, AtomicUsize, Ordering}},
 };
@@ -22,25 +26,21 @@ use dashmap::DashMap;
 use sha2::{Digest, Sha512};
 use sprite_shrink_test_support::assert_bytes_eq;
 use sprite_shrink::{
-    ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_WINDOW_SIZE,
-    MIN_WINDOW_SIZE, SSMC_UID, SUPPORTED_VERSION,
-    ArchiveBuilder, CheckedManifest, ChunkLocation, CompressionResult,
-    FileData, FileHeader, FileManifestParent, Hashable, ParsedSSMC,
+    HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_WINDOW_SIZE, MIN_WINDOW_SIZE,
+    ArchiveBuilder, ChunkLocation, CompressionResult,
+    FileData, FileHeader, FileManifestParent, Hashable,
     SSAChunkMeta, SSMCFormatData, SSMCTocEntry, SerializedData, SpriteShrinkError,
     build_ssmc_prefix, create_file_manifest_and_chunks, parse_file_header,
-    parse_ssmc_prefix, process_file_in_memory, serialize_uncompressed_data,
-    test_compression,
+    parse_format_data, process_file_in_memory,
+    serialize_uncompressed_data, test_compression,
     ffi::{
         ArchiveBuilderArgsU64, ArchiveBuilderArgsU128, ArchiveBuilderU64,
-        ArchiveBuilderU128, CheckedManifestU64, CheckedManifestU128,
-        CreateFileManifestAndChunksArgs,
-        FFICallbackStatus, FFIChunkDataArray, FFIChunkDecompressor,
-        FFIChunkLocation, FFICompData,
-        FFIFileData, FFIFileManifestChunks,
-        FFIFileManifestParent, FFIParsedSSMC, FFIProgress, FFIProgressType,
-        FFISSAChunkMeta, FFISeekInfoArray,
-        FFISerializedOutput, FFIStatus, FFITocEntry, FFIVecBytes,
+        ArchiveBuilderU128, CreateFileManifestAndChunksArgs,
+        FFIChunkDataArray, FFICompData, FFIFileData, FFIFileManifestChunks,
+        FFIFileManifestParent, FFIProgress, FFIProgressType, FFISSAChunkMeta,
+        FFISerializedOutput, FFITocEntry, FFIVecBytes,
         SerializeUncompressedDataArgsU64, SerializeUncompressedDataArgsU128,
+        SsCallbackStatus, SsStatus, SsmcArchive, SsmcFileReader,
         TestCompressionArgsU64, TestCompressionArgsU128, U128Bytes,
         VerifySingleFileArgsU64, VerifySingleFileArgsU128,
         archive_builder_build_u64, archive_builder_build_u128,
@@ -56,35 +56,30 @@ use sprite_shrink::{
         archive_builder_set_optimize_dictionary_u128,
         archive_builder_set_worker_count_u64,
         archive_builder_set_worker_count_u128, archive_data_free,
-        checked_manifest_free_u64, checked_manifest_free_u128,
-        checked_manifest_new_u64, checked_manifest_new_u128,
-        checked_manifest_seek_chunks_u64, checked_manifest_seek_chunks_u128,
-        chunk_decompressor_decompress_c,
-        chunk_decompressor_decompress_checked_c_u64,
-        chunk_decompressor_decompress_checked_c_u128,
-        chunk_decompressor_free_c, chunk_decompressor_new_c,
         build_ssmc_prefix_u64, build_ssmc_prefix_u128,
         create_file_manifest_and_chunks_u64,
-        create_file_manifest_and_chunks_u128, decompress_chunk_c,
-        decompress_chunk_checked_c_u64, decompress_chunk_checked_c_u128,
-        free_file_header, free_file_manifest_and_chunks_u64,
+        create_file_manifest_and_chunks_u128,
+        free_file_manifest_and_chunks_u64,
         free_file_manifest_and_chunks_u128,
         free_processed_file_data_ffi,
-        free_parsed_ssmc_u64, free_parsed_ssmc_u128,
-        free_seek_chunks_u64, free_seek_chunks_u128,
         free_serialized_output_u64, free_serialized_output_u128,
         free_ssmc_prefix,
-        lookup_chunk_location_u64,
-        lookup_chunk_location_u128, parse_file_header_ffi,
-        parse_format_data_ffi, parse_ssmc_prefix_u64, parse_ssmc_prefix_u128,
         process_file_in_memory_ffi,
         serialize_uncompressed_data_u64, serialize_uncompressed_data_u128,
+        ssmc_archive_file_count, ssmc_archive_free, ssmc_archive_open_memory,
+        ssmc_archive_open_reader, ssmc_file_name, ssmc_file_reader_free,
+        ssmc_file_reader_open, ssmc_file_reader_read, ssmc_file_size,
+        ssmc_file_write,
         test_compression_u64, test_compression_u128, verify_single_file_u64,
         verify_single_file_u128,
     },
 };
 
 const CHUNKS: [&[u8]; 3] = [b"AAAA", b"BBB", b"CCCCC"];
+
+/// Hashes for `CHUNKS`, including the largest of each width.
+const HASHES_U64: [u64; 3] = [1, u64::MAX, 7];
+const HASHES_U128: [u128; 3] = [1, u128::MAX, 7];
 
 /// Each file's name and the `CHUNKS` it's made of. They're out of name
 /// order so the tests see the table of contents get sorted, two share a
@@ -188,7 +183,7 @@ fn into_raw_parts<T>(vec: Vec<T>) -> (*mut T, usize, usize) {
 fn ffi_serialize_u64(
     input: &HostInput<u64>,
     edit: impl FnOnce(&mut SerializeUncompressedDataArgsU64),
-) -> (FFIStatus, *mut FFISerializedOutput<u64>) {
+) -> (SsStatus, *mut FFISerializedOutput<u64>) {
     let mut args = SerializeUncompressedDataArgsU64 {
         manifest_array_ptr: input.manifests.as_ptr(),
         filenames: input.name_ptrs.as_ptr(),
@@ -209,7 +204,7 @@ fn ffi_serialize_u64(
 fn ffi_serialize_u128(
     input: &HostInput<U128Bytes>,
     edit: impl FnOnce(&mut SerializeUncompressedDataArgsU128),
-) -> (FFIStatus, *mut FFISerializedOutput<U128Bytes>) {
+) -> (SsStatus, *mut FFISerializedOutput<U128Bytes>) {
     let mut args = SerializeUncompressedDataArgsU128 {
         manifest_array_ptr: input.manifests.as_ptr(),
         filenames: input.name_ptrs.as_ptr(),
@@ -338,7 +333,7 @@ where
     assert_eq!(toc, [("a.bin", 9), ("b.bin", 7), ("c.bin", 0)]);
 }
 
-fn status_code(status: FFIStatus) -> i32 {
+fn status_code(status: SsStatus) -> i32 {
     status as i32
 }
 
@@ -348,7 +343,7 @@ fn serialize_u64_matches_rust_api() {
     let input = host_input::<u64, u64>(hashes);
 
     let (status, out) = ffi_serialize_u64(&input, |_| {});
-    assert_eq!(status_code(status), status_code(FFIStatus::StatusOk));
+    assert_eq!(status_code(status), status_code(SsStatus::Ok));
 
     // SAFETY: `out` came from the successful call above.
     let ffi = unsafe { read_output::<u64, u64>(out) };
@@ -365,7 +360,7 @@ fn serialize_u128_matches_rust_api() {
     let input = host_input::<u128, U128Bytes>(hashes);
 
     let (status, out) = ffi_serialize_u128(&input, |_| {});
-    assert_eq!(status_code(status), status_code(FFIStatus::StatusOk));
+    assert_eq!(status_code(status), status_code(SsStatus::Ok));
 
     // SAFETY: `out` came from the successful call above.
     let ffi = unsafe { read_output::<U128Bytes, u128>(out) };
@@ -384,7 +379,7 @@ fn serialize_rejects_a_null_filename_in_the_array() {
     let mut input = host_input::<u64, u64>(hashes);
     input.name_ptrs[1] = ptr::null();
     let (status, out) = ffi_serialize_u64(&input, |_| {});
-    assert_eq!(status_code(status), status_code(FFIStatus::NullArgument));
+    assert_eq!(status_code(status), status_code(SsStatus::NullArgument));
     assert!(out.is_null());
 }
 
@@ -396,7 +391,7 @@ fn serialize_rejects_duplicate_filename() {
 
     let (status, out) = ffi_serialize_u64(&input, |_| {});
 
-    assert_eq!(status_code(status), status_code(FFIStatus::DuplicateFilename));
+    assert_eq!(status_code(status), status_code(SsStatus::InvalidName));
     assert!(out.is_null());
 }
 
@@ -409,118 +404,7 @@ fn serialize_rejects_filename_that_is_not_utf8() {
 
     let (status, out) = ffi_serialize_u64(&input, |_| {});
 
-    assert_eq!(status_code(status), status_code(FFIStatus::InvalidString));
-    assert!(out.is_null());
-}
-
-fn header_bytes() -> [u8; 36] {
-    FileHeader::build_file_header(
-        3, ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, SSMC_UID, 40,
-    )
-        .unwrap()
-        .to_le_bytes()
-}
-
-fn ffi_parse_header(bytes: &[u8]) -> (FFIStatus, *mut FileHeader) {
-    let mut out = ptr::null_mut();
-    // SAFETY: `bytes` is `bytes.len()` readable bytes and `out` is a local.
-    let status = unsafe {
-        parse_file_header_ffi(bytes.as_ptr(), bytes.len(), &raw mut out)
-    };
-    (status, out)
-}
-
-#[test]
-fn parse_file_header_matches_rust_api() {
-    let bytes = header_bytes();
-    let (status, out) = ffi_parse_header(&bytes);
-    assert_eq!(status_code(status), status_code(FFIStatus::StatusOk));
-
-    // SAFETY: on success `out` points to a header from `Box::into_raw`.
-    let header = unsafe { *out };
-    assert_eq!(header, parse_file_header(&bytes).unwrap());
-    // SAFETY: `out` came from `parse_file_header_ffi` and is freed once.
-    unsafe { free_file_header(out) };
-}
-
-#[test]
-fn parse_file_header_rejects_null_arguments() {
-    let bytes = header_bytes();
-    let mut out = ptr::null_mut();
-    // SAFETY: the function returns before reading through a null pointer.
-    let status = unsafe {
-        parse_file_header_ffi(ptr::null(), bytes.len(), &raw mut out)
-    };
-    assert_eq!(status_code(status), status_code(FFIStatus::NullArgument));
-    assert!(out.is_null());
-
-    // SAFETY: the function returns before writing through the null
-    // `out_ptr`, and `bytes` is `bytes.len()` readable bytes.
-    let status = unsafe {
-        parse_file_header_ffi(bytes.as_ptr(), bytes.len(), ptr::null_mut())
-    };
-    assert_eq!(status_code(status), status_code(FFIStatus::NullArgument));
-}
-
-#[test]
-fn parse_file_header_rejects_wrong_length() {
-    let bytes = header_bytes();
-    let mut longer = bytes.to_vec();
-    longer.push(0);
-
-    for input in [&bytes[..bytes.len() - 1], &longer[..]] {
-        let (status, out) = ffi_parse_header(input);
-        assert_eq!(
-            status_code(status),
-            status_code(FFIStatus::InvalidHeader),
-            "length {}",
-            input.len()
-        );
-        assert!(out.is_null());
-    }
-}
-
-#[test]
-fn parse_file_header_rejects_wrong_magic_number() {
-    let mut bytes = header_bytes();
-    bytes[0] ^= 0xff;
-
-    let (status, out) = ffi_parse_header(&bytes);
-    assert_eq!(status_code(status), status_code(FFIStatus::InvalidHeader));
-    assert!(out.is_null());
-}
-
-#[test]
-fn parse_file_header_rejects_newer_version() {
-    let mut header = FileHeader::build_file_header(
-        3, ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, SSMC_UID, 40,
-    )
-        .unwrap();
-    header.file_version = SUPPORTED_VERSION + 1;
-
-    let (status, out) = ffi_parse_header(&header.to_le_bytes());
-    assert_eq!(
-        status_code(status),
-        status_code(FFIStatus::UnsupportedVersion)
-    );
-    assert!(out.is_null());
-}
-
-#[test]
-fn parse_file_header_rejects_unknown_hash_type() {
-    // Which values are rejected is tested in `parsing.rs`. This checks that
-    // the rejection reaches C as its own status, with nothing returned.
-    let mut header = FileHeader::build_file_header(
-        3, ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, SSMC_UID, 40,
-    )
-        .unwrap();
-    header.hash_type = 3;
-
-    let (status, out) = ffi_parse_header(&header.to_le_bytes());
-    assert_eq!(
-        status_code(status),
-        status_code(FFIStatus::UnsupportedHashType)
-    );
+    assert_eq!(status_code(status), status_code(SsStatus::InvalidName));
     assert!(out.is_null());
 }
 
@@ -532,7 +416,7 @@ type BuildPrefixFn<F> = unsafe extern "C" fn(
     usize,
     *const FFICompData,
     *mut *mut FFIVecBytes,
-) -> FFIStatus;
+) -> SsStatus;
 
 /// Stands in for what `archive_builder_build_*` returns. The prefix builder
 /// only copies these bytes, so they don't have to decode.
@@ -622,7 +506,7 @@ where
             &raw mut out,
         )
     };
-    assert_eq!(status_code(status), status_code(FFIStatus::StatusOk));
+    assert_eq!(status_code(status), status_code(SsStatus::Ok));
 
     let rust = rust_serialize(hashes);
     let expected = build_ssmc_prefix(
@@ -642,7 +526,7 @@ fn build_ssmc_prefix_u64_matches_rust_api() {
     let hashes = [1_u64, u64::MAX, 7];
     let input = host_input::<u64, u64>(hashes);
     let (status, ser) = ffi_serialize_u64(&input, |_| {});
-    assert_eq!(status_code(status), status_code(FFIStatus::StatusOk));
+    assert_eq!(status_code(status), status_code(SsStatus::Ok));
 
     // SAFETY: `ser` came from the successful call above.
     let (ffi, rust) = unsafe {
@@ -663,7 +547,7 @@ fn build_ssmc_prefix_u128_matches_rust_api() {
     let hashes = [1_u128, u128::MAX, 1 << 120];
     let input = host_input::<u128, U128Bytes>(hashes);
     let (status, ser) = ffi_serialize_u128(&input, |_| {});
-    assert_eq!(status_code(status), status_code(FFIStatus::StatusOk));
+    assert_eq!(status_code(status), status_code(SsStatus::Ok));
 
     // SAFETY: `ser` came from the successful call above.
     let (ffi, rust) = unsafe {
@@ -688,7 +572,7 @@ fn ffi_build_prefix<F>(
     build: BuildPrefixFn<F>,
     input: &HostInput<F>,
     edit: impl FnOnce(&mut Vec<FFITocEntry>, &mut FFICompData),
-) -> (FFIStatus, *mut FFIVecBytes) {
+) -> (SsStatus, *mut FFIVecBytes) {
     let mut comp = comp_result();
     let mut ffi_comp = ffi_comp_data(&mut comp);
     let mut toc = host_toc(input);
@@ -724,7 +608,7 @@ fn assert_rejects_null_arguments<F>(
         let (status, out) = ffi_build_prefix(build, input, edit);
         assert_eq!(
             status_code(status),
-            status_code(FFIStatus::NullArgument),
+            status_code(SsStatus::NullArgument),
             "null {what}"
         );
         assert!(out.is_null(), "null {what}");
@@ -753,7 +637,7 @@ fn assert_rejects_null_arguments<F>(
         };
         assert_eq!(
             status_code(status),
-            status_code(FFIStatus::NullArgument),
+            status_code(SsStatus::NullArgument),
             "null {what}"
         );
     }
@@ -778,7 +662,7 @@ fn build_ssmc_prefix_rejects_filename_that_is_not_utf8() {
         ffi_build_prefix(build_ssmc_prefix_u64, &input, |toc, _| {
             toc[0].filename = bad_name.as_ptr().cast_mut();
         });
-    assert_eq!(status_code(status), status_code(FFIStatus::InvalidString));
+    assert_eq!(status_code(status), status_code(SsStatus::InvalidName));
     assert!(out.is_null());
 }
 
@@ -792,6 +676,15 @@ fn rust_archive<H>(hashes: [H; 3], hash_type: u8) -> Vec<u8>
 where
     H: Copy + Ord + Hash + Display + Encode + Send + Sync + 'static,
 {
+    rust_archive_stored_as(hashes, hash_type, 10)
+}
+
+/// [`rust_archive`], with each chunk's stored length in the chunk index
+/// `stored_len`.
+fn rust_archive_stored_as<H>(hashes: [H; 3], hash_type: u8, stored_len: u32) -> Vec<u8>
+where
+    H: Copy + Ord + Hash + Display + Encode + Send + Sync + 'static,
+{
     let ser = rust_serialize(hashes);
     // Encoded as pairs, which decode as the map the parser reads. The
     // parsers never read the data, so any contiguous locations will do.
@@ -800,7 +693,7 @@ where
         .iter()
         .zip(0_u64..)
         .map(|(&hash, i)| {
-            (hash, ChunkLocation { offset: i * 10, compressed_length: 10 })
+            (hash, ChunkLocation { offset: i * 10, compressed_length: stored_len })
         })
         .collect();
     let enc_chunk_index = encode(&chunk_index);
@@ -821,333 +714,18 @@ where
     archive
 }
 
-/// Finds where `archive`'s metadata ends the way a C host would: parse the
-/// header, then the format data it points to.
-fn ffi_prefix_len(archive: &[u8]) -> usize {
-    let (status, header) = ffi_parse_header(&archive[..36]);
-    assert_eq!(status_code(status), status_code(FFIStatus::StatusOk));
-    // SAFETY: `header` came from the successful call above.
-    let start = unsafe { (*header).format_data_offset } as usize;
-    // SAFETY: `header` is freed once, here.
-    unsafe { free_file_header(header) };
-
-    let bytes = &archive[start..start + size_of::<SSMCFormatData>()];
-    let mut format_data = SSMCFormatData::from_le_bytes(&[0; 56]);
-    // SAFETY: `bytes` is `bytes.len()` readable bytes and `format_data` is
-    // a local.
-    let status = unsafe {
-        parse_format_data_ffi(bytes.as_ptr(), bytes.len(), &raw mut format_data)
-    };
-    assert_eq!(status_code(status), status_code(FFIStatus::StatusOk));
-
-    usize::try_from(format_data.data_offset).unwrap()
-}
-
-/// Checks a parse result against `parse_ssmc_prefix` for the same bytes.
-/// `lookup` looks a hash up in the result's `chunk_index`, and `absent` is
-/// a hash that isn't in it.
-///
-/// # Safety
-///
-/// `parsed` must come from a successful `parse_ssmc_prefix_*` call and not
-/// have been freed.
-unsafe fn assert_parsed_matches_rust<F, H>(
-    parsed: *const FFIParsedSSMC<F>,
-    rust: &ParsedSSMC<H>,
-    lookup: impl Fn(*const c_void, H) -> (FFIStatus, FFIChunkLocation),
-    absent: H,
-) where
-    F: Copy,
-    H: Copy + From<F> + Encode,
-{
-    // SAFETY: the caller guarantees `parsed` is valid.
-    let parsed = unsafe { &*parsed };
-    assert_eq!(parsed.header, rust.header);
-    assert_eq!(parsed.format_data, rust.format_data);
-
-    // SAFETY: the library wrote `toc_len` entries with null-terminated
-    // names at `toc_ptr`, and `parsed` hasn't been freed.
-    let toc = unsafe { read_toc(parsed.toc_ptr, parsed.toc_len) };
-    assert_eq!(toc, rust.toc);
-    // SAFETY: the library wrote `manifests_len` manifests at
-    // `manifests_ptr`, and `parsed` hasn't been freed.
-    let manifests: Vec<FileManifestParent<H>> = unsafe {
-        read_manifests(parsed.manifests_ptr, parsed.manifests_len)
-    };
-    let rust_manifests: Vec<FileManifestParent<H>> = rust.manifests.iter()
-        .map(|checked| checked.manifest().clone())
-        .collect();
-    assert_eq!(encode(&manifests), encode(&rust_manifests));
-    // SAFETY: the library wrote `dictionary_len` bytes at `dictionary_ptr`,
-    // and `parsed` hasn't been freed.
-    let dictionary = unsafe {
-        slice::from_raw_parts(parsed.dictionary_ptr, parsed.dictionary_len)
-    };
-    assert_eq!(dictionary, rust.dictionary);
-
-    assert_eq!(rust.chunk_index.len(), CHUNKS.len());
-    for (&hash, location) in &rust.chunk_index {
-        let (status, found) = lookup(parsed.chunk_index, hash);
-        assert_eq!(status_code(status), status_code(FFIStatus::StatusOk));
-        assert_eq!(found.offset, location.offset);
-        assert_eq!(found.length, location.compressed_length);
-    }
-    let (status, _) = lookup(parsed.chunk_index, absent);
-    assert_eq!(status_code(status), status_code(FFIStatus::HashNotFound));
-}
-
-fn lookup_u64(map: *const c_void, hash: u64) -> (FFIStatus, FFIChunkLocation) {
-    let mut location = FFIChunkLocation { offset: 0, length: 0 };
-    // SAFETY: `map` is a live `chunk_index` handle for `u64` hashes and
-    // `location` is a local.
-    let status = unsafe {
-        lookup_chunk_location_u64(map, hash, &raw mut location)
-    };
-    (status, location)
-}
-
-fn lookup_u128(map: *const c_void, hash: u128)
-    -> (FFIStatus, FFIChunkLocation)
-{
-    let key = hash.to_le_bytes();
-    let mut location = FFIChunkLocation { offset: 0, length: 0 };
-    // SAFETY: `map` is a live `chunk_index` handle for `u128` hashes, `key`
-    // is 16 bytes and `location` is a local.
-    let status = unsafe {
-        lookup_chunk_location_u128(map, key.as_ptr(), &raw mut location)
-    };
-    (status, location)
-}
-
-/// Decompresses `compressed` into `out` with `decompress_chunk_c`, which
-/// ignores the hash.
-fn decompress_unchecked<H>(
-    compressed: &[u8],
-    dictionary: &[u8],
-    _hash: H,
-    out: &mut [u8],
-) -> FFIStatus {
-    // SAFETY: each pointer covers its slice's length, and `out` is a
-    // separate buffer valid for writes.
-    unsafe {
-        decompress_chunk_c(
-            compressed.as_ptr(),
-            compressed.len(),
-            dictionary.as_ptr(),
-            dictionary.len(),
-            out.as_mut_ptr(),
-            out.len(),
-        )
-    }
-}
-
-fn decompress_checked_u64(
-    compressed: &[u8],
-    dictionary: &[u8],
-    hash: u64,
-    out: &mut [u8],
-) -> FFIStatus {
-    // SAFETY: each pointer covers its slice's length, and `out` is a
-    // separate buffer valid for writes.
-    unsafe {
-        decompress_chunk_checked_c_u64(
-            compressed.as_ptr(),
-            compressed.len(),
-            dictionary.as_ptr(),
-            dictionary.len(),
-            hash,
-            out.as_mut_ptr(),
-            out.len(),
-        )
-    }
-}
-
-fn decompress_checked_u128(
-    compressed: &[u8],
-    dictionary: &[u8],
-    hash: u128,
-    out: &mut [u8],
-) -> FFIStatus {
-    let key = hash.to_le_bytes();
-    // SAFETY: each pointer covers its slice's length, `key` is 16 bytes,
-    // and `out` is a separate buffer valid for writes.
-    unsafe {
-        decompress_chunk_checked_c_u128(
-            compressed.as_ptr(),
-            compressed.len(),
-            dictionary.as_ptr(),
-            dictionary.len(),
-            key.as_ptr(),
-            out.as_mut_ptr(),
-            out.len(),
-        )
-    }
-}
-
-#[test]
-fn parse_ssmc_prefix_u64_matches_rust_api() {
-    let archive = rust_archive([1_u64, u64::MAX, 7], HASH_TYPE_XXH3_64);
-    let prefix = &archive[..ffi_prefix_len(&archive)];
-    assert_eq!(prefix.len(), archive.len() - DATA_AFTER_PREFIX.len());
-
-    let mut out = ptr::null_mut();
-    // SAFETY: `archive` is `archive.len()` readable bytes and `out` is a
-    // local. The whole archive is passed, so the parser has to stop at the
-    // prefix.
-    let status = unsafe {
-        parse_ssmc_prefix_u64(archive.as_ptr(), archive.len(), &raw mut out)
-    };
-    assert_eq!(status_code(status), status_code(FFIStatus::StatusOk));
-
-    let rust = parse_ssmc_prefix::<u64>(prefix).unwrap();
-    // SAFETY: `out` came from the successful call above.
-    unsafe { assert_parsed_matches_rust(out, &rust, lookup_u64, 2) };
-    // SAFETY: `out` is freed once, here.
-    unsafe { free_parsed_ssmc_u64(out) };
-}
-
-#[test]
-fn parse_ssmc_prefix_u128_matches_rust_api() {
-    let hashes = [1_u128, u128::MAX, 1 << 120];
-    let archive = rust_archive(hashes, HASH_TYPE_XXH3_128);
-    let prefix = &archive[..ffi_prefix_len(&archive)];
-
-    let mut out = ptr::null_mut();
-    // SAFETY: `prefix` is `prefix.len()` readable bytes and `out` is a
-    // local.
-    let status = unsafe {
-        parse_ssmc_prefix_u128(prefix.as_ptr(), prefix.len(), &raw mut out)
-    };
-    assert_eq!(status_code(status), status_code(FFIStatus::StatusOk));
-
-    let rust = parse_ssmc_prefix::<u128>(prefix).unwrap();
-    // SAFETY: `out` came from the successful call above.
-    unsafe { assert_parsed_matches_rust(out, &rust, lookup_u128, 2) };
-    // SAFETY: `out` is freed once, here.
-    unsafe { free_parsed_ssmc_u128(out) };
-}
-
-fn ffi_parse_prefix_u64(prefix: &[u8]) -> (FFIStatus, *mut FFIParsedSSMC<u64>) {
-    let mut out = ptr::null_mut();
-    // SAFETY: `prefix` is `prefix.len()` readable bytes and `out` is a
-    // local.
-    let status = unsafe {
-        parse_ssmc_prefix_u64(prefix.as_ptr(), prefix.len(), &raw mut out)
-    };
-    (status, out)
-}
-
-#[test]
-fn parse_ssmc_prefix_rejects_truncated_prefix() {
-    let archive = rust_archive([1_u64, 2, 3], HASH_TYPE_XXH3_64);
-    let prefix = &archive[..ffi_prefix_len(&archive)];
-
-    let (status, out) = ffi_parse_prefix_u64(&prefix[..prefix.len() - 1]);
-    assert_eq!(
-        status_code(status),
-        status_code(FFIStatus::SectionOutOfBounds)
-    );
-    assert!(out.is_null());
-}
-
-#[test]
-fn parse_ssmc_prefix_rejects_other_format() {
-    let mut archive = rust_archive([1_u64, 2, 3], HASH_TYPE_XXH3_64);
-    // `format_id` is the little-endian u16 at bytes 20..22.
-    archive[20] = 1;
-
-    let (status, out) = ffi_parse_prefix_u64(&archive);
-    assert_eq!(status_code(status), status_code(FFIStatus::InvalidHeader));
-    assert!(out.is_null());
-}
-
-#[test]
-fn parse_ssmc_prefix_rejects_unknown_hash_type() {
-    let mut archive = rust_archive([1_u64, 2, 3], HASH_TYPE_XXH3_64);
-    // `hash_type` is the byte at offset 18.
-    archive[18] = 3;
-
-    let (status, out) = ffi_parse_prefix_u64(&archive);
-    assert_eq!(
-        status_code(status),
-        status_code(FFIStatus::UnsupportedHashType)
-    );
-    assert!(out.is_null());
-}
-
-#[test]
-fn parse_ssmc_prefix_rejects_null_arguments() {
-    let archive = rust_archive([1_u64, 2, 3], HASH_TYPE_XXH3_64);
-    let mut out_u64 = ptr::null_mut();
-    let mut out_u128 = ptr::null_mut();
-
-    let (bytes, len) = (archive.as_ptr(), archive.len());
-
-    for (prefix, out) in
-        [(ptr::null(), &raw mut out_u64), (bytes, ptr::null_mut())]
-    {
-        // SAFETY: one pointer is null, which the function checks before
-        // reading anything; the other points into a live local.
-        let status = unsafe { parse_ssmc_prefix_u64(prefix, len, out) };
-        assert_eq!(status_code(status), status_code(FFIStatus::NullArgument));
-    }
-    for (prefix, out) in
-        [(ptr::null(), &raw mut out_u128), (bytes, ptr::null_mut())]
-    {
-        // SAFETY: one pointer is null, which the function checks before
-        // reading anything; the other points into a live local.
-        let status = unsafe { parse_ssmc_prefix_u128(prefix, len, out) };
-        assert_eq!(status_code(status), status_code(FFIStatus::NullArgument));
-    }
-    assert!(out_u64.is_null());
-    assert!(out_u128.is_null());
-}
-
-#[test]
-fn parse_format_data_rejects_null_arguments() {
-    let bytes = [0_u8; 56];
-    let mut format_data = SSMCFormatData::from_le_bytes(&bytes);
-
-    let calls = [
-        (ptr::null(), &raw mut format_data),
-        (bytes.as_ptr(), ptr::null_mut()),
-    ];
-
-    for (data, out) in calls {
-        // SAFETY: one pointer is null, which the function checks before
-        // reading or writing anything.
-        let status = unsafe { parse_format_data_ffi(data, bytes.len(), out) };
-        assert_eq!(status_code(status), status_code(FFIStatus::NullArgument));
-    }
-}
-
-#[test]
-fn lookup_chunk_location_u128_rejects_null_hash() {
-    let archive = rust_archive([1_u128, 2, 3], HASH_TYPE_XXH3_128);
-    let mut parsed = ptr::null_mut();
-    // SAFETY: `archive` is `archive.len()` readable bytes and `parsed` is a
-    // local.
-    let status = unsafe {
-        parse_ssmc_prefix_u128(archive.as_ptr(), archive.len(), &raw mut parsed)
-    };
-    assert_eq!(status_code(status), status_code(FFIStatus::StatusOk));
-
-    // SAFETY: `parsed` came from the successful call above.
-    let chunk_index = unsafe { (*parsed).chunk_index };
-    let mut location = FFIChunkLocation { offset: 0, length: 0 };
-    // SAFETY: `chunk_index` is live and the null hash is checked before
-    // it's read.
-    let status = unsafe {
-        lookup_chunk_location_u128(chunk_index, ptr::null(), &raw mut location)
-    };
-    assert_eq!(status_code(status), status_code(FFIStatus::NullArgument));
-    // SAFETY: `parsed` is freed once, here.
-    unsafe { free_parsed_ssmc_u128(parsed) };
+/// Where `archive`'s metadata ends and its stored chunks begin.
+fn prefix_len(archive: &[u8]) -> usize {
+    let header = parse_file_header(&archive[..FileHeader::HEADER_SIZE as usize]).unwrap();
+    let start = header.format_data_offset as usize;
+    let format_data =
+        parse_format_data(&archive[start..start + size_of::<SSMCFormatData>()]).unwrap();
+    usize::try_from(format_data.metadata_prefix_end()).unwrap()
 }
 
 /// Calls `process_file_in_memory_ffi` on `data` and returns its status. The
 /// call must fail, so nothing is written to the output pointer.
-fn ffi_process_failure(data: &[u8], window_size: u64) -> FFIStatus {
+fn ffi_process_failure(data: &[u8], window_size: u64) -> SsStatus {
     let name = CString::new("test.bin").unwrap();
     let file = FFIFileData {
         filename: name.as_ptr(),
@@ -1169,7 +747,7 @@ fn process_file_in_memory_rejects_invalid_window_size() {
     for window_size in [MIN_WINDOW_SIZE - 1, MAX_WINDOW_SIZE + 1] {
         assert_eq!(
             status_code(ffi_process_failure(b"data", window_size)),
-            status_code(FFIStatus::InvalidWindowSize),
+            status_code(SsStatus::InvalidWindowSize),
             "window size {window_size}"
         );
     }
@@ -1179,7 +757,7 @@ fn process_file_in_memory_rejects_invalid_window_size() {
 fn process_file_in_memory_reports_empty_file() {
     assert_eq!(
         status_code(ffi_process_failure(b"", WINDOW_SIZE)),
-        status_code(FFIStatus::NoDataToProcess)
+        status_code(SsStatus::InvalidArgument)
     );
 }
 
@@ -1373,7 +951,7 @@ type GetChunksFn<T> = unsafe extern "C" fn(
     *const T,
     usize,
     *mut FFIChunkDataArray,
-) -> FFICallbackStatus;
+) -> i32;
 
 /// The `get_chunks_cb` the u64 exports get from a host `L`.
 unsafe extern "C" fn lend_chunks_u64<L: Lender<Hash = u64>>(
@@ -1381,7 +959,7 @@ unsafe extern "C" fn lend_chunks_u64<L: Lender<Hash = u64>>(
     hashes: *const u64,
     hashes_len: usize,
     out_chunks: *mut FFIChunkDataArray,
-) -> FFICallbackStatus {
+) -> i32 {
     // SAFETY: every test using this callback passes an `L` as `user_data`
     // and keeps it alive while the library runs.
     let host = unsafe { &*user_data.cast::<L>() };
@@ -1391,7 +969,7 @@ unsafe extern "C" fn lend_chunks_u64<L: Lender<Hash = u64>>(
 
     // SAFETY: the library passes a pointer that's valid for writes.
     unsafe { out_chunks.write(chunks) };
-    FFICallbackStatus::CallbackOk
+    SsCallbackStatus::Ok as i32
 }
 
 /// The `get_chunks_cb` the u128 exports get from a host `L`.
@@ -1400,7 +978,7 @@ unsafe extern "C" fn lend_chunks_u128<L: Lender<Hash = u128>>(
     hashes: *const u8,
     hashes_len: usize,
     out_chunks: *mut FFIChunkDataArray,
-) -> FFICallbackStatus {
+) -> i32 {
     // SAFETY: every test using this callback passes an `L` as `user_data`
     // and keeps it alive while the library runs.
     let host = unsafe { &*user_data.cast::<L>() };
@@ -1410,7 +988,7 @@ unsafe extern "C" fn lend_chunks_u128<L: Lender<Hash = u128>>(
 
     // SAFETY: the library passes a pointer that's valid for writes.
     unsafe { out_chunks.write(chunks) };
-    FFICallbackStatus::CallbackOk
+    SsCallbackStatus::Ok as i32
 }
 
 /// The `free_chunks_cb` every export gets from a host `L`.
@@ -1434,8 +1012,8 @@ unsafe extern "C" fn chunks_missing<T>(
     _hashes: *const T,
     _hashes_len: usize,
     _out_chunks: *mut FFIChunkDataArray,
-) -> FFICallbackStatus {
-    FFICallbackStatus::CallbackOk
+) -> i32 {
+    SsCallbackStatus::Ok as i32
 }
 
 /// Asserts that the library gave back every array `host` lent it.
@@ -1451,33 +1029,26 @@ unsafe extern "C" fn builder_write<H>(
     user_data: *mut c_void,
     data: *const u8,
     data_len: usize,
-) -> FFICallbackStatus {
+) -> i32 {
     // SAFETY: the round trip passes a `BuildHost<H>` as `user_data`.
     let host = unsafe { &*user_data.cast::<BuildHost<H>>() };
     // SAFETY: the library passes `data_len` readable bytes at `data`.
     let data = unsafe { slice::from_raw_parts(data, data_len) };
 
     host.written.lock().unwrap().extend_from_slice(data);
-    FFICallbackStatus::CallbackOk
+    SsCallbackStatus::Ok as i32
 }
 
 /// Signatures of the exports that come in a u64 and a u128 form.
 type CreateFn<F> = unsafe extern "C" fn(
     *const CreateFileManifestAndChunksArgs,
     *mut *mut FFIFileManifestChunks<F>,
-) -> FFIStatus;
+) -> SsStatus;
 type FreeFn<T> = unsafe extern "C" fn(*mut T);
-type ArgsFn<A, O> = unsafe extern "C" fn(*const A, *mut *mut O) -> FFIStatus;
-type SetFn<B, V> = unsafe extern "C" fn(*mut B, V) -> FFIStatus;
+type ArgsFn<A, O> = unsafe extern "C" fn(*const A, *mut *mut O) -> SsStatus;
+type SetFn<B, V> = unsafe extern "C" fn(*mut B, V) -> SsStatus;
 type BuildFn<B> =
-    unsafe extern "C" fn(*mut B, *mut *mut FFICompData) -> FFIStatus;
-type ParsePrefixFn<F> = unsafe extern "C" fn(
-    *const u8,
-    usize,
-    *mut *mut FFIParsedSSMC<F>,
-) -> FFIStatus;
-type LookupFn<H> = fn(*const c_void, H) -> (FFIStatus, FFIChunkLocation);
-type DecompressFn<H> = fn(&[u8], &[u8], H, &mut [u8]) -> FFIStatus;
+    unsafe extern "C" fn(*mut B, *mut *mut FFICompData) -> SsStatus;
 
 /// One hash width's C exports, implemented on the Rust hash type, so one
 /// test body can drive either the u64 or the u128 path. Each export is an
@@ -1500,10 +1071,6 @@ trait HashExports: Hashable + Ord + Debug + Display + Encode {
     const SET_WORKERS: SetFn<Self::Builder, usize>;
     const BUILD: BuildFn<Self::Builder>;
     const BUILD_PREFIX: BuildPrefixFn<Self::Ffi>;
-    const PARSE_PREFIX: ParsePrefixFn<Self::Ffi>;
-    const FREE_PARSED: FreeFn<FFIParsedSSMC<Self::Ffi>>;
-    const LOOKUP: LookupFn<Self>;
-    const DECOMPRESS_CHECKED: DecompressFn<Self>;
 
     fn serialize_args(
         manifests: &[FFIFileManifestParent<Self::Ffi>],
@@ -1545,10 +1112,6 @@ impl HashExports for u64 {
         archive_builder_set_worker_count_u64;
     const BUILD: BuildFn<ArchiveBuilderU64> = archive_builder_build_u64;
     const BUILD_PREFIX: BuildPrefixFn<u64> = build_ssmc_prefix_u64;
-    const PARSE_PREFIX: ParsePrefixFn<u64> = parse_ssmc_prefix_u64;
-    const FREE_PARSED: FreeFn<FFIParsedSSMC<u64>> = free_parsed_ssmc_u64;
-    const LOOKUP: LookupFn<u64> = lookup_u64;
-    const DECOMPRESS_CHECKED: DecompressFn<u64> = decompress_checked_u64;
 
     fn serialize_args(
         manifests: &[FFIFileManifestParent<u64>],
@@ -1614,11 +1177,6 @@ impl HashExports for u128 {
         archive_builder_set_worker_count_u128;
     const BUILD: BuildFn<ArchiveBuilderU128> = archive_builder_build_u128;
     const BUILD_PREFIX: BuildPrefixFn<U128Bytes> = build_ssmc_prefix_u128;
-    const PARSE_PREFIX: ParsePrefixFn<U128Bytes> = parse_ssmc_prefix_u128;
-    const FREE_PARSED: FreeFn<FFIParsedSSMC<U128Bytes>> =
-        free_parsed_ssmc_u128;
-    const LOOKUP: LookupFn<u128> = lookup_u128;
-    const DECOMPRESS_CHECKED: DecompressFn<u128> = decompress_checked_u128;
 
     fn serialize_args(
         manifests: &[FFIFileManifestParent<U128Bytes>],
@@ -1850,86 +1408,14 @@ fn ffi_round_trip_archive<K: HashExports>(
     })
 }
 
-/// Rebuilds every file in `archive` through the C read exports, the way a
-/// C host would, in table of contents order, decompressing each chunk with
-/// `decompress`. Returns the first status other than `StatusOk` that
-/// `decompress` gives.
-#[expect(
-    clippy::panic_in_result_fn,
-    reason = "a prefix that fails to parse is a broken test, so it panics; \
-              the Err is only for the chunk statuses under test"
-)]
-fn ffi_extract<K: HashExports>(
-    archive: &[u8],
-    decompress: DecompressFn<K>,
-) -> Result<Vec<(String, Vec<u8>)>, i32> {
-    let prefix = &archive[..ffi_prefix_len(archive)];
-    let mut parsed = ptr::null_mut();
-    // SAFETY: `prefix` is `prefix.len()` readable bytes and `parsed` is a
-    // local.
-    let status = unsafe {
-        K::PARSE_PREFIX(prefix.as_ptr(), prefix.len(), &raw mut parsed)
-    };
-    assert_eq!(status_code(status), status_code(FFIStatus::StatusOk));
-    // SAFETY: `parsed` came from the successful call above.
-    let parsed_ref = unsafe { &*parsed };
-
-    // SAFETY: the library wrote `toc_len` entries with null-terminated names
-    // at `toc_ptr`, and `parsed` hasn't been freed.
-    let toc = unsafe { read_toc(parsed_ref.toc_ptr, parsed_ref.toc_len) };
-    // SAFETY: the library wrote `manifests_len` manifests at
-    // `manifests_ptr`, and `parsed` hasn't been freed.
-    let manifests: Vec<FileManifestParent<K>> = unsafe {
-        read_manifests(parsed_ref.manifests_ptr, parsed_ref.manifests_len)
-    };
-    // SAFETY: the library wrote `dictionary_len` bytes at `dictionary_ptr`,
-    // and `parsed` hasn't been freed.
-    let dictionary = unsafe {
-        slice::from_raw_parts(
-            parsed_ref.dictionary_ptr,
-            parsed_ref.dictionary_len,
-        )
-    };
-
-    // Collecting into a `Result` stops at the first chunk that fails.
-    let files: Result<Vec<_>, i32> = toc
-        .into_iter()
-        .zip(manifests)
-        .map(|(entry, manifest)| {
-            let size = usize::try_from(entry.uncompressed_size).unwrap();
-            let mut file = vec![0; size];
-
-            for meta in manifest.chunk_metadata {
-                let ok = status_code(FFIStatus::StatusOk);
-                let (status, location) =
-                    K::LOOKUP(parsed_ref.chunk_index, meta.hash);
-                let status = status_code(status);
-                if status != ok {
-                    return Err(status);
-                }
-
-                let start = usize::try_from(location.offset).unwrap();
-                let end = start + usize::try_from(location.length).unwrap();
-                let compressed = &archive[start..end];
-                let out_start = usize::try_from(meta.offset).unwrap();
-                let out_end = out_start + usize::try_from(meta.length).unwrap();
-                let out = &mut file[out_start..out_end];
-
-                let status = status_code(
-                    decompress(compressed, dictionary, meta.hash, out)
-                );
-                if status != ok {
-                    return Err(status);
-                }
-            }
-            Ok((entry.filename, file))
-        })
-        .collect();
-
-    // SAFETY: `parsed` came from `K::PARSE_PREFIX` and is freed once, here,
-    // by the same width's free.
-    unsafe { K::FREE_PARSED(parsed) };
-    files
+/// Opens `archive` through the C exports and writes every file out, the
+/// way a C host would, in table of contents order. Returns the first status
+/// other than `SS_STATUS_OK`.
+fn ffi_extract(archive: &[u8]) -> Result<Vec<(String, Vec<u8>)>, SsStatus> {
+    let opened = Opened::memory(archive)?;
+    (0..opened.file_count())
+        .map(|file| Ok((opened.name(file)?, opened.write(file)?)))
+        .collect()
 }
 
 fn assert_round_trip_matches_rust<K: HashExports>() {
@@ -2000,45 +1486,65 @@ fn assert_round_trip_extracts_original_files<K: HashExports>() {
 
     // The table of contents is sorted by name.
     files.sort_by(|a, b| a.0.cmp(&b.0));
+    let extracted = ffi_extract(&archive).unwrap();
     let names = |set: &[(String, Vec<u8>)]| -> Vec<String> {
         set.iter().map(|(name, _)| name.clone()).collect()
     };
-    for decompress in [decompress_unchecked, K::DECOMPRESS_CHECKED] {
-        let extracted = ffi_extract::<K>(&archive, decompress).unwrap();
-        assert_eq!(names(&extracted), names(&files));
-        for ((name, data), (_, original)) in extracted.iter().zip(&files) {
-            assert_bytes_eq(data, original, name);
+    assert_eq!(names(&extracted), names(&files));
+    for ((name, data), (_, original)) in extracted.iter().zip(&files) {
+        assert_bytes_eq(data, original, name);
+    }
+
+    let host = ArchiveBytes::new(archive);
+    for how in [Open::Memory, Open::Reader] {
+        let opened = Opened::open(how, &host).unwrap();
+        for (file, (name, original)) in files.iter().enumerate() {
+            assert_bytes_eq(&opened.write(file).unwrap(), original, &format!("{how:?}: {name}"));
+
+            // Read through a reader in pieces of an odd length, last piece
+            // first, so most reads start inside a chunk another read
+            // decoded.
+            let mut reader = opened.reader(file).unwrap();
+            let mut read = vec![0; original.len()];
+            let pieces: Vec<usize> = (0..original.len()).step_by(1000).collect();
+            for &start in pieces.iter().rev() {
+                let end = (start + 1000).min(original.len());
+                read[start..end].copy_from_slice(&reader.read(start as u64, end - start).unwrap());
+            }
+            assert_bytes_eq(&read, original, &format!("{how:?}: {name}, in pieces"));
+            // Then whole, so the chunks at the end, which the reader has
+            // dropped from its cache by now, are decoded again.
+            let whole = reader.read(0, original.len()).unwrap();
+            assert_bytes_eq(&whole, original, &format!("{how:?}: {name}, whole"));
         }
     }
 }
 
 /// Flips one bit at a time across the compressed chunks of an archive and
-/// extracts it with the checked decompress each time.
+/// extracts it each time.
 fn assert_damaged_chunks_are_never_extracted<K: HashExports>() {
     let mut files = round_trip_files();
     let archive = ffi_round_trip_archive::<K>(&files, |_| {});
     files.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let mut mismatches = 0;
+    let mut damaged_count = 0;
     // Every 7th byte, cycling through the bits, keeps the run short.
-    for (step, index) in (ffi_prefix_len(&archive)..archive.len())
+    for (step, index) in (prefix_len(&archive)..archive.len())
         .step_by(7)
         .enumerate()
     {
         let mut damaged = archive.clone();
         damaged[index] ^= 1 << (step % 8);
-        match ffi_extract::<K>(&damaged, K::DECOMPRESS_CHECKED) {
+        match ffi_extract(&damaged) {
             // A flip zstd decodes to the same bytes is harmless.
             Ok(extracted) => assert_eq!(extracted, files, "byte {index}"),
             Err(status) => {
-                if status == status_code(FFIStatus::VerificationHashMismatch)
-                {
-                    mismatches += 1;
-                }
+                assert_eq!(status, SsStatus::DamagedData, "byte {index}");
+                damaged_count += 1;
             }
         }
     }
-    assert!(mismatches > 0, "no flip reached the hash check");
+    assert!(damaged_count > 0, "no flip was caught");
 }
 
 #[test]
@@ -2051,163 +1557,6 @@ fn ffi_damaged_chunks_are_never_extracted_u64() {
 #[cfg_attr(miri, ignore = "zstd is C code, which Miri can't run")]
 fn ffi_damaged_chunks_are_never_extracted_u128() {
     assert_damaged_chunks_are_never_extracted::<u128>();
-}
-
-/// A chunk that decodes to more than the output buffer holds returns
-/// `BufferTooSmall` from every decompress export, and writes nothing.
-#[test]
-#[cfg_attr(miri, ignore = "zstd is C code, which Miri can't run")]
-fn decompressing_into_a_buffer_one_byte_short_writes_nothing() {
-    let payload = vec![7_u8; 4096];
-    let compressed = zstd::bulk::compress(&payload, 3).unwrap();
-    let mut out = vec![0xEE_u8; payload.len() - 1];
-
-    let statuses = [
-        decompress_unchecked(&compressed, &[], 0_u64, &mut out),
-        decompress_checked_u64(
-            &compressed,
-            &[],
-            u64::from_bytes_with_seed(&payload),
-            &mut out,
-        ),
-        decompress_checked_u128(
-            &compressed,
-            &[],
-            u128::from_bytes_with_seed(&payload),
-            &mut out,
-        ),
-    ];
-    for status in statuses {
-        assert_eq!(
-            status_code(status),
-            status_code(FFIStatus::BufferTooSmall)
-        );
-    }
-    assert!(out.iter().all(|&byte| byte == 0xEE));
-}
-
-/// Makes a chunk decompressor handle with no dictionary, which must
-/// succeed.
-fn new_decompressor() -> *mut FFIChunkDecompressor {
-    let mut handle = ptr::null_mut();
-    // SAFETY: an empty, non-null dictionary, and `handle` is a local.
-    let status = unsafe { chunk_decompressor_new_c(b"".as_ptr(), 0, &raw mut handle) };
-    assert_eq!(status_code(status), status_code(FFIStatus::StatusOk));
-    handle
-}
-
-/// One handle decodes chunk after chunk with each decompress export, and
-/// keeps working after a chunk fails.
-#[test]
-#[cfg_attr(miri, ignore = "zstd is C code, which Miri can't run")]
-fn one_chunk_decompressor_handle_decodes_chunk_after_chunk() {
-    let first = vec![1_u8; 3000];
-    let second: Vec<u8> = (0..5000_u32).map(|n| (n * 7 % 251) as u8).collect();
-    let (comp_first, comp_second) = (
-        zstd::bulk::compress(&first, 3).unwrap(),
-        zstd::bulk::compress(&second, 3).unwrap(),
-    );
-    let handle = new_decompressor();
-
-    let unchecked = |comp: &[u8], out: &mut [u8]| {
-        // SAFETY: `handle` is live and used by this thread only; each
-        // pointer covers its slice, and `out` is a separate buffer.
-        unsafe {
-            chunk_decompressor_decompress_c(
-                handle, comp.as_ptr(), comp.len(), out.as_mut_ptr(), out.len()
-            )
-        }
-    };
-    let checked_u64 = |comp: &[u8], hash: u64, out: &mut [u8]| {
-        // SAFETY: as above.
-        unsafe {
-            chunk_decompressor_decompress_checked_c_u64(
-                handle, comp.as_ptr(), comp.len(), hash, out.as_mut_ptr(), out.len()
-            )
-        }
-    };
-    let checked_u128 = |comp: &[u8], hash: u128, out: &mut [u8]| {
-        let key = hash.to_le_bytes();
-        // SAFETY: as above, and `key` is 16 readable bytes.
-        unsafe {
-            chunk_decompressor_decompress_checked_c_u128(
-                handle, comp.as_ptr(), comp.len(), key.as_ptr(),
-                out.as_mut_ptr(), out.len()
-            )
-        }
-    };
-    let ok = status_code(FFIStatus::StatusOk);
-
-    let mut out = vec![0_u8; first.len()];
-    assert_eq!(status_code(unchecked(&comp_first, &mut out)), ok);
-    assert_eq!(out, first);
-
-    let mut out = vec![0_u8; second.len()];
-    let second_u64 = u64::from_bytes_with_seed(&second);
-    assert_eq!(status_code(checked_u64(&comp_second, second_u64, &mut out)), ok);
-    assert_eq!(out, second);
-
-    // The wrong hash, then bytes that aren't a zstd frame: both fail and
-    // write nothing.
-    let mut out = vec![0xEE_u8; first.len()];
-    assert_eq!(
-        status_code(checked_u64(&comp_first, second_u64, &mut out)),
-        status_code(FFIStatus::VerificationHashMismatch)
-    );
-    assert_ne!(status_code(checked_u64(&[0xFF; 16], 0, &mut out)), ok);
-    assert!(out.iter().all(|&byte| byte == 0xEE));
-
-    // The handle still decodes after those failures.
-    let mut out = vec![0_u8; second.len()];
-    let second_u128 = u128::from_bytes_with_seed(&second);
-    assert_eq!(status_code(checked_u128(&comp_second, second_u128, &mut out)), ok);
-    assert_eq!(out, second);
-
-    let mut short = vec![0xEE_u8; second.len() - 1];
-    assert_eq!(
-        status_code(unchecked(&comp_second, &mut short)),
-        status_code(FFIStatus::BufferTooSmall)
-    );
-    assert!(short.iter().all(|&byte| byte == 0xEE));
-
-    // SAFETY: `handle` came from `new_decompressor` and is freed once.
-    unsafe { chunk_decompressor_free_c(handle) };
-}
-
-#[test]
-fn checked_decompress_rejects_each_null_pointer() {
-    let compressed = [0_u8; 4];
-    let dictionary = [0_u8; 4];
-    let key = [0_u8; 16];
-    let mut decompressed = [0_u8; 4];
-    let (comp, dict) = (compressed.as_ptr(), dictionary.as_ptr());
-    let out = decompressed.as_mut_ptr();
-
-    let calls = [
-        ("compressed data", ptr::null(), dict, key.as_ptr(), out),
-        ("dictionary", comp, ptr::null(), key.as_ptr(), out),
-        ("hash", comp, dict, ptr::null(), out),
-        ("output buffer", comp, dict, key.as_ptr(), ptr::null_mut()),
-    ];
-    for (what, comp, dict, key, out) in calls {
-        if !key.is_null() {
-            // SAFETY: one pointer is null, which the function checks before
-            // reading anything; the others point to live locals of the
-            // given lengths.
-            let status = unsafe {
-                decompress_chunk_checked_c_u64(comp, 4, dict, 4, 0, out, 4)
-            };
-            assert_null_argument(what, status);
-        }
-
-        // SAFETY: one pointer is null, which the function checks before
-        // reading anything; the others point to live locals of the given
-        // lengths, and `key` to 16 bytes.
-        let status = unsafe {
-            decompress_chunk_checked_c_u128(comp, 4, dict, 4, key, out, 4)
-        };
-        assert_null_argument(what, status);
-    }
 }
 
 #[test]
@@ -2223,164 +1572,6 @@ fn ffi_round_trip_u128_extracts_original_files() {
 }
 
 // Seeking
-
-const SEEK_HASHES_U64: [u64; 3] = [1, u64::MAX, 7];
-const SEEK_HASHES_U128: [u128; 3] = [1, u128::MAX, 7];
-
-/// The seek exports for one hash width, as a C host calls them.
-struct SeekApi<F, Handle> {
-    new: unsafe extern "C" fn(
-        *const FFIFileManifestParent<F>,
-        *mut *mut Handle,
-    ) -> FFIStatus,
-    seek: unsafe extern "C" fn(
-        *const Handle,
-        u64,
-        u64,
-        *mut *mut FFISeekInfoArray<F>,
-    ) -> FFIStatus,
-    free_array: unsafe extern "C" fn(*mut FFISeekInfoArray<F>),
-    free_handle: unsafe extern "C" fn(*mut Handle),
-}
-
-const SEEK_API_U64: SeekApi<u64, CheckedManifestU64> = SeekApi {
-    new: checked_manifest_new_u64,
-    seek: checked_manifest_seek_chunks_u64,
-    free_array: free_seek_chunks_u64,
-    free_handle: checked_manifest_free_u64,
-};
-
-const SEEK_API_U128: SeekApi<U128Bytes, CheckedManifestU128> = SeekApi {
-    new: checked_manifest_new_u128,
-    seek: checked_manifest_seek_chunks_u128,
-    free_array: free_seek_chunks_u128,
-    free_handle: checked_manifest_free_u128,
-};
-
-/// Makes a checked-manifest handle from `manifest`, which must succeed.
-///
-/// # Safety
-///
-/// `manifest.chunk_metadata` must point to `chunk_metadata_len` chunk
-/// records for the whole call.
-unsafe fn new_handle<F, Handle>(
-    api: &SeekApi<F, Handle>,
-    manifest: &FFIFileManifestParent<F>,
-) -> *mut Handle {
-    let mut handle = ptr::null_mut();
-    // SAFETY: `manifest` is a live reference whose chunk records the
-    // caller guarantees, and `handle` is a local.
-    let status = unsafe { (api.new)(manifest, &raw mut handle) };
-    assert_eq!(status_code(status), status_code(FFIStatus::StatusOk));
-    assert!(!handle.is_null());
-    handle
-}
-
-/// The first entry of `FILES` is a 4-byte chunk then a 3-byte chunk.
-fn assert_seek_matches_rust<F, H, Handle>(hashes: [H; 3], api: &SeekApi<F, Handle>)
-where
-    F: Copy + From<H>,
-    H: Copy + Debug + Eq + Hash + From<F>,
-{
-    let input = host_input::<H, F>(hashes);
-    let chunk_metadata = chunk_metadata(hashes, FILES[0].1);
-    let checked = CheckedManifest::new(FileManifestParent {
-        chunk_count: chunk_metadata.len() as u64,
-        chunk_metadata,
-    })
-    .unwrap();
-
-    // SAFETY: `input` owns the manifest's chunk records for the call.
-    let handle = unsafe { new_handle(api, &input.manifests[0]) };
-    // The handle keeps its own copy, so the host may free its manifest.
-    drop(input);
-
-    // Whole file, inside a chunk, across chunks, the last chunk, empty
-    // reads at the start and at the end.
-    for (offset, length) in [(0, 7), (1, 2), (3, 2), (4, 3), (0, 0), (7, 0)] {
-        let mut out = ptr::null_mut();
-        // SAFETY: `handle` is live and `out` is a local.
-        let status = unsafe { (api.seek)(handle, offset, length, &raw mut out) };
-        assert_eq!(status_code(status), status_code(FFIStatus::StatusOk));
-
-        // SAFETY: `out` came from the successful call above.
-        let array = unsafe { &*out };
-        // SAFETY: the library wrote `chunks_len` entries at `chunks`, which
-        // is non-null even for an empty result.
-        let ffi = unsafe { slice::from_raw_parts(array.chunks, array.chunks_len) };
-        let ffi: Vec<(H, u64, u64)> = ffi
-            .iter()
-            .map(|c| (H::from(c.hash), c.read_start, c.read_end))
-            .collect();
-        let rust: Vec<(H, u64, u64)> = checked
-            .seek_chunks(offset, length)
-            .unwrap()
-            .into_iter()
-            .map(|c| (c.hash, c.start_offset, c.end_offset))
-            .collect();
-        assert_eq!(ffi, rust, "{length} bytes at {offset}");
-
-        // SAFETY: `out` came from the call above and is freed once.
-        unsafe { (api.free_array)(out) };
-    }
-    // SAFETY: `handle` came from `new_handle` and is freed once.
-    unsafe { (api.free_handle)(handle) };
-}
-
-#[test]
-fn seek_chunks_u64_matches_rust_api() {
-    assert_seek_matches_rust::<u64, u64, _>(SEEK_HASHES_U64, &SEEK_API_U64);
-}
-
-#[test]
-fn seek_chunks_u128_matches_rust_api() {
-    assert_seek_matches_rust::<U128Bytes, u128, _>(SEEK_HASHES_U128, &SEEK_API_U128);
-}
-
-#[test]
-fn seek_chunks_rejects_a_read_past_the_end() {
-    let input = host_input::<u64, u64>(SEEK_HASHES_U64);
-    // SAFETY: `input` owns the manifest's chunk records for the call.
-    let handle = unsafe { new_handle(&SEEK_API_U64, &input.manifests[0]) };
-
-    for (offset, length) in [(5, 3), (8, 0), (u64::MAX, 2)] {
-        let mut out = ptr::null_mut();
-        // SAFETY: `handle` is live and `out` is a local.
-        let status = unsafe {
-            checked_manifest_seek_chunks_u64(handle, offset, length, &raw mut out)
-        };
-        assert_eq!(status_code(status), status_code(FFIStatus::SeekOutOfBounds));
-        assert!(out.is_null(), "nothing to free after {offset}+{length}");
-    }
-    // SAFETY: `handle` came from `new_handle` and is freed once.
-    unsafe { checked_manifest_free_u64(handle) };
-}
-
-/// A manifest the C host built with a gap between its chunks is refused
-/// when the handle is made, not read as if the gap weren't there.
-#[test]
-fn a_manifest_whose_chunks_do_not_lie_end_to_end_gets_no_handle() {
-    let chunks = [
-        FFISSAChunkMeta { hash: 1_u64, offset: 0, length: 4 },
-        FFISSAChunkMeta { hash: 2_u64, offset: 5, length: 4 },
-    ];
-    let manifest = FFIFileManifestParent {
-        chunk_metadata: chunks.as_ptr(),
-        chunk_metadata_len: chunks.len(),
-        chunk_metadata_cap: chunks.len(),
-    };
-    let mut handle = ptr::null_mut();
-
-    // SAFETY: `manifest` points at `chunks`, which outlive the call, and
-    // `handle` is a local.
-    let status = unsafe { checked_manifest_new_u64(&raw const manifest, &raw mut handle) };
-
-    assert_eq!(
-        status_code(status),
-        status_code(FFIStatus::ManifestDecodeError)
-    );
-    assert!(handle.is_null());
-}
 
 // Hashes passed to callbacks
 
@@ -2453,8 +1644,8 @@ fn ffi_verify_u64(
     veri_hash: &[u8; 64],
     get_chunks_cb: GetChunksFn<u64>,
 ) -> (i32, u64) {
-    let input = host_input::<u64, u64>(SEEK_HASHES_U64);
-    let host = VerifyHost::new(SEEK_HASHES_U64);
+    let input = host_input::<u64, u64>(HASHES_U64);
+    let host = VerifyHost::new(HASHES_U64);
     let args = VerifySingleFileArgsU64 {
         filename: input.name_ptrs[index],
         file_manifest_parent: &raw const input.manifests[index],
@@ -2477,8 +1668,8 @@ fn ffi_verify_u128(
     veri_hash: &[u8; 64],
     get_chunks_cb: GetChunksFn<u8>,
 ) -> (i32, u64) {
-    let input = host_input::<u128, U128Bytes>(SEEK_HASHES_U128);
-    let host = VerifyHost::new(SEEK_HASHES_U128);
+    let input = host_input::<u128, U128Bytes>(HASHES_U128);
+    let host = VerifyHost::new(HASHES_U128);
     let args = VerifySingleFileArgsU128 {
         filename: input.name_ptrs[index],
         file_manifest_parent: &raw const input.manifests[index],
@@ -2502,7 +1693,7 @@ const LEND_U128: GetChunksFn<u8> = lend_chunks_u128::<VerifyHost<u128>>;
 fn verify_single_file_accepts_the_right_hash() {
     for index in [0, 1, 2] {
         let (data, hash) = file_and_hash(index);
-        let ok = status_code(FFIStatus::StatusOk);
+        let ok = status_code(SsStatus::Ok);
         let len = data.len() as u64;
 
         assert_eq!(
@@ -2522,7 +1713,7 @@ fn verify_single_file_accepts_the_right_hash() {
 fn verify_single_file_rejects_the_wrong_hash() {
     let (_, mut hash) = file_and_hash(0);
     hash[63] ^= 1;
-    let mismatch = status_code(FFIStatus::VerificationHashMismatch);
+    let mismatch = status_code(SsStatus::VerificationFailed);
 
     assert_eq!(ffi_verify_u64(0, &hash, LEND_U64).0, mismatch);
     assert_eq!(ffi_verify_u128(0, &hash, LEND_U128).0, mismatch);
@@ -2531,8 +1722,8 @@ fn verify_single_file_rejects_the_wrong_hash() {
 #[test]
 fn verify_single_file_reports_a_failing_or_cancelling_callback() {
     let (_, hash) = file_and_hash(0);
-    let error = status_code(FFIStatus::CallbackError);
-    let cancelled = status_code(FFIStatus::StatusCancelled);
+    let error = status_code(SsStatus::CallbackError);
+    let cancelled = status_code(SsStatus::Cancelled);
 
     assert_eq!(ffi_verify_u64(0, &hash, chunks_fail::<u64>), (error, 0));
     assert_eq!(ffi_verify_u128(0, &hash, chunks_fail::<u8>), (error, 0));
@@ -2543,7 +1734,7 @@ fn verify_single_file_reports_a_failing_or_cancelling_callback() {
 #[test]
 fn verify_single_file_rejects_a_missing_chunk_array() {
     let (_, hash) = file_and_hash(0);
-    let error = status_code(FFIStatus::CallbackError);
+    let error = status_code(SsStatus::CallbackError);
 
     assert_eq!(ffi_verify_u64(0, &hash, chunks_missing::<u64>), (error, 0));
     assert_eq!(ffi_verify_u128(0, &hash, chunks_missing::<u8>), (error, 0));
@@ -2604,8 +1795,9 @@ unsafe extern "C" fn chunks_fail<T>(
     _hashes: *const T,
     _hashes_len: usize,
     _out_chunks: *mut FFIChunkDataArray,
-) -> FFICallbackStatus {
-    FFICallbackStatus::Error
+) -> i32 {
+    // Not one of the enum's values: any value but OK or CANCELLED fails.
+    1
 }
 
 unsafe extern "C" fn chunks_cancel<T>(
@@ -2613,8 +1805,8 @@ unsafe extern "C" fn chunks_cancel<T>(
     _hashes: *const T,
     _hashes_len: usize,
     _out_chunks: *mut FFIChunkDataArray,
-) -> FFICallbackStatus {
-    FFICallbackStatus::Cancelled
+) -> i32 {
+    SsCallbackStatus::Cancelled as i32
 }
 
 /// Runs `test_compression_u64` with `get_chunks_cb` over `host`.
@@ -2682,7 +1874,7 @@ fn test_compression_u64_matches_rust_api() {
         &host, &hashes, total, lend_chunks_u64::<ChunkHost<u64>>,
     );
 
-    assert_eq!(status, status_code(FFIStatus::StatusOk));
+    assert_eq!(status, status_code(SsStatus::Ok));
     assert_eq!(size, expected);
 }
 
@@ -2697,7 +1889,7 @@ fn test_compression_u128_matches_rust_api() {
         &host, &hashes, total, lend_chunks_u128::<ChunkHost<u128>>,
     );
 
-    assert_eq!(status, status_code(FFIStatus::StatusOk));
+    assert_eq!(status, status_code(SsStatus::Ok));
     assert_eq!(size, expected);
 }
 
@@ -2715,7 +1907,7 @@ fn ffi_estimate_empty(
 
 #[test]
 fn test_compression_reports_a_failing_callback() {
-    let error = status_code(FFIStatus::CallbackError);
+    let error = status_code(SsStatus::CallbackError);
     assert_eq!(
         ffi_estimate_empty(chunks_fail::<u64>, chunks_fail::<u8>),
         [error; 2]
@@ -2724,7 +1916,7 @@ fn test_compression_reports_a_failing_callback() {
 
 #[test]
 fn test_compression_reports_a_cancelling_callback() {
-    let cancelled = status_code(FFIStatus::StatusCancelled);
+    let cancelled = status_code(SsStatus::Cancelled);
     assert_eq!(
         ffi_estimate_empty(chunks_cancel::<u64>, chunks_cancel::<u8>),
         [cancelled; 2]
@@ -2733,7 +1925,7 @@ fn test_compression_reports_a_cancelling_callback() {
 
 #[test]
 fn test_compression_rejects_a_missing_chunk_array() {
-    let error = status_code(FFIStatus::CallbackError);
+    let error = status_code(SsStatus::CallbackError);
     assert_eq!(
         ffi_estimate_empty(chunks_missing::<u64>, chunks_missing::<u8>),
         [error; 2]
@@ -2751,14 +1943,14 @@ unsafe extern "C" fn write_nothing(
     _user_data: *mut c_void,
     _data: *const u8,
     _data_len: usize,
-) -> FFICallbackStatus {
-    FFICallbackStatus::Error
+) -> i32 {
+    SsCallbackStatus::Error as i32
 }
 
 extern "C" fn ignore_progress(_progress: FFIProgress, _user_data: *mut c_void) {}
 
-fn assert_ok(status: FFIStatus) {
-    assert_eq!(status_code(status), status_code(FFIStatus::StatusOk));
+fn assert_ok(status: SsStatus) {
+    assert_eq!(status_code(status), status_code(SsStatus::Ok));
 }
 
 /// Arguments for a u64 builder that's configured but never built, so its
@@ -2803,8 +1995,8 @@ fn unbuilt_builder_args_u128(
 
 #[test]
 fn a_u64_builder_can_be_configured_and_freed_without_building() {
-    let input = host_input::<u64, u64>(SEEK_HASHES_U64);
-    let hashes = SEEK_HASHES_U64;
+    let input = host_input::<u64, u64>(HASHES_U64);
+    let hashes = HASHES_U64;
     let args = unbuilt_builder_args_u64(&input, &hashes);
     let mut builder: *mut ArchiveBuilderU64 = ptr::null_mut();
 
@@ -2841,8 +2033,8 @@ fn a_u64_builder_can_be_configured_and_freed_without_building() {
 
 #[test]
 fn a_u128_builder_can_be_configured_and_freed_without_building() {
-    let input = host_input::<u128, U128Bytes>(SEEK_HASHES_U128);
-    let hashes: Vec<u8> = SEEK_HASHES_U128
+    let input = host_input::<u128, U128Bytes>(HASHES_U128);
+    let hashes: Vec<u8> = HASHES_U128
         .iter()
         .flat_map(|hash| hash.to_le_bytes())
         .collect();
@@ -2882,10 +2074,10 @@ fn a_u128_builder_can_be_configured_and_freed_without_building() {
 
 #[test]
 fn archive_builder_rejects_a_missing_chunk_array() {
-    let error = status_code(FFIStatus::CallbackError);
+    let error = status_code(SsStatus::CallbackError);
 
-    let input = host_input::<u64, u64>(SEEK_HASHES_U64);
-    let hashes = SEEK_HASHES_U64;
+    let input = host_input::<u64, u64>(HASHES_U64);
+    let hashes = HASHES_U64;
     let args = ArchiveBuilderArgsU64 {
         get_chunks_cb: chunks_missing::<u64>,
         ..unbuilt_builder_args_u64(&input, &hashes)
@@ -2903,8 +2095,8 @@ fn archive_builder_rejects_a_missing_chunk_array() {
     assert_eq!(status_code(status), error, "u64");
     assert!(comp.is_null());
 
-    let input = host_input::<u128, U128Bytes>(SEEK_HASHES_U128);
-    let hashes: Vec<u8> = SEEK_HASHES_U128
+    let input = host_input::<u128, U128Bytes>(HASHES_U128);
+    let hashes: Vec<u8> = HASHES_U128
         .iter()
         .flat_map(|hash| hash.to_le_bytes())
         .collect();
@@ -3007,10 +2199,10 @@ fn manifest_without_metadata<F>(len: usize) -> FFIFileManifestParent<F> {
     }
 }
 
-fn assert_null_argument(what: &str, status: FFIStatus) {
+fn assert_null_argument(what: &str, status: SsStatus) {
     assert_eq!(
         status_code(status),
-        status_code(FFIStatus::NullArgument),
+        status_code(SsStatus::NullArgument),
         "null {what}"
     );
 }
@@ -3018,7 +2210,7 @@ fn assert_null_argument(what: &str, status: FFIStatus) {
 /// Checks an export taking only an arguments struct: a null struct, then
 /// each row of `cases`, which has one field set to null.
 fn assert_args_rejected<A>(
-    export: unsafe extern "C" fn(*const A) -> FFIStatus,
+    export: unsafe extern "C" fn(*const A) -> SsStatus,
     cases: &[(&str, A)],
 ) {
     // SAFETY: the export checks the struct pointer before reading it.
@@ -3034,7 +2226,7 @@ fn assert_args_rejected<A>(
 /// Checks an export taking an arguments struct and an out-pointer: each of
 /// those null, then each row of `cases`, which has one field set to null.
 fn assert_args_and_out_rejected<A, O>(
-    export: unsafe extern "C" fn(*const A, *mut O) -> FFIStatus,
+    export: unsafe extern "C" fn(*const A, *mut O) -> SsStatus,
     valid: &A,
     cases: &[(&str, A)],
 ) {
@@ -3062,7 +2254,7 @@ fn assert_args_and_out_rejected<A, O>(
 /// Checks a builder setter with a null handle.
 fn assert_setter_rejects_null<B, V>(
     what: &str,
-    set: unsafe extern "C" fn(*mut B, V) -> FFIStatus,
+    set: unsafe extern "C" fn(*mut B, V) -> SsStatus,
     value: V,
 ) {
     // SAFETY: the setter checks the handle before using it.
@@ -3146,8 +2338,8 @@ fn process_file_in_memory_rejects_each_null_pointer() {
 
 #[test]
 fn verify_single_file_u64_rejects_each_null_pointer() {
-    let input = host_input::<u64, u64>(SEEK_HASHES_U64);
-    let host = VerifyHost::new(SEEK_HASHES_U64);
+    let input = host_input::<u64, u64>(HASHES_U64);
+    let host = VerifyHost::new(HASHES_U64);
     let (_, veri_hash) = file_and_hash(0);
     let args = VerifySingleFileArgsU64 {
         filename: input.name_ptrs[0],
@@ -3190,8 +2382,8 @@ fn verify_single_file_u64_rejects_each_null_pointer() {
 
 #[test]
 fn verify_single_file_u128_rejects_each_null_pointer() {
-    let input = host_input::<u128, U128Bytes>(SEEK_HASHES_U128);
-    let host = VerifyHost::new(SEEK_HASHES_U128);
+    let input = host_input::<u128, U128Bytes>(HASHES_U128);
+    let host = VerifyHost::new(HASHES_U128);
     let (_, veri_hash) = file_and_hash(0);
     let args = VerifySingleFileArgsU128 {
         filename: input.name_ptrs[0],
@@ -3234,7 +2426,7 @@ fn verify_single_file_u128_rejects_each_null_pointer() {
 
 #[test]
 fn test_compression_rejects_each_null_pointer() {
-    let hashes = SEEK_HASHES_U64;
+    let hashes = HASHES_U64;
     let args = TestCompressionArgsU64 {
         total_data_size: 12,
         sorted_hashes_array_ptr: hashes.as_ptr(),
@@ -3277,157 +2469,9 @@ fn test_compression_rejects_each_null_pointer() {
     );
 }
 
-fn assert_seek_rejects_null<F, Handle>(api: &SeekApi<F, Handle>, input: &HostInput<F>) {
-    let manifest = &raw const input.manifests[0];
-    let mut handle_slot = ptr::null_mut();
-
-    let calls = [
-        ("manifest", ptr::null(), &raw mut handle_slot),
-        ("out_handle", manifest, ptr::null_mut()),
-    ];
-    for (what, manifest, out) in calls {
-        // SAFETY: one pointer is null, which the function checks before
-        // using either; the other points into `input` or a local.
-        assert_null_argument(what, unsafe { (api.new)(manifest, out) });
-    }
-    for len in NULL_METADATA_LENGTHS {
-        let manifest = manifest_without_metadata::<F>(len);
-        // SAFETY: `manifest` and `handle_slot` are locals. The function
-        // rejects the null `chunk_metadata` before reading through it.
-        let status = unsafe { (api.new)(&raw const manifest, &raw mut handle_slot) };
-        assert_null_argument("chunk metadata", status);
-    }
-    assert!(handle_slot.is_null());
-
-    // SAFETY: `input` owns the manifest's chunk records for the call.
-    let handle = unsafe { new_handle(api, &input.manifests[0]) };
-    let mut out_slot = ptr::null_mut();
-    let calls = [
-        ("handle", ptr::null(), &raw mut out_slot),
-        ("out_ptr", handle.cast_const(), ptr::null_mut()),
-    ];
-    for (what, handle, out) in calls {
-        // SAFETY: one pointer is null, which the function checks before
-        // using either; the other is a live handle or a local.
-        assert_null_argument(what, unsafe { (api.seek)(handle, 0, 1, out) });
-    }
-    assert!(out_slot.is_null());
-
-    // SAFETY: `handle` came from `new_handle` and is freed once.
-    unsafe { (api.free_handle)(handle) };
-    // SAFETY: freeing null does nothing.
-    unsafe { (api.free_handle)(ptr::null_mut()) };
-}
-
-#[test]
-fn seek_chunks_rejects_each_null_pointer() {
-    assert_seek_rejects_null(&SEEK_API_U64, &host_input::<u64, u64>(SEEK_HASHES_U64));
-    assert_seek_rejects_null(
-        &SEEK_API_U128,
-        &host_input::<u128, U128Bytes>(SEEK_HASHES_U128),
-    );
-}
-
-#[test]
-fn lookup_chunk_location_rejects_each_null_pointer() {
-    let map: HashMap<u64, ChunkLocation> = HashMap::new();
-    let map = ptr::from_ref(&map).cast::<c_void>();
-    let key = [0_u8; 16];
-    let mut location = FFIChunkLocation { offset: 0, length: 0 };
-    let out = &raw mut location;
-
-    for (what, map, out) in [
-        ("map", ptr::null(), out),
-        ("location", map, ptr::null_mut()),
-    ] {
-        // SAFETY: one pointer is null, which the function checks before
-        // using either.
-        let status = unsafe { lookup_chunk_location_u64(map, 1, out) };
-        assert_null_argument(what, status);
-
-        // SAFETY: one of `map` and `out` is null, which the function checks
-        // before using either, and `key` is 16 readable bytes.
-        let status = unsafe {
-            lookup_chunk_location_u128(map, key.as_ptr(), out)
-        };
-        assert_null_argument(what, status);
-    }
-}
-
-#[test]
-fn chunk_decompressor_rejects_each_null_pointer() {
-    let mut handle = ptr::null_mut();
-    let dict = b"dict".as_ptr();
-    let calls = [
-        ("dictionary", ptr::null(), &raw mut handle),
-        ("out_handle", dict, ptr::null_mut()),
-    ];
-    for (what, dict, out) in calls {
-        // SAFETY: one pointer is null, which the function checks before
-        // using either; the other points to a live local or static.
-        assert_null_argument(what, unsafe { chunk_decompressor_new_c(dict, 4, out) });
-    }
-    assert!(handle.is_null());
-
-    // A null handle is refused before anything else is read; so is a null
-    // hash for the u128 export.
-    let compressed = [0_u8; 4];
-    let key = [0_u8; 16];
-    let mut decompressed = [0_u8; 4];
-    let (comp, out) = (compressed.as_ptr(), decompressed.as_mut_ptr());
-    // SAFETY: the handle is null, which the function checks before
-    // touching the other pointers, which point to live locals.
-    let status = unsafe {
-        chunk_decompressor_decompress_c(ptr::null_mut(), comp, 4, out, 4)
-    };
-    assert_null_argument("handle", status);
-    // SAFETY: as above.
-    let status = unsafe {
-        chunk_decompressor_decompress_checked_c_u64(ptr::null_mut(), comp, 4, 0, out, 4)
-    };
-    assert_null_argument("handle", status);
-    // SAFETY: as above, and `key` is 16 readable bytes.
-    let status = unsafe {
-        chunk_decompressor_decompress_checked_c_u128(
-            ptr::null_mut(), comp, 4, key.as_ptr(), out, 4
-        )
-    };
-    assert_null_argument("handle", status);
-    // SAFETY: the hash pointer is null, which the function checks first.
-    let status = unsafe {
-        chunk_decompressor_decompress_checked_c_u128(
-            ptr::null_mut(), comp, 4, ptr::null(), out, 4
-        )
-    };
-    assert_null_argument("hash", status);
-    // SAFETY: freeing null does nothing.
-    unsafe { chunk_decompressor_free_c(ptr::null_mut()) };
-}
-
-#[test]
-fn decompress_chunk_rejects_each_null_pointer() {
-    let compressed = [0_u8; 4];
-    let dictionary = [0_u8; 4];
-    let mut decompressed = [0_u8; 4];
-    let (comp, dict) = (compressed.as_ptr(), dictionary.as_ptr());
-    let out = decompressed.as_mut_ptr();
-
-    let calls = [
-        ("compressed data", ptr::null(), dict, out),
-        ("dictionary", comp, ptr::null(), out),
-        ("output buffer", comp, dict, ptr::null_mut()),
-    ];
-    for (what, comp, dict, out) in calls {
-        // SAFETY: one pointer is null, which the function checks before
-        // reading anything; the others point to 4 bytes in live locals.
-        let status = unsafe { decompress_chunk_c(comp, 4, dict, 4, out, 4) };
-        assert_null_argument(what, status);
-    }
-}
-
 #[test]
 fn serialize_rejects_each_null_pointer() {
-    let input = host_input::<u64, u64>(SEEK_HASHES_U64);
+    let input = host_input::<u64, u64>(HASHES_U64);
     let args = SerializeUncompressedDataArgsU64 {
         manifest_array_ptr: input.manifests.as_ptr(),
         filenames: input.name_ptrs.as_ptr(),
@@ -3448,7 +2492,7 @@ fn serialize_rejects_each_null_pointer() {
         ],
     );
 
-    let input = host_input::<u128, U128Bytes>(SEEK_HASHES_U128);
+    let input = host_input::<u128, U128Bytes>(HASHES_U128);
     let args = SerializeUncompressedDataArgsU128 {
         manifest_array_ptr: input.manifests.as_ptr(),
         filenames: input.name_ptrs.as_ptr(),
@@ -3473,13 +2517,13 @@ fn serialize_rejects_each_null_pointer() {
 #[test]
 fn serialize_rejects_null_chunk_metadata() {
     for len in NULL_METADATA_LENGTHS {
-        let mut input = host_input::<u64, u64>(SEEK_HASHES_U64);
+        let mut input = host_input::<u64, u64>(HASHES_U64);
         input.manifests[1] = manifest_without_metadata(len);
         let (status, out) = ffi_serialize_u64(&input, |_| {});
         assert_null_argument("chunk metadata", status);
         assert!(out.is_null());
 
-        let mut input = host_input::<u128, U128Bytes>(SEEK_HASHES_U128);
+        let mut input = host_input::<u128, U128Bytes>(HASHES_U128);
         input.manifests[1] = manifest_without_metadata(len);
         let (status, out) = ffi_serialize_u128(&input, |_| {});
         assert_null_argument("chunk metadata", status);
@@ -3490,14 +2534,14 @@ fn serialize_rejects_null_chunk_metadata() {
 #[test]
 fn build_ssmc_prefix_rejects_null_chunk_metadata() {
     for len in NULL_METADATA_LENGTHS {
-        let mut input = host_input::<u64, u64>(SEEK_HASHES_U64);
+        let mut input = host_input::<u64, u64>(HASHES_U64);
         input.manifests[1] = manifest_without_metadata(len);
         let (status, out) =
             ffi_build_prefix(build_ssmc_prefix_u64, &input, |_, _| {});
         assert_null_argument("chunk metadata", status);
         assert!(out.is_null());
 
-        let mut input = host_input::<u128, U128Bytes>(SEEK_HASHES_U128);
+        let mut input = host_input::<u128, U128Bytes>(HASHES_U128);
         input.manifests[1] = manifest_without_metadata(len);
         let (status, out) =
             ffi_build_prefix(build_ssmc_prefix_u128, &input, |_, _| {});
@@ -3508,8 +2552,8 @@ fn build_ssmc_prefix_rejects_null_chunk_metadata() {
 
 #[test]
 fn archive_builder_new_rejects_each_null_pointer() {
-    let input = host_input::<u64, u64>(SEEK_HASHES_U64);
-    let args = unbuilt_builder_args_u64(&input, &SEEK_HASHES_U64);
+    let input = host_input::<u64, u64>(HASHES_U64);
+    let args = unbuilt_builder_args_u64(&input, &HASHES_U64);
     assert_args_and_out_rejected(
         archive_builder_new_u64,
         &args,
@@ -3525,7 +2569,7 @@ fn archive_builder_new_rejects_each_null_pointer() {
         ],
     );
 
-    let input = host_input::<u128, U128Bytes>(SEEK_HASHES_U128);
+    let input = host_input::<u128, U128Bytes>(HASHES_U128);
     let hash_bytes = [0_u8; 16];
     let args = unbuilt_builder_args_u128(&input, &hash_bytes);
     assert_args_and_out_rejected(
@@ -3609,8 +2653,8 @@ fn archive_builder_setters_reject_a_null_handle() {
 
 #[test]
 fn archive_builder_build_rejects_each_null_pointer_and_keeps_the_builder() {
-    let input = host_input::<u64, u64>(SEEK_HASHES_U64);
-    let args = unbuilt_builder_args_u64(&input, &SEEK_HASHES_U64);
+    let input = host_input::<u64, u64>(HASHES_U64);
+    let args = unbuilt_builder_args_u64(&input, &HASHES_U64);
     let mut builder: *mut ArchiveBuilderU64 = ptr::null_mut();
     // SAFETY: `args` points into `input`, which outlives the builder, and
     // `builder` is a local.
@@ -3632,7 +2676,7 @@ fn archive_builder_build_rejects_each_null_pointer_and_keeps_the_builder() {
     // once, here. Miri reports a double free if the build did consume it.
     unsafe { archive_builder_free_u64(builder) };
 
-    let input = host_input::<u128, U128Bytes>(SEEK_HASHES_U128);
+    let input = host_input::<u128, U128Bytes>(HASHES_U128);
     let hash_bytes = [0_u8; 16];
     let args = unbuilt_builder_args_u128(&input, &hash_bytes);
     let mut builder: *mut ArchiveBuilderU128 = ptr::null_mut();
@@ -3661,22 +2705,12 @@ fn archive_builder_build_rejects_each_null_pointer_and_keeps_the_builder() {
 /// every exported free function must accept null.
 #[test]
 fn every_free_accepts_null() {
-    // SAFETY: `free_file_header` returns early on null.
-    unsafe { free_file_header(ptr::null_mut()) };
     // SAFETY: `free_ssmc_prefix` returns early on null.
     unsafe { free_ssmc_prefix(ptr::null_mut()) };
-    // SAFETY: `free_parsed_ssmc_u64` returns early on null.
-    unsafe { free_parsed_ssmc_u64(ptr::null_mut()) };
-    // SAFETY: `free_parsed_ssmc_u128` returns early on null.
-    unsafe { free_parsed_ssmc_u128(ptr::null_mut()) };
     // SAFETY: `free_serialized_output_u64` returns early on null.
     unsafe { free_serialized_output_u64(ptr::null_mut()) };
     // SAFETY: `free_serialized_output_u128` returns early on null.
     unsafe { free_serialized_output_u128(ptr::null_mut()) };
-    // SAFETY: `free_seek_chunks_u64` returns early for a null pointer.
-    unsafe { free_seek_chunks_u64(ptr::null_mut()) };
-    // SAFETY: `free_seek_chunks_u128` returns early for a null pointer.
-    unsafe { free_seek_chunks_u128(ptr::null_mut()) };
     // SAFETY: `archive_builder_free_u64` ignores a null pointer.
     unsafe { archive_builder_free_u64(ptr::null_mut()) };
     // SAFETY: `archive_builder_free_u128` ignores a null pointer.
@@ -3689,4 +2723,451 @@ fn every_free_accepts_null() {
     unsafe { free_processed_file_data_ffi(ptr::null_mut()) };
     // SAFETY: `archive_data_free` returns early on null.
     unsafe { archive_data_free(ptr::null_mut()) };
+}
+
+// Reading an archive through the handle
+
+/// Where an archive is opened from.
+#[derive(Clone, Copy, Debug)]
+enum Open {
+    Memory,
+    Reader,
+}
+
+/// The host side of a read callback: the archive's bytes, and the status
+/// to return from read number `fail_at` (from 0) on.
+struct ArchiveBytes {
+    bytes: Vec<u8>,
+    fail_at: Option<(usize, i32)>,
+    reads: AtomicUsize,
+    /// The most bytes one read has asked for.
+    largest_read: AtomicUsize,
+}
+
+impl ArchiveBytes {
+    fn new(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            fail_at: None,
+            reads: AtomicUsize::new(0),
+            largest_read: AtomicUsize::new(0),
+        }
+    }
+}
+
+unsafe extern "C" fn read_archive(
+    user_data: *mut c_void,
+    offset: u64,
+    buffer: *mut u8,
+    length: usize,
+) -> i32 {
+    // SAFETY: these tests pass an `ArchiveBytes` that outlives the archive.
+    let host = unsafe { &*user_data.cast::<ArchiveBytes>() };
+    let read = host.reads.fetch_add(1, Ordering::SeqCst);
+    host.largest_read.fetch_max(length, Ordering::SeqCst);
+    if let Some((at, status)) = host.fail_at
+        && read >= at
+    {
+        return status;
+    }
+    let bytes = usize::try_from(offset).ok()
+        .and_then(|start| host.bytes.get(start..start.checked_add(length)?));
+    let Some(bytes) = bytes else {
+        return SsCallbackStatus::Error as i32;
+    };
+    // SAFETY: the library passes a buffer of `length` writable bytes, and
+    // `bytes` is `length` bytes of the host's own.
+    unsafe { buffer.copy_from_nonoverlapping(bytes.as_ptr(), length) };
+    SsCallbackStatus::Ok as i32
+}
+
+/// An open archive, freed when dropped. It borrows what it was opened
+/// from.
+struct Opened<'a> {
+    archive: *mut SsmcArchive,
+    _source: PhantomData<&'a ()>,
+}
+
+impl Drop for Opened<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `archive` came from an open function, is freed once, here,
+        // and every reader of it borrowed `self`, so has been freed.
+        unsafe { ssmc_archive_free(self.archive) };
+    }
+}
+
+impl<'a> Opened<'a> {
+    fn memory(bytes: &'a [u8]) -> Result<Self, SsStatus> {
+        let mut archive = ptr::null_mut();
+        // SAFETY: `bytes` stays valid and unchanged while the handle, which
+        // borrows it, lives. `archive` is a local.
+        let status = unsafe {
+            ssmc_archive_open_memory(bytes.as_ptr(), bytes.len(), &raw mut archive)
+        };
+        Self::from(status, archive)
+    }
+
+    fn from_reader(host: &'a ArchiveBytes) -> Result<Self, SsStatus> {
+        let mut archive = ptr::null_mut();
+        // SAFETY: `read_archive` is thread-safe with an `ArchiveBytes`,
+        // which outlives the handle, which borrows it. `archive` is a local.
+        let status = unsafe {
+            ssmc_archive_open_reader(
+                Some(read_archive),
+                ptr::from_ref(host).cast_mut().cast(),
+                host.bytes.len() as u64,
+                &raw mut archive,
+            )
+        };
+        Self::from(status, archive)
+    }
+
+    fn open(how: Open, host: &'a ArchiveBytes) -> Result<Self, SsStatus> {
+        match how {
+            Open::Memory => Self::memory(&host.bytes),
+            Open::Reader => Self::from_reader(host),
+        }
+    }
+
+    fn from(status: SsStatus, archive: *mut SsmcArchive) -> Result<Self, SsStatus> {
+        match status {
+            SsStatus::Ok => Ok(Self { archive, _source: PhantomData }),
+            status => Err(status),
+        }
+    }
+
+    fn file_count(&self) -> usize {
+        let mut count = 0;
+        // SAFETY: the archive is open and `count` is a local.
+        let status = unsafe { ssmc_archive_file_count(self.archive, &raw mut count) };
+        assert_eq!(status, SsStatus::Ok);
+        count
+    }
+
+    fn name(&self, file: usize) -> Result<String, SsStatus> {
+        let mut name = ptr::null();
+        // SAFETY: the archive is open and `name` is a local.
+        match unsafe { ssmc_file_name(self.archive, file, &raw mut name) } {
+            // SAFETY: the library wrote a nul-terminated string the archive
+            // owns, and the archive is still open.
+            SsStatus::Ok => unsafe { CStr::from_ptr(name) }
+                .to_str()
+                .map(str::to_owned)
+                .map_err(|_not_utf8| SsStatus::InvalidName),
+            status => Err(status),
+        }
+    }
+
+    fn size(&self, file: usize) -> Result<u64, SsStatus> {
+        let mut size = 0;
+        // SAFETY: the archive is open and `size` is a local.
+        match unsafe { ssmc_file_size(self.archive, file, &raw mut size) } {
+            SsStatus::Ok => Ok(size),
+            status => Err(status),
+        }
+    }
+
+    /// File `file`'s bytes, through `ssmc_file_write`, with the write
+    /// callback answering `respond` to each call.
+    fn write_responding(&self, file: usize, respond: i32) -> Result<Vec<u8>, SsStatus> {
+        let mut sink = Sink { data: Vec::new(), respond };
+        // SAFETY: the archive is open, and `collect` is called on this
+        // thread with the local `sink`, which outlives the call.
+        let status = unsafe {
+            ssmc_file_write(
+                self.archive,
+                file,
+                Some(collect),
+                (&raw mut sink).cast(),
+                WORKER_COUNT,
+            )
+        };
+        match status {
+            SsStatus::Ok => Ok(sink.data),
+            status => Err(status),
+        }
+    }
+
+    fn write(&self, file: usize) -> Result<Vec<u8>, SsStatus> {
+        self.write_responding(file, SsCallbackStatus::Ok as i32)
+    }
+
+    fn reader(&self, file: usize) -> Result<FileReader<'_>, SsStatus> {
+        let mut reader = ptr::null_mut();
+        // SAFETY: the archive is open and outlives the reader, which
+        // borrows `self`. `reader` is a local.
+        match unsafe { ssmc_file_reader_open(self.archive, file, &raw mut reader) } {
+            SsStatus::Ok => Ok(FileReader { reader, _archive: PhantomData }),
+            status => Err(status),
+        }
+    }
+}
+
+/// What a write callback collects, and what it answers.
+struct Sink {
+    data: Vec<u8>,
+    respond: i32,
+}
+
+unsafe extern "C" fn collect(user_data: *mut c_void, data: *const u8, length: usize) -> i32 {
+    // SAFETY: these tests pass a `Sink`, used by nothing else during the
+    // call.
+    let sink = unsafe { &mut *user_data.cast::<Sink>() };
+    assert!(!data.is_null());
+    // SAFETY: the library passes `length` readable bytes.
+    sink.data.extend_from_slice(unsafe { slice::from_raw_parts(data, length) });
+    sink.respond
+}
+
+/// A reader of one file, freed when dropped.
+struct FileReader<'a> {
+    reader: *mut SsmcFileReader,
+    _archive: PhantomData<&'a Opened<'a>>,
+}
+
+impl Drop for FileReader<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `reader` came from `ssmc_file_reader_open`, is freed once,
+        // here, and its archive is still open: the reader borrows it.
+        unsafe { ssmc_file_reader_free(self.reader) };
+    }
+}
+
+impl FileReader<'_> {
+    /// `length` bytes from `offset`, read into an uninitialized buffer, as
+    /// one from C's `malloc` is.
+    fn read(&mut self, offset: u64, length: usize) -> Result<Vec<u8>, SsStatus> {
+        let mut buffer = Vec::with_capacity(length);
+        // SAFETY: the reader is open and used by this thread only, and
+        // `buffer` has room for `length` bytes, which nothing else uses.
+        let status = unsafe {
+            ssmc_file_reader_read(self.reader, offset, length, buffer.as_mut_ptr())
+        };
+        match status {
+            SsStatus::Ok => {
+                // SAFETY: the read succeeded, so it wrote all `length` bytes
+                // of the buffer's capacity.
+                unsafe { buffer.set_len(length) };
+                Ok(buffer)
+            }
+            status => Err(status),
+        }
+    }
+}
+
+/// `FILES` archived with the Rust API in both hash widths. The chunk index
+/// points at bytes that aren't zstd, so nothing here decodes a chunk and
+/// Miri can run it.
+fn listed_archives() -> [Vec<u8>; 2] {
+    [
+        rust_archive([1_u64, 2, 3], HASH_TYPE_XXH3_64),
+        rust_archive([1_u128, 2, 3], HASH_TYPE_XXH3_128),
+    ]
+}
+
+#[test]
+fn an_archive_opened_either_way_lists_its_files() {
+    for bytes in listed_archives() {
+        let host = ArchiveBytes::new(bytes);
+        for how in [Open::Memory, Open::Reader] {
+            let opened = Opened::open(how, &host).unwrap_or_else(|status| panic!("{how:?}: {status:?}"));
+            assert_eq!(opened.file_count(), 3, "{how:?}");
+            let files: Vec<(String, u64)> = (0..3)
+                .map(|file| (opened.name(file).unwrap(), opened.size(file).unwrap()))
+                .collect();
+            assert_eq!(
+                files,
+                [("a.bin".to_owned(), 9), ("b.bin".to_owned(), 7), ("c.bin".to_owned(), 0)],
+                "{how:?}"
+            );
+            assert_eq!(opened.name(3), Err(SsStatus::FileOutOfRange));
+            assert_eq!(opened.size(3), Err(SsStatus::FileOutOfRange));
+            assert!(matches!(opened.reader(3), Err(SsStatus::FileOutOfRange)));
+            assert_eq!(opened.write(3), Err(SsStatus::FileOutOfRange));
+
+            // Refused before the buffer is used or anything is read.
+            let mut reader = opened.reader(1).unwrap();
+            assert_eq!(reader.read(5, 3), Err(SsStatus::ReadOutOfRange));
+            assert_eq!(reader.read(u64::MAX, 2), Err(SsStatus::ReadOutOfRange));
+            assert_eq!(reader.read(7, 0), Ok(Vec::new()));
+            assert_eq!(opened.reader(2).unwrap().read(0, 0), Ok(Vec::new()));
+            // An empty file gets no write calls, so this callback's error
+            // never comes back.
+            let fail = SsCallbackStatus::Error as i32;
+            assert_eq!(opened.write_responding(2, fail), Ok(Vec::new()), "{how:?}");
+        }
+    }
+}
+
+#[test]
+fn a_damaged_or_cut_short_archive_is_refused_on_opening() {
+    let [bytes, _] = listed_archives();
+    let prefix_end = prefix_len(&bytes);
+
+    let cut = ArchiveBytes::new(bytes[..prefix_end - 1].to_vec());
+    for how in [Open::Memory, Open::Reader] {
+        let expected = match how {
+            // Parsing finds a section past the end of the bytes.
+            Open::Memory => SsStatus::InvalidArchive,
+            // Refused before the prefix is read.
+            Open::Reader => SsStatus::ArchiveTooLarge,
+        };
+        assert!(matches!(Opened::open(how, &cut), Err(status) if status == expected), "{how:?}");
+    }
+
+    let mut not_ssmc = bytes.clone();
+    not_ssmc[..8].copy_from_slice(b"NOTSSMC!");
+    let mut no_such_hash = rust_archive([1_u64, 2, 3], HASH_TYPE_XXH3_64);
+    no_such_hash[offset_of!(FileHeader, hash_type)] = 0xEE;
+    // A reader would allocate a chunk's stored length before reading it.
+    let stored_too_long = rust_archive_stored_as([1_u64, 2, 3], HASH_TYPE_XXH3_64, u32::MAX);
+    for (bytes, expected) in [
+        (not_ssmc, SsStatus::InvalidArchive),
+        (no_such_hash, SsStatus::UnsupportedHashType),
+        (stored_too_long, SsStatus::InvalidArchive),
+    ] {
+        let host = ArchiveBytes::new(bytes);
+        for how in [Open::Memory, Open::Reader] {
+            assert!(
+                matches!(Opened::open(how, &host), Err(status) if status == expected),
+                "{how:?}: expected {expected:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stored_data_past_the_end_of_the_archive_is_damaged_data() {
+    for bytes in listed_archives() {
+        // The metadata, without the stored chunks it points to.
+        let host = ArchiveBytes::new(bytes[..prefix_len(&bytes)].to_vec());
+        for how in [Open::Memory, Open::Reader] {
+            let opened = Opened::open(how, &host).unwrap();
+            assert_eq!(opened.reader(0).unwrap().read(0, 1), Err(SsStatus::DamagedData), "{how:?}");
+            // A write loads the dictionary into zstd, which is C, before it
+            // reads anything.
+            if !cfg!(miri) {
+                assert_eq!(opened.write(0), Err(SsStatus::DamagedData), "{how:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn opening_through_a_reader_reads_only_the_metadata() {
+    let [mut bytes, _] = listed_archives();
+    let metadata_end = prefix_len(&bytes);
+    // A data offset far past the metadata, as damage could leave it.
+    let header = parse_file_header(&bytes[..FileHeader::HEADER_SIZE as usize]).unwrap();
+    let at = header.format_data_offset as usize + offset_of!(SSMCFormatData, data_offset);
+    bytes.resize(metadata_end + 64 * 1024, 0);
+    let far = bytes.len() as u64;
+    bytes[at..at + 8].copy_from_slice(&far.to_le_bytes());
+
+    let host = ArchiveBytes::new(bytes);
+    Opened::from_reader(&host).unwrap();
+    assert!(host.largest_read.load(Ordering::SeqCst) <= metadata_end);
+}
+
+#[test]
+fn a_failing_or_cancelling_read_callback_stops_a_read_with_its_status() {
+    let [bytes, _] = listed_archives();
+    for (respond, expected) in [
+        (SsCallbackStatus::Cancelled as i32, SsStatus::Cancelled),
+        (SsCallbackStatus::Error as i32, SsStatus::CallbackError),
+        (7, SsStatus::CallbackError),
+    ] {
+        let opening = {
+            let host = ArchiveBytes::new(bytes.clone());
+            drop(Opened::from_reader(&host).unwrap());
+            host.reads.load(Ordering::SeqCst)
+        };
+        // The first read after opening fails, before any chunk is decoded.
+        let host = ArchiveBytes { fail_at: Some((opening, respond)), ..ArchiveBytes::new(bytes.clone()) };
+        let opened = Opened::from_reader(&host).unwrap();
+        assert_eq!(opened.reader(0).unwrap().read(0, 1), Err(expected), "{respond}");
+    }
+}
+
+#[test]
+fn a_null_archive_reader_out_pointer_or_buffer_is_refused() {
+    let [bytes, _] = listed_archives();
+    let opened = Opened::memory(&bytes).unwrap();
+    let mut out_archive = ptr::null_mut();
+    let mut count = 0;
+    let mut name = ptr::null();
+    let mut size = 0;
+    let mut out_reader = ptr::null_mut();
+    let mut byte = [0_u8; 1];
+
+    let reader = opened.reader(0).unwrap();
+    // Each call passes one null where a pointer is needed, which the
+    // library must refuse before using anything else.
+    let statuses = [
+        // SAFETY: a null `data`; `out_archive` is a local.
+        unsafe { ssmc_archive_open_memory(ptr::null(), 0, &raw mut out_archive) },
+        // SAFETY: a null `out_archive`; `bytes` is live.
+        unsafe { ssmc_archive_open_memory(bytes.as_ptr(), bytes.len(), ptr::null_mut()) },
+        // SAFETY: a null `read`; `out_archive` is a local.
+        unsafe { ssmc_archive_open_reader(None, ptr::null_mut(), 0, &raw mut out_archive) },
+        // SAFETY: a null `out_archive`, refused before `read` is called.
+        unsafe { ssmc_archive_open_reader(Some(read_archive), ptr::null_mut(), 0, ptr::null_mut()) },
+        // SAFETY: a null archive; `count` is a local.
+        unsafe { ssmc_archive_file_count(ptr::null(), &raw mut count) },
+        // SAFETY: a null `out_count`; the archive is open.
+        unsafe { ssmc_archive_file_count(opened.archive, ptr::null_mut()) },
+        // SAFETY: a null archive; `name` is a local.
+        unsafe { ssmc_file_name(ptr::null(), 0, &raw mut name) },
+        // SAFETY: a null `out_name`; the archive is open.
+        unsafe { ssmc_file_name(opened.archive, 0, ptr::null_mut()) },
+        // SAFETY: a null archive; `size` is a local.
+        unsafe { ssmc_file_size(ptr::null(), 0, &raw mut size) },
+        // SAFETY: a null `out_size`; the archive is open.
+        unsafe { ssmc_file_size(opened.archive, 0, ptr::null_mut()) },
+        // SAFETY: a null archive, refused before `collect` is called.
+        unsafe { ssmc_file_write(ptr::null(), 0, Some(collect), ptr::null_mut(), 1) },
+        // SAFETY: a null `write`; the archive is open.
+        unsafe { ssmc_file_write(opened.archive, 0, None, ptr::null_mut(), 1) },
+        // SAFETY: a null archive; `out_reader` is a local.
+        unsafe { ssmc_file_reader_open(ptr::null(), 0, &raw mut out_reader) },
+        // SAFETY: a null `out_reader`; the archive is open.
+        unsafe { ssmc_file_reader_open(opened.archive, 0, ptr::null_mut()) },
+        // SAFETY: a null reader; `byte` is a local.
+        unsafe { ssmc_file_reader_read(ptr::null_mut(), 0, 1, byte.as_mut_ptr()) },
+        // SAFETY: a null buffer; the reader is open and used by this thread only.
+        unsafe { ssmc_file_reader_read(reader.reader, 0, 1, ptr::null_mut()) },
+    ];
+    for (index, status) in statuses.into_iter().enumerate() {
+        assert_eq!(status, SsStatus::NullArgument, "call {index}");
+    }
+    assert!(out_archive.is_null() && out_reader.is_null());
+
+    drop(reader);
+    // SAFETY: `ssmc_archive_free` ignores a null pointer.
+    unsafe { ssmc_archive_free(ptr::null_mut()) };
+    // SAFETY: `ssmc_file_reader_free` ignores a null pointer.
+    unsafe { ssmc_file_reader_free(ptr::null_mut()) };
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "zstd is C code, which Miri can't run")]
+fn a_failing_or_cancelling_callback_stops_a_write_with_its_status() {
+    let files = round_trip_files();
+    let archive = ffi_round_trip_archive::<u64>(&files, |_| {});
+    let opening = {
+        let host = ArchiveBytes::new(archive.clone());
+        drop(Opened::from_reader(&host).unwrap());
+        host.reads.load(Ordering::SeqCst)
+    };
+    for (respond, expected) in [
+        (SsCallbackStatus::Cancelled as i32, SsStatus::Cancelled),
+        (7, SsStatus::CallbackError),
+    ] {
+        let opened = Opened::memory(&archive).unwrap();
+        assert_eq!(opened.write_responding(0, respond), Err(expected), "write {respond}");
+
+        let host = ArchiveBytes { fail_at: Some((opening, respond)), ..ArchiveBytes::new(archive.clone()) };
+        let opened = Opened::from_reader(&host).unwrap();
+        assert_eq!(opened.write(0), Err(expected), "read {respond}");
+    }
 }

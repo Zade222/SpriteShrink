@@ -7,12 +7,12 @@ use std::{
     ptr,
 };
 
-use sprite_shrink::{ChunkLocation, Hashable};
+use sprite_shrink::{ChunkLocation, Hashable, ffi::SsStatus};
 
 use crate::{
     ffi::{
         archive::{Parsed, SsmdArchive, Source},
-        status::{FfiError, SsmdStatus},
+        status::FfiError,
     },
     lib_error_handling::SpriteShrinkCDError,
     lib_structs::ParsedSSMD,
@@ -26,8 +26,8 @@ use crate::{
 /// at least one call: an empty file gets one with `length` 0 and `data`
 /// null. When a disc is written as one file, `file_index` is always 0.
 ///
-/// It returns `SSMD_CALLBACK_STATUS_OK` to go on, or another value to stop
-/// the write: `SSMD_CALLBACK_STATUS_CANCELLED` to cancel it, anything else
+/// It returns `SS_CALLBACK_STATUS_OK` to go on, or another value to stop
+/// the write: `SS_CALLBACK_STATUS_CANCELLED` to cancel it, anything else
 /// for an error. It's called on the thread that called `ssmd_disc_write`.
 //
 // `Option` so a null pointer from C is a `None` to check, not undefined
@@ -144,25 +144,25 @@ impl Write for FileSplitter {
 /// besides the calling thread, whatever the count.
 ///
 /// The disc is checked against the hash it was archived with only once all
-/// of it has been written. On any status but `SSMD_STATUS_OK`, the files
+/// of it has been written. On any status but `SS_STATUS_OK`, the files
 /// written so far are incomplete or wrong and should be deleted.
 ///
 /// # Returns
 ///
-/// * `SSMD_STATUS_OK`.
-/// * `SSMD_STATUS_NULL_ARGUMENT` if `archive` or `write` is null.
-/// * `SSMD_STATUS_DISC_OUT_OF_RANGE`.
-/// * `SSMD_STATUS_SPLIT_REQUIRED` with `split` false, for a disc that
+/// * `SS_STATUS_OK`.
+/// * `SS_STATUS_NULL_ARGUMENT` if `archive` or `write` is null.
+/// * `SS_STATUS_DISC_OUT_OF_RANGE`.
+/// * `SS_STATUS_SPLIT_REQUIRED` with `split` false, for a disc that
 ///   can only be written as its files (see `ssmd_disc_keeps_layout`).
 /// * With `split` true, before anything is written:
-///   `SSMD_STATUS_NO_FILE_LAYOUT` for a disc with no stored files,
-///   `SSMD_STATUS_INVALID_NAME` if a file's name can't be used (see
+///   `SS_STATUS_NO_FILE_LAYOUT` for a disc with no stored files,
+///   `SS_STATUS_INVALID_NAME` if a file's name can't be used (see
 ///   `ssmd_disc_file_name`) or two names differ only in case, and
-///   `SSMD_STATUS_DAMAGED_DATA` if the files' lengths don't add up to the
+///   `SS_STATUS_DAMAGED_DATA` if the files' lengths don't add up to the
 ///   disc's.
-/// * `SSMD_STATUS_CANCELLED` or `SSMD_STATUS_CALLBACK_ERROR` if `write`,
+/// * `SS_STATUS_CANCELLED` or `SS_STATUS_CALLBACK_ERROR` if `write`,
 ///   or the archive's read callback, returns that.
-/// * `SSMD_STATUS_DAMAGED_DATA` if the stored data doesn't rebuild the
+/// * `SS_STATUS_DAMAGED_DATA` if the stored data doesn't rebuild the
 ///   disc.
 ///
 /// # Safety
@@ -184,14 +184,14 @@ pub unsafe extern "C" fn ssmd_disc_write(
     write: SsmdWriteFn,
     user_data: *mut c_void,
     worker_count: usize,
-) -> SsmdStatus {
+) -> SsStatus {
     let Some(write) = write else {
-        return SsmdStatus::NullArgument;
+        return SsStatus::NullArgument;
     };
     // SAFETY: the caller guarantees a non-null `archive` is a live handle,
     // which nothing mutates; the reference ends with this call.
     let Some(archive) = (unsafe { archive.as_ref() }) else {
-        return SsmdStatus::NullArgument;
+        return SsStatus::NullArgument;
     };
     let info = match archive.disc(disc) {
         Ok(info) => info,
@@ -203,7 +203,7 @@ pub unsafe extern "C" fn ssmd_disc_write(
         }
         info.files.iter().map(|file| file.size).collect()
     } else if info.keeps_layout {
-        return SsmdStatus::SplitRequired;
+        return SsStatus::SplitRequired;
     } else {
         vec![info.size]
     };
@@ -218,7 +218,7 @@ pub unsafe extern "C" fn ssmd_disc_write(
         }
     };
     match written {
-        Ok(()) => SsmdStatus::Ok,
+        Ok(()) => SsStatus::Ok,
         Err(status) => status,
     }
 }
@@ -229,8 +229,8 @@ fn write_with<H: Hashable + Display>(
     disc: usize,
     splitter: FileSplitter,
     worker_count: usize,
-) -> Result<(), SsmdStatus> {
-    let manifest = parsed.disc_manifests.get(disc).ok_or(SsmdStatus::DiscOutOfRange)?;
+) -> Result<(), SsStatus> {
+    let manifest = parsed.disc_manifests.get(disc).ok_or(SsStatus::DiscOutOfRange)?;
     let read_stored = |location: ChunkLocation| {
         source.read(location.offset, location.compressed_length as usize)
     };
@@ -249,7 +249,7 @@ fn write_with<H: Hashable + Display>(
         |_| {},
     )?;
     let splitter = writer.into_inner()
-        .map_err(|err| SsmdStatus::from(SpriteShrinkCDError::Io(err.into_error())))?;
+        .map_err(|err| SsStatus::from(SpriteShrinkCDError::Io(err.into_error())))?;
     splitter.finish()?;
     Ok(())
 }
