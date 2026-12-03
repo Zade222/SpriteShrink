@@ -139,20 +139,26 @@ where
         manifests.push(manifest);
     }
 
-    let mut chunk_freq = ChunkMap::default();
+    let mut chunk_freq: ChunkMap<H, u32> = ChunkMap::default();
     for fmp in &manifests {
         for chunk in &fmp.chunk_metadata{
             *chunk_freq.entry(chunk.hash).or_insert(0) += 1;
         }
     }
 
-    let mut scored_manifests: Vec<(&FileManifestParent<H>, u32)> = manifests
+    /*A score is summed in u64: a file whose n chunks share one hash scores
+    n squared, which passes u32::MAX at 65,536 chunks (a 1 GiB run of zeros
+    at 16 KiB chunks). A count can't pass u32::MAX: that many chunks
+    wouldn't fit in memory.*/
+    let mut scored_manifests: Vec<(&FileManifestParent<H>, u64)> = manifests
         .iter()
         .map(|fmp| {
-            let score: u32 = fmp
+            let score: u64 = fmp
                 .chunk_metadata
                 .iter()
-                .map(|chunk| chunk_freq.get(&chunk.hash).copied().unwrap_or(0))
+                .map(|chunk| {
+                    u64::from(chunk_freq.get(&chunk.hash).copied().unwrap_or(0))
+                })
                 .sum();
             (fmp, score)
         }).collect();
@@ -385,6 +391,19 @@ mod tests {
         let data = serialize_uncompressed_data(&manifests);
 
         assert_eq!(data.sorted_hashes, [1, 2, 3, 10, 20, 21, 30, 31]);
+    }
+
+    #[test]
+    fn a_file_scoring_past_u32_max_is_still_laid_out_first() {
+        // a.bin is 65,536 copies of one chunk, as a long run of zeros
+        // would be, so it scores 65,536 squared, 2^32. The u32 score
+        // overflowed: a panic in debug builds, and in release a score of 0
+        // that put b.bin first.
+        let zeros = vec![(1, 10); 1 << 16];
+        let manifests = manifests(&[("a.bin", manifest(&zeros)), ("b.bin", manifest(&[(2, 10)]))]);
+        let data = serialize_uncompressed_data(&manifests);
+
+        assert_eq!(data.sorted_hashes, [1, 2]);
     }
 
     #[test]
