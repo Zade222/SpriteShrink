@@ -2,7 +2,7 @@ use std::{
     cmp::min, collections::{HashMap, HashSet},
     fmt::{Debug, Display},
     fs::{
-        self, File, read_to_string
+        self, File
     },
     hash::Hasher, io::{
         self, BufWriter, Read, Seek, SeekFrom, Write
@@ -335,7 +335,7 @@ where
             .map(|(run, _)| *run as u64)
             .sum();
 
-        let collection_id = collection_map.get(&title)
+        let collection_id = collection_map.get(&playlist_key(&title))
             .copied()
             .unwrap_or(NO_COLLECTION);
 
@@ -571,16 +571,18 @@ where
 
 
 /// Reads the M3U playlists among `file_paths` and returns the group each
-/// listed disc belongs to, by CUE file stem.
+/// listed disc belongs to, keyed by [`playlist_key`] of its CUE file stem.
 ///
 /// Each playlist that lists at least one entry gets the next group ID, from
-/// 0. Blank lines and `#` comments aren't entries. A playlist that can't be
-/// read as UTF-8 is skipped.
+/// 0. Blank lines and `#` comments aren't entries. Playlists are decoded
+/// lossily, as CUE sheets are: one saved as Shift-JIS or Windows-1252
+/// still groups the discs whose names are ASCII.
 ///
 /// # Errors
 ///
-/// Returns `CliError::TooManyPlaylists` for a playlist with entries after
-/// the 255th: the IDs left are taken by [`NO_COLLECTION`].
+/// - `CliError::PlaylistRead` for a playlist that can't be read.
+/// - `CliError::TooManyPlaylists` for a playlist with entries after the
+///   255th: the IDs left are taken by [`NO_COLLECTION`].
 fn playlist_groups(
     file_paths: &[PathBuf],
 ) -> Result<HashMap<String, u8>, CliError> {
@@ -588,30 +590,39 @@ fn playlist_groups(
     let mut next_id = 0u8;
 
     for path in file_paths {
-        if (has_extension(path, "m3u") || has_extension(path, "m3u8")) &&
-            let Ok(content) = read_to_string(path)
-        {
-            let stems: Vec<String> = content.lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty() && !line.starts_with('#'))
-                .filter_map(|line| Path::new(line).file_stem())
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .collect();
-
-            if stems.is_empty() {
-                continue;
-            }
-            if next_id == NO_COLLECTION {
-                return Err(CliError::TooManyPlaylists(path.clone()));
-            }
-            for stem in stems {
-                groups.insert(stem, next_id);
-            }
-            next_id += 1;
+        if !(has_extension(path, "m3u") || has_extension(path, "m3u8")) {
+            continue;
         }
+        let bytes = fs::read(path)
+            .map_err(|err| CliError::PlaylistRead(path.clone(), err))?;
+        let content = String::from_utf8_lossy(&bytes);
+        let keys: Vec<String> = content.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .filter_map(|line| Path::new(line).file_stem())
+            .map(|stem| playlist_key(&stem.to_string_lossy()))
+            .collect();
+
+        if keys.is_empty() {
+            continue;
+        }
+        if next_id == NO_COLLECTION {
+            return Err(CliError::TooManyPlaylists(path.clone()));
+        }
+        for key in keys {
+            groups.insert(key, next_id);
+        }
+        next_id += 1;
     }
 
     Ok(groups)
+}
+
+/// The key a disc's CUE file stem is grouped by: lowercase, so a playlist
+/// line `ONE.cue` groups the disc from `one.cue`, as Windows would open
+/// that file from the same line.
+fn playlist_key(stem: &str) -> String {
+    stem.to_lowercase()
 }
 
 /// Pairs each parsed CUE sheet with the folder of the CUE file it was parsed
@@ -1206,6 +1217,41 @@ mod tests {
         assert!(matches!(
             playlist_groups(&paths),
             Err(CliError::TooManyPlaylists(path)) if path == extra
+        ));
+    }
+
+    /*Stems were matched exactly, so this line didn't group one.cue,
+    though Windows opens one.cue from it.*/
+    #[test]
+    fn a_playlist_line_groups_its_disc_whatever_the_case() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let playlist = tmp.path().join("set.m3u");
+        fs::write(&playlist, "ONE.cue
+Two.CUE
+").unwrap();
+
+        let groups = playlist_groups(&[playlist]).unwrap();
+        assert_eq!(groups.get(&playlist_key("one")), Some(&0));
+        assert_eq!(groups.get(&playlist_key("two")), Some(&0));
+    }
+
+    /*A playlist that wasn't UTF-8, or couldn't be read, was skipped without
+    a word, and its discs weren't grouped.*/
+    #[test]
+    fn a_playlist_that_isnt_utf8_groups_its_discs_and_one_that_cant_be_read_is_an_error() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let shift_jis = tmp.path().join("set.m3u");
+        // A comment in Shift-JIS ("disc" in katakana), then an ASCII entry.
+        fs::write(&shift_jis, b"# \x83\x66\x83\x42\x83\x58\x83\x4e\ndisc.cue\n").unwrap();
+        let groups = playlist_groups(std::slice::from_ref(&shift_jis)).unwrap();
+        assert_eq!(groups.get(&playlist_key("disc")), Some(&0));
+
+        // A folder can't be read as a file, on every OS.
+        let unreadable = tmp.path().join("folder.m3u");
+        fs::create_dir(&unreadable).unwrap();
+        assert!(matches!(
+            playlist_groups(&[shift_jis, unreadable.clone()]),
+            Err(CliError::PlaylistRead(path, _)) if path == unreadable
         ));
     }
 }
