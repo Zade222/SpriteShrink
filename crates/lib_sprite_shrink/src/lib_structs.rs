@@ -608,9 +608,11 @@ impl<H> SeekMetadata<H> {
 ///   per file in the archive. The vector is sorted by filename and each
 ///   file’s `chunk_metadata` slice is sorted by the original byte offset,
 ///   making it easy to rebuild files during extraction.
-/// * `sorted_hashes` – The list of all unique chunk hashes, sorted in a
-///   deterministic order. The compression step writes the chunks in this
-///   order.
+/// * `sorted_hashes` – Every unique chunk hash, in the order
+///   [`chunk_layout_order`] gives. The compression step writes the chunks
+///   in this order.
+///
+/// [`chunk_layout_order`]: crate::chunk_layout_order
 #[derive(Debug)]
 pub struct SerializedData<H>{
     pub ser_file_manifest: Vec<FileManifestParent<H>>,

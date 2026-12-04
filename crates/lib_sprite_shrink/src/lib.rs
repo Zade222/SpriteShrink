@@ -48,5 +48,6 @@ pub use processing::{
 
 mod serialization;
 pub use serialization::{
-    build_ssmc_prefix, dashmap_values_to_vec, serialize_uncompressed_data
+    build_ssmc_prefix, chunk_layout_order, dashmap_values_to_vec,
+    serialize_uncompressed_data
 };

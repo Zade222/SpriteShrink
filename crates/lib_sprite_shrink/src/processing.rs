@@ -571,7 +571,7 @@ pub fn gen_zstd_opt_dict(
 /// 1.  If the total size of all unique chunks (`total_data_size`) is within
 ///     the 4 GB limit, all chunks are used.
 /// 2.  If the total size exceeds the limit, a representative subset of chunks
-///     is selected by stepping through the sorted list of hashes. This ensures
+///     is selected by stepping through the list of hashes. This ensures
 ///     the sample includes data from across the entire dataset while
 ///     respecting the size limit.
 ///
@@ -583,7 +583,8 @@ pub fn gen_zstd_opt_dict(
 ///
 /// # Arguments
 ///
-/// * `sorted_hashes`: A sorted slice of all unique chunk hashes to process.
+/// * `sorted_hashes`: Every unique chunk hash, in the order to write the
+///   chunks in.
 /// * `total_data_size`: The total combined size in bytes of all unique chunks.
 /// * `target_dictionary_size`: The size of the dictionary to be trained,
 ///   used to reserve space for the samples.
@@ -724,7 +725,8 @@ where
 ///
 /// # Arguments
 ///
-/// * `sorted_hashes`: A sorted slice of all unique chunk hashes to process.
+/// * `sorted_hashes`: Every unique chunk hash, in the order to write the
+///   chunks in.
 /// * `total_data_size`: The total combined size in bytes of all unique chunks.
 /// * `worker_count`: The number of threads to use for parallel compression.
 /// * `dictionary_size`: The target size for the temporary dictionary.

@@ -42,10 +42,11 @@ use sprite_shrink_cd::{
     FileSizeProvider, ExceptionRegistry, MultiBinStream,
     ReconstructionError, SectorDataProvider, SectorRegionStream,
     SectorMap, SectorType, SpriteShrinkCDError, SSMDPrefix, SSMDTocEntry,
+    SsmdChunkOrder,
     SubheaderRegistry, UserDataStream,
     analyze_cue_sheets, analyze_and_map_disc, build_ssmd_prefix,
     compress_audio_blocks, disc_files, resolve_file_sector_counts,
-    rle_encode_map,
+    rle_encode_map, ssmd_chunk_order,
     verify_disc_integrity
 };
 use xxhash_rust::xxh3::Xxh3;
@@ -432,6 +433,13 @@ where
     verification_bar.finish_with_message("Disc verification passed!");
     debug!("Disc verification passed!");
 
+    /*Store each disc's chunks in the order the disc uses them, so that
+    extracting a disc reads the archive mostly forward. Verification has
+    rebuilt every disc from its manifest, so the manifests name every chunk
+    a disc needs.*/
+    let SsmdChunkOrder { data: data_order, audio: audio_order } =
+        ssmd_chunk_order(&disc_manifests);
+
     //Compress audio
     let mut audio_block_index: Vec<(H, ChunkLocation)> = Vec::new();
 
@@ -446,8 +454,6 @@ where
     let audio_blob_size = Arc::new(AtomicU64::new(0));
 
     if audio_data_size > 0 {
-        let audio_chunk_hashes = audio_temp_cache.get_keys()?;
-
         let get_audio_data_for_lib = {
             let cb = Arc::clone(&audio_ret_cb);
             let lib_running_clone = Arc::clone(&running);
@@ -464,7 +470,7 @@ where
 
         let audio_bar = count_bar(
             show_progress,
-            audio_chunk_hashes.len() as u64,
+            audio_order.len() as u64,
             "Compressing audio blocks..."
         );
 
@@ -484,7 +490,7 @@ where
         };
 
         audio_block_index = compress_audio_blocks(
-            &audio_chunk_hashes,
+            &audio_order,
             get_audio_data_for_lib,
             tmp_audio_write_cb,
             process_threads
@@ -492,9 +498,11 @@ where
         audio_bar.finish_with_message("Audio compression complete.");
     }
 
+    //The audio is compressed, so its order isn't needed while the data is.
+    drop(audio_order);
+
     let final_audio_blob_size = audio_blob_size.load(Ordering::SeqCst);
 
-    let chunk_hashes = data_temp_cache.get_keys()?;
     let chunk_sum = data_temp_cache.get_tot_data_size();
 
     let get_chunk_data_for_lib = {
@@ -518,8 +526,9 @@ where
         Ok(())
     };
 
+    /*Moved in, so the builder frees the list when the build finishes.*/
     let mut comp_data_builder = ArchiveBuilder::new(
-        &chunk_hashes,
+        data_order,
         chunk_sum,
         get_chunk_data_for_lib,
         tmp_chunk_write_cb

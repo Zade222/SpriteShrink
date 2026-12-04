@@ -52,7 +52,10 @@ mod ecc;
 pub mod ffi;
 
 mod encode;
-pub use encode::{SSMDPrefix, build_ssmd_prefix};
+pub use encode::{
+    SSMDPrefix, SsmdChunkOrder,
+    build_ssmd_prefix, ssmd_chunk_order
+};
 
 mod flac;
 pub use flac::{
