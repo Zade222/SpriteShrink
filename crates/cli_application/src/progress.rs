@@ -57,41 +57,37 @@ pub fn count_bar(show: bool, total: u64, message: &'static str) -> ProgressBar {
 }
 
 /// One bar per read of the discs in optical analysis, drawn together. The
-/// discs are analysed in parallel and each goes through the three reads on
+/// discs are analysed in parallel and each goes through the two reads on
 /// its own, so at any time each read may have discs in it.
 #[derive(Clone, Debug)]
 pub struct AnalysisBars {
-    /// Reading each disc to hash it.
-    pub hashing: ProgressBar,
-    /// Reading each sector to find its type.
+    /// Reading each sector to hash the disc and find the sector's type.
     pub classifying: ProgressBar,
     /// Reading the sectors again to cut them into chunks.
     pub chunking: ProgressBar,
 }
 
 impl AnalysisBars {
-    /// Three bars of `total` bytes each, or hidden ones if `show` is false.
+    /// Two bars of `total` bytes each, or hidden ones if `show` is false.
     pub fn new(show: bool, total: u64) -> Self {
         let bars = Self {
-            hashing: byte_bar(show, total, "Hashing discs..."),
-            classifying: byte_bar(show, total, "Classifying sectors..."),
+            classifying: byte_bar(show, total, "Hashing and classifying sectors..."),
             chunking: byte_bar(show, total, "Chunking discs..."),
         };
         if show {
             /*The bars draw through the `MultiProgress` from here on; it
             can be dropped, as each bar keeps what it needs.*/
             let multi = MultiProgress::new();
-            for bar in [&bars.hashing, &bars.classifying, &bars.chunking] {
+            for bar in [&bars.classifying, &bars.chunking] {
                 multi.add(bar.clone());
             }
         }
         bars
     }
 
-    /// Finishes the three bars once every disc is analysed.
+    /// Finishes the two bars once every disc is analysed.
     pub fn finish(&self) {
-        self.hashing.finish_with_message("Discs hashed.");
-        self.classifying.finish_with_message("Sectors classified.");
+        self.classifying.finish_with_message("Sectors hashed and classified.");
         self.chunking.finish_with_message("Disc chunking complete.");
     }
 }

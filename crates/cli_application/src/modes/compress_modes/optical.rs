@@ -20,9 +20,10 @@ use bitcode::Encode;
 use dashmap::DashMap;
 use fastcdc::v2020::{StreamCDC, Normalization};
 use flume::bounded;
-use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+use rayon::iter::{
+    IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator
+};
 use serde::{Serialize};
-use sha2::{Digest};
 use sprite_shrink::Hashable;
 use tempfile::tempfile_in;
 use indicatif::ProgressBar;
@@ -36,11 +37,11 @@ use sprite_shrink::{
     ArchiveBuilder, ChunkLocation, HashType, check_entry_name,
 };
 use sprite_shrink_cd::{
-    NO_COLLECTION,
+    NO_COLLECTION, SECTOR_LEN,
     ContentBlock, CueSheet, DataChunkLayout, DiscManifest,
     FileSizeProvider, ExceptionRegistry, MultiBinStream,
-    ReconstructionError, SectorDataProvider, SectorRegionStream, SectorMap,
-    SectorType, SpriteShrinkCDError, SSMDPrefix, SSMDTocEntry,
+    ReconstructionError, SectorDataProvider, SectorRegionStream,
+    SectorMap, SectorType, SpriteShrinkCDError, SSMDPrefix, SSMDTocEntry,
     SubheaderRegistry, UserDataStream,
     analyze_cue_sheets, analyze_and_map_disc, build_ssmd_prefix,
     compress_audio_blocks, disc_files, resolve_file_sector_counts,
@@ -69,7 +70,6 @@ use crate::utils::{process_in_memory_check, set_priority};
 
 struct OptProcResult<H> {
     manifests: DashMap<String, DiscManifest<H>>,
-    veri_hashes: DashMap<String, [u8; 64]>,
     exception_index: Vec<u64>,
     exception_blob: Vec<u8>,
     subheader_table: Vec<[u8; 8]>
@@ -77,10 +77,6 @@ struct OptProcResult<H> {
 
 struct AppFileSizeProvider {
     base_dir: PathBuf,
-}
-
-struct AppSectorDataProvider<'a, R: io::Read + io::Seek> {
-    source_stream: &'a mut R,
 }
 
 impl FileSizeProvider for AppFileSizeProvider {
@@ -95,20 +91,74 @@ impl FileSizeProvider for AppFileSizeProvider {
     }
 }
 
-impl<'a, R: io::Read + io::Seek> SectorDataProvider for AppSectorDataProvider<'a, R> {
+/// Sectors read from a disc at a time while it's classified: just over
+/// 1 MiB.
+const READ_BLOCK_SECTORS: usize = 448;
+
+/// Reads a disc's sectors for `analyze_and_map_disc` a block at a time,
+/// hashing each block with XXH3-64 as it's read, so the disc is hashed and
+/// classified in one read of it. One read of a block replaces a seek and a
+/// read per sector.
+///
+/// `analyze_and_map_disc` reads every sector once, in order, from the
+/// first. A sector asked for out of order is an error, as the hash would
+/// otherwise be of the wrong bytes.
+struct HashingSectorReader<'a, R> {
+    source: &'a mut R,
+    hasher: Xxh3,
+    /// The block read last.
+    block: Vec<u8>,
+    /// Bytes of `block` already returned.
+    used: usize,
+    /// The sector the next call must ask for.
+    next_sector: u32,
+}
+
+impl<'a, R: Read> HashingSectorReader<'a, R> {
+    /// Reads `source` from where it is, which should be the disc's start.
+    fn new(source: &'a mut R) -> Self {
+        Self {
+            source,
+            hasher: Xxh3::new(),
+            block: Vec::with_capacity(READ_BLOCK_SECTORS * SECTOR_LEN),
+            used: 0,
+            next_sector: 0,
+        }
+    }
+
+    /// The XXH3-64 of the sectors read.
+    fn finish(self) -> u64 {
+        self.hasher.finish()
+    }
+}
+
+impl<R: Read> SectorDataProvider for HashingSectorReader<'_, R> {
     fn read_sector(
         &mut self,
         sector_index: u32
-    ) -> Result<[u8; 2352], std::io::Error> {
-        let start_byte = sector_index as u64 * 2352;
-
-        self.source_stream.seek(SeekFrom::Start(start_byte))?;
-
-        let mut sector_buffer = [0u8; 2352];
-
-        self.source_stream.read_exact(&mut sector_buffer)?;
-
-        Ok(sector_buffer)
+    ) -> Result<[u8; SECTOR_LEN], io::Error> {
+        if sector_index != self.next_sector {
+            return Err(io::Error::other(format!(
+                "sector {sector_index} was read out of order, after sector {}",
+                i64::from(self.next_sector) - 1
+            )));
+        }
+        if self.used == self.block.len() {
+            self.block.clear();
+            self.used = 0;
+            (&mut *self.source)
+                .take((READ_BLOCK_SECTORS * SECTOR_LEN) as u64)
+                .read_to_end(&mut self.block)?;
+            self.hasher.update(&self.block);
+        }
+        // A block shorter than a sector means the BIN ended early.
+        let bytes = self.block.get(self.used..self.used + SECTOR_LEN)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        let mut sector = [0u8; SECTOR_LEN];
+        sector.copy_from_slice(bytes);
+        self.used += SECTOR_LEN;
+        self.next_sector += 1;
+        Ok(sector)
     }
 }
 
@@ -118,8 +168,8 @@ impl<T: Read + Seek + Send> ReadSeekSend for T {}
 
 /// A disc's BIN data that advances a progress bar as it's read.
 ///
-/// The disc is read through several times (to hash it, to classify its
-/// sectors and to chunk them), each counted on its own bar. Each read adds
+/// The disc is read through twice (to hash it and classify its sectors,
+/// then to chunk them), each counted on its own bar. Each read adds
 /// exactly the disc's length to its bar, so the bars end at the total size
 /// of the discs: bytes read past the length (a sector read twice) aren't
 /// counted, and bytes a read skips are added when it ends.
@@ -254,11 +304,6 @@ where
         TempCache::<H>::new(data_cache_path, process_in_memory)?
     );
 
-    /*Stores the SHA-512 hash for each file.
-    The String is the file name and the array is the 512 bit hash as a 64 byte
-    array.*/
-    let veri_hashes: DashMap<String, [u8; 64]>;
-
     /*Numerical compression level pulled from the args.*/
     let level: i32 = args.compression_level as i32;
 
@@ -289,7 +334,6 @@ where
     analysis_bars.finish();
 
     let disc_manifiests = proc_result.manifests;
-    veri_hashes = proc_result.veri_hashes;
     let subheader_table = proc_result.subheader_table;
     let exception_index = proc_result.exception_index;
     let exception_blob = proc_result.exception_blob;
@@ -348,78 +392,42 @@ where
         disc_manifests.push(manifest);
     }
 
-    let archive_toc_arc = Arc::new(&archive_toc);
-
     let verification_bar = byte_bar(
         show_progress,
         archive_toc.iter().map(|toc| toc.uncompressed_size).sum(),
         "Verifying discs..."
     );
 
-    //This can be parallelized to accelerate the validation step.
-    for (i, manifest) in disc_manifests.iter().enumerate() {
-        let archive_toc_clone = archive_toc_arc.clone();
+    /*Each disc is verified on its own thread: rebuilding a disc and hashing
+    it runs on one thread, with two more threads fetching its chunks. As many
+    discs at once as --threads allows, or the available threads do.*/
+    let verify_threads = match process_threads {
+        0 => thread::available_parallelism()?.get(),
+        count => count,
+    }.min(disc_manifests.len()).max(1);
+    let verify_pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(verify_threads)
+        .build()
+        .map_err(|e| CliError::InternalError(
+            format!("Failed to create thread pool: {e}")))?;
 
-        let hashes_entry = veri_hashes
-            .get(&archive_toc_clone[i].filename.clone())
-            .ok_or_else(|| CliError::InternalError(format!(
-            "Verification hash missing for file: {}",
-            archive_toc_clone[i].filename.clone()
-        )))?;
-        let veri_hash = *hashes_entry.value();
-
-        let get_chunk_data_for_verify = {
-            let cb = Arc::clone(&chunk_ret_cb);
-            let verify_running_clone = Arc::clone(&running);
-            move |hashes: &[H]| -> Result<Vec<Vec<u8>>, CliError> {
-                if !verify_running_clone.load(Ordering::SeqCst) {
-                    return Err(CliError::Cancelled);
-                }
-                cb(hashes)
+    verify_pool.install(|| {
+        disc_manifests.par_iter().zip(archive_toc.par_iter()).try_for_each(
+            |(manifest, toc)| -> Result<(), CliError> {
+                verify_disc(
+                    manifest,
+                    &toc.filename,
+                    &exception_index,
+                    &exception_blob,
+                    &subheader_table,
+                    &chunk_ret_cb,
+                    &audio_ret_cb,
+                    &running,
+                    &verification_bar,
+                )
             }
-        };
-
-        let get_chunk_audio_for_verify = {
-            let cb = Arc::clone(&audio_ret_cb);
-            let verify_running_clone = Arc::clone(&running);
-            move |hashes: &[H]| -> Result<Vec<Vec<u8>>, CliError> {
-                if !verify_running_clone.load(Ordering::SeqCst) {
-                    return Err(CliError::Cancelled);
-                }
-                cb(hashes)
-            }
-        };
-
-        let result = verify_disc_integrity(
-            manifest,
-            &exception_index,
-            &exception_blob,
-            &subheader_table,
-            &veri_hash,
-            get_chunk_data_for_verify,
-            get_chunk_audio_for_verify,
-            |bytes| verification_bar.inc(bytes),
-        );
-
-        match result {
-            Ok(_) => {},
-            Err(SpriteShrinkCDError::Reconstruction(
-                ReconstructionError::HashMismatchError { orig_hash, calc_hash }
-            )) => {
-                eprintln!(
-                    "Integrity check failed for {}",
-                    archive_toc_clone[i].filename
-                );
-                eprintln!("Expected: {}", orig_hash);
-                eprintln!("Calculated: {}", calc_hash);
-
-                return Err(CliError::InternalError(
-                    "Disc verification failed".to_string()
-                ));
-            },
-            Err(e) => return Err(CliError::from(e)),
-        }
-    }
+        )
+    })?;
 
     verification_bar.finish_with_message("Disc verification passed!");
     debug!("Disc verification passed!");
@@ -569,6 +577,82 @@ where
     Ok(())
 }
 
+
+/// Rebuilds the disc `manifest` describes from the cached chunks and checks
+/// it against the XXH3-64 its manifest stores, which extraction checks too.
+///
+/// # Errors
+///
+/// - `CliError::InternalError` if the rebuilt disc doesn't match it. The
+///   hashes are printed first.
+/// - `CliError::Cancelled` if the run is cancelled.
+/// - Any other error from rebuilding the disc.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a separate part of the archive or the run; they're \
+              passed through to verify_disc_integrity"
+)]
+fn verify_disc<A, D, H>(
+    manifest: &DiscManifest<H>,
+    title: &str,
+    exception_index: &[u64],
+    exception_blob: &[u8],
+    subheader_table: &[[u8; 8]],
+    chunk_ret_cb: &Arc<D>,
+    audio_ret_cb: &Arc<A>,
+    running: &Arc<AtomicBool>,
+    verification_bar: &ProgressBar,
+) -> Result<(), CliError>
+where
+    A: Fn(&[H]) -> Result<Vec<Vec<u8>>, CliError> + Send + Sync + 'static,
+    D: Fn(&[H]) -> Result<Vec<Vec<u8>>, CliError> + Send + Sync + 'static,
+    H: Hashable,
+{
+    let result = verify_disc_integrity(
+        manifest,
+        exception_index,
+        exception_blob,
+        subheader_table,
+        cancellable(chunk_ret_cb, running),
+        cancellable(audio_ret_cb, running),
+        |bytes| verification_bar.inc(bytes),
+    );
+
+    match result {
+        Ok(()) => Ok(()),
+        Err(SpriteShrinkCDError::Reconstruction(
+            ReconstructionError::HashMismatchError { orig_hash, calc_hash }
+        )) => {
+            eprintln!("Integrity check failed for {title}");
+            eprintln!("Expected: {orig_hash}");
+            eprintln!("Calculated: {calc_hash}");
+
+            Err(CliError::InternalError(
+                "Disc verification failed".to_string()
+            ))
+        },
+        Err(e) => Err(CliError::from(e)),
+    }
+}
+
+/// `fetch`, checking for cancellation before each call, so a cancelled run
+/// stops verifying at the next batch of chunks.
+fn cancellable<F, H>(
+    fetch: &Arc<F>,
+    running: &Arc<AtomicBool>,
+) -> impl Fn(&[H]) -> Result<Vec<Vec<u8>>, CliError> + Send + Sync + 'static
+where
+    F: Fn(&[H]) -> Result<Vec<Vec<u8>>, CliError> + Send + Sync + 'static,
+{
+    let fetch = Arc::clone(fetch);
+    let running = Arc::clone(running);
+    move |hashes| {
+        if !running.load(Ordering::SeqCst) {
+            return Err(CliError::Cancelled);
+        }
+        fetch(hashes)
+    }
+}
 
 /// Reads the M3U playlists among `file_paths` and returns the group each
 /// listed disc belongs to, by CUE file stem.
@@ -760,11 +844,6 @@ where
         DiscManifest<H>
     >> = Arc::new(DashMap::new());
 
-    let shared_veri_hashes: Arc<
-        DashMap<String,
-        [u8; 64]
-    >> = Arc::new(DashMap::new());
-
     let shared_subheader_registry = Arc::new(SubheaderRegistry::default());
 
     let shared_exception_registry = Arc::new(ExceptionRegistry::default());
@@ -793,7 +872,6 @@ where
     };
 
     let worker_file_manifest = shared_disc_manifest.clone();
-    let worker_veri_hashes = shared_veri_hashes.clone();
     let worker_subheader_reg = shared_subheader_registry.clone();
     let worker_exception_reg = shared_exception_registry.clone();
 
@@ -815,11 +893,6 @@ where
                         &worker_exception_reg,
                         &worker_bars
                     )?;
-
-                    worker_veri_hashes.insert(
-                        dcd.title.clone(),
-                        dcd.verification_hash
-                    );
 
                     let dm = DiscManifest {
                         files: dcd.files,
@@ -903,10 +976,6 @@ where
         .map_err(|_| CliError::InternalError(
             "Failed to unwrap Arc for disc manifest".to_string()
         ))?;
-    let final_hashes = Arc::try_unwrap(shared_veri_hashes)
-        .map_err(|_| CliError::InternalError(
-            "Failed to unwrap Arc for verification hashes".to_string()
-        ))?;
 
     // The discs registered subheaders and exceptions in thread order.
     // Sorting both tables and renumbering every disc against them makes the
@@ -921,7 +990,6 @@ where
 
     Ok(OptProcResult {
             manifests: final_disc_man,
-            veri_hashes: final_hashes,
             exception_index: exception_table.index,
             exception_blob: exception_table.blob,
             subheader_table: subheader_table.entries
@@ -959,23 +1027,9 @@ where
         base_dir: base_dir.to_path_buf(),
     };
 
-    let mut sha_hasher = sha2::Sha512::new();
-    let mut xxh3_hasher = Xxh3::new();
-    let mut buffer = [0u8; 65536];
     source_stream.seek(SeekFrom::Start(0))?;
-    source_stream.start_read(&bars.hashing);
-    loop {
-        let count = source_stream.read(&mut buffer)?;
-        if count == 0 { break; }
-        sha_hasher.update(&buffer[..count]);
-        xxh3_hasher.update(&buffer[..count]);
-    }
-    source_stream.seek(SeekFrom::Start(0))?;
-
     source_stream.start_read(&bars.classifying);
-    let mut sector_provider = AppSectorDataProvider {
-        source_stream: &mut source_stream,
-    };
+    let mut sector_provider = HashingSectorReader::new(&mut source_stream);
 
     let sector_count = resolve_file_sector_counts(
         cue_sheet,
@@ -992,6 +1046,9 @@ where
         subheader_registry,
         exception_registry
     )?;
+    /*Classification read every sector, so this is the whole disc's hash.
+    Verification and extraction check the rebuilt disc against it.*/
+    let integrity_hash = sector_provider.finish();
 
     let sector_map = &sector_result.sector_map;
 
@@ -1134,8 +1191,7 @@ where
         data_stream_layout,
         disc_exception_index,
         subheader_index,
-        verification_hash: sha_hasher.finalize().into(),
-        integrity_hash: xxh3_hasher.finish()
+        integrity_hash,
     })
 }
 
@@ -1176,6 +1232,29 @@ mod tests {
             &[cue_file("first/one.cue"), cue_file("second/two.cue")],
         );
         assert!(matches!(result, Err(CliError::InternalError(_))));
+    }
+
+    /*The reader's hash is stored as the disc's, so it must cover every
+    byte, once, in order.*/
+    #[test]
+    fn the_sector_reader_hashes_the_disc_and_refuses_reads_out_of_order() {
+        // Two blocks and a part, so a block boundary is crossed.
+        let sectors = 2 * READ_BLOCK_SECTORS + 3;
+        let disc: Vec<u8> = (0..sectors * SECTOR_LEN)
+            .map(|i| u8::try_from(i % 253).unwrap())
+            .collect();
+        let mut source = io::Cursor::new(&disc);
+        let mut reader = HashingSectorReader::new(&mut source);
+        for (index, expected) in disc.chunks(SECTOR_LEN).enumerate() {
+            let sector = reader.read_sector(u32::try_from(index).unwrap()).unwrap();
+            assert_eq!(sector.as_slice(), expected, "sector {index}");
+        }
+        assert_eq!(reader.finish(), xxhash_rust::xxh3::xxh3_64(&disc));
+
+        let mut source = io::Cursor::new(&disc);
+        let mut reader = HashingSectorReader::new(&mut source);
+        reader.read_sector(0).unwrap();
+        reader.read_sector(2).unwrap_err();
     }
 
     /*Group IDs are a u8 and 255 means no group, so 255 playlists fit. The

@@ -1395,7 +1395,6 @@ dependencies = [
  "proptest",
  "regex",
  "serde",
- "sha2",
  "sprite_shrink",
  "sprite_shrink_test_support",
  "thiserror 2.0.12",
