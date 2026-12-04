@@ -197,6 +197,7 @@ SSMD uses a complex manifest to reconstruct CD sectors.
 *   **Streams vs Blocks:**
     *   **Data (Mode1/Mode2):** Stored as a deduplicated stream of chunks (`data_stream_layout`), reconstructed using the `chunk_index`.
     *   **Audio:** Stored as deduplicated blocks, each compressed with FLAC, referenced by `audio_block_map` and `enc_audio_index`. Each `ContentBlock` records its own sector count. The reference writer uses 16 sectors per block, with a shorter last block where a run of audio sectors ends.
+    *   **Storage order:** Readers find each chunk and block through its index, and must not rely on the order they are stored in. The reference writer stores each of the two blobs in the order the discs use them: it scores each disc by how many times its chunks (or blocks) are used across all discs, takes the discs from the highest score, and stores each chunk or block where it is first used. Extracting a disc then reads each blob mostly forward.
 
 ### 4.4. Size Limits
 

@@ -8,7 +8,7 @@ use bitcode::{Encode, encode};
 use sprite_shrink::{
     ALGORITHM_ZSTD,
     ChunkLocation, CompressionResult, FileHeader, SpriteShrinkError,
-    check_entry_name
+    check_entry_name, chunk_layout_order
 };
 
 use crate::{
@@ -131,4 +131,97 @@ where
     prefix.extend_from_slice(parts.exception_blob);
 
     Ok(prefix)
+}
+
+
+/// The order to store an SSMD archive's data chunks and audio blocks in,
+/// from [`ssmd_chunk_order`].
+///
+/// # Fields
+///
+/// * `data`: Every data chunk hash, once each. Pass it to
+///   `ArchiveBuilder::new`.
+/// * `audio`: Every audio block hash, once each. Pass it to
+///   [`compress_audio_blocks`].
+///
+/// [`compress_audio_blocks`]: crate::compress_audio_blocks
+#[derive(Debug, Default, Eq, PartialEq)]
+pub struct SsmdChunkOrder<H> {
+    pub data: Vec<H>,
+    pub audio: Vec<H>,
+}
+
+/// Orders the data chunks and audio blocks of `disc_manifests` for storage,
+/// as [`chunk_layout_order`] orders a default-mode archive's chunks: each
+/// disc's chunks lie in the order the disc uses them, and the most shared
+/// ones first.
+///
+/// Extraction reads a disc's data chunks in `data_stream_layout` order and
+/// its audio blocks in `audio_block_map` order, as two streams, so each
+/// region is ordered on its own. Exception data and subheaders are in the
+/// metadata, so their order doesn't affect reads.
+///
+/// # Arguments
+///
+/// * `disc_manifests`: One manifest per disc, in table of contents order,
+///   which breaks ties.
+#[must_use]
+pub fn ssmd_chunk_order<H>(disc_manifests: &[DiscManifest<H>]) -> SsmdChunkOrder<H>
+where
+    H: Copy + Eq + std::hash::Hash,
+{
+    SsmdChunkOrder {
+        data: chunk_layout_order(disc_manifests, |manifest| {
+            manifest.data_stream_layout.iter().map(|chunk| chunk.hash)
+        }),
+        audio: chunk_layout_order(disc_manifests, |manifest| {
+            manifest.audio_block_map.iter().map(|block| block.content_hash)
+        }),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ContentBlock, DataChunkLayout, RleSectorMap, SectorType};
+
+    /// A disc whose data stream uses `data` and whose audio uses `audio`,
+    /// in that order.
+    fn disc(data: &[u64], audio: &[u64]) -> DiscManifest<u64> {
+        DiscManifest {
+            files: Vec::new(),
+            lba_map: Vec::new(),
+            rle_sector_map: RleSectorMap { runs: Vec::new() },
+            audio_block_map: audio.iter().zip(0..).map(|(&hash, i)| ContentBlock {
+                start_sector: i * 16,
+                sector_count: 16,
+                content_hash: hash,
+                sector_type: SectorType::Audio,
+            }).collect(),
+            data_stream_layout: data.iter()
+                .map(|&hash| DataChunkLayout { hash, uncomp_len: 4096 })
+                .collect(),
+            subheader_index: Vec::new(),
+            disc_exception_index: Vec::new(),
+            integrity_hash: 0,
+        }
+    }
+
+    #[test]
+    fn each_region_is_stored_in_the_order_its_discs_use_it() {
+        // Data: chunk 1 is used three times, twice by the second disc, so
+        // that disc scores higher (8 to 5) and its chunks come first; the
+        // first disc adds only 5 and 4. Audio is scored on its own: the
+        // first disc uses the shared block 20 twice and scores higher (7
+        // to 4). Hash order would give [1, 2, 3, 4, 5] and [20, 21, 22].
+        let discs = [
+            disc(&[5, 1, 4], &[21, 20, 20]),
+            disc(&[1, 3, 1, 2], &[20, 22]),
+        ];
+        let order = ssmd_chunk_order(&discs);
+
+        assert_eq!(order.data, [1, 3, 2, 5, 4]);
+        assert_eq!(order.audio, [21, 20, 22]);
+    }
 }

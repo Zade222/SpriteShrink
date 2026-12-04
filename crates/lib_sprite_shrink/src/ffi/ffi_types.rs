@@ -857,7 +857,7 @@ pub enum FFIProgressType {
 /// * `ser_manifest_len`: The number of entries in the `ser_manifest_ptr`
 ///   array.
 /// * `sorted_hashes_ptr`: A pointer to a contiguous array of all unique chunk
-///   hashes, sorted in a deterministic order.
+///   hashes, in the order to write the chunks in.
 /// * `sorted_hashes_len`: The number of hashes in the `sorted_hashes_ptr`
 ///   array.
 ///
@@ -1384,7 +1384,7 @@ pub struct TestCompressionArgs<H> {
 ///
 /// * `total_data_size`: The total combined size in bytes of all unique chunks.
 /// * `sorted_hashes_array_ptr`: A pointer to a contiguous array of all unique
-///   `u64` chunk hashes, sorted in a deterministic order.
+///   `u64` chunk hashes, in the order to write the chunks in.
 /// * `sorted_hashes_len`: The number of hashes in the
 ///   `sorted_hashes_array_ptr` array.
 /// * `worker_count`: The number of threads to use for parallel compression.
@@ -1415,8 +1415,8 @@ pub type TestCompressionArgsU64 = TestCompressionArgs<u64>;
 ///
 /// * `total_data_size`: The total combined size in bytes of all unique chunks.
 /// * `sorted_hashes_array_ptr`: A pointer to a contiguous array of all unique
-///   `u128` chunk hashes, sorted in a deterministic order, represented on the
-///   FFI boundary as a [u8; 16] byte array.
+///   `u128` chunk hashes, in the order to write the chunks in, represented
+///   on the FFI boundary as a [u8; 16] byte array.
 /// * `sorted_hashes_len`: The number of hashes in the
 ///   `sorted_hashes_array_ptr` array.
 /// * `worker_count`: The number of threads to use for parallel compression.

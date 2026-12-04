@@ -16,7 +16,7 @@ use crate::lib_error_handling::SpriteShrinkError;
 use crate::parsing::check_entry_name;
 use crate::lib_structs::{
     ALGORITHM_ZSTD, SSMC_UID,
-    ChunkHasher, ChunkMap, ChunkSet, CompressionResult, FileHeader,
+    ChunkMap, CompressionResult, FileHeader,
     FileManifestParent, SerializedData, SSMCFormatData, SSMCTocEntry
 };
 
@@ -77,15 +77,9 @@ where
 ///     constituent chunks are sorted by their original byte offset. This is
 ///     critical for ensuring files can be correctly reconstructed during
 ///     extraction.
-/// 3.  **Optimizing Chunk Layout**: The physical layout of chunks in the data
-///     blob is optimized for fast extraction. This is achieved by:
-///     a. Analyzing how many times each unique chunk is used across all files.
-///     b. Scoring each file based on the frequency of its chunks. Files with
-///     more shared chunks receive higher scores.
-///     c. Building the final list of hashes (`sorted_hashes`) by processing
-///     files in descending order of their score. This places the most
-///     commonly shared data together at the start of the archive, reducing
-///     disk seek time during extraction.
+/// 3.  **Laying Out the Chunks**: `sorted_hashes` comes from
+///     [`chunk_layout_order`], so each file's chunks are stored in the order
+///     the file uses them, and the most shared ones first.
 ///
 /// # Arguments
 ///
@@ -139,10 +133,55 @@ where
         manifests.push(manifest);
     }
 
+    let sorted_hashes = chunk_layout_order(&manifests, |fmp| {
+        fmp.chunk_metadata.iter().map(|chunk| chunk.hash)
+    });
+
+    SerializedData {
+        ser_file_manifest: manifests,
+        archive_toc: toc,
+        sorted_hashes,
+    }
+}
+
+/// Orders chunk hashes for storage, so that each entry's chunks lie in the
+/// order the entry uses them and an entry reads mostly forward.
+///
+/// Each hash is counted once for every use in every entry. An entry scores
+/// the sum of its chunks' counts, so the entry sharing the most with the
+/// others scores highest. Entries are walked from the highest score, ties
+/// in the order given, and each hash is listed the first time it's used.
+/// The first entry's chunks are then stored in its own order; a later
+/// entry finds the chunks it shares where an earlier entry put them, and
+/// its other chunks in its own order after them.
+///
+/// # Arguments
+///
+/// * `entries`: The files or discs, in the order that breaks ties.
+/// * `hashes_of`: The chunk hashes of one entry, in the order the entry
+///   uses them, repeats included. Called up to three times per entry, and
+///   must give the same hashes each time.
+///
+/// # Returns
+///
+/// Every hash the entries use, once each, in the order to store the
+/// chunks in.
+#[must_use]
+pub fn chunk_layout_order<'a, T, H, F, I>(
+    entries: &'a [T],
+    hashes_of: F,
+) -> Vec<H>
+where
+    H: Copy + Eq + std::hash::Hash,
+    /*Tied to the slice's lifetime, so the iterator can borrow from the
+    entry it was given.*/
+    F: Fn(&'a T) -> I,
+    I: IntoIterator<Item = H>,
+{
     let mut chunk_freq: ChunkMap<H, u32> = ChunkMap::default();
-    for fmp in &manifests {
-        for chunk in &fmp.chunk_metadata{
-            *chunk_freq.entry(chunk.hash).or_insert(0) += 1;
+    for entry in entries {
+        for hash in hashes_of(entry) {
+            *chunk_freq.entry(hash).or_insert(0) += 1;
         }
     }
 
@@ -150,45 +189,43 @@ where
     n squared, which passes u32::MAX at 65,536 chunks (a 1 GiB run of zeros
     at 16 KiB chunks). A count can't pass u32::MAX: that many chunks
     wouldn't fit in memory.*/
-    let mut scored_manifests: Vec<(&FileManifestParent<H>, u64)> = manifests
+    let mut scored: Vec<(&'a T, u64)> = entries
         .iter()
-        .map(|fmp| {
-            let score: u64 = fmp
-                .chunk_metadata
-                .iter()
-                .map(|chunk| {
-                    u64::from(chunk_freq.get(&chunk.hash).copied().unwrap_or(0))
-                })
+        .map(|entry| {
+            let score: u64 = hashes_of(entry)
+                .into_iter()
+                .map(|hash| u64::from(chunk_freq.get(&hash).copied().unwrap_or(0)))
                 .sum();
-            (fmp, score)
+            (entry, score)
         }).collect();
 
-    /*Sorts the manifests in descending order of the score: Reverse flips
-    the key's ordering, so the highest score sorts first.*/
-    scored_manifests.sort_by_key(|&(_, score)| Reverse(score));
+    /*Sorts the entries in descending order of the score: Reverse flips
+    the key's ordering, so the highest score sorts first. The sort is
+    stable, so ties keep the order given.*/
+    scored.sort_by_key(|&(_, score)| Reverse(score));
 
-    //chunk_freq has one entry per hash the files use.
-    let mut sorted_hashes = Vec::with_capacity(chunk_freq.len());
-    let mut seen_hashes = ChunkSet::with_capacity_and_hasher(
-        chunk_freq.len(),
-        ChunkHasher::default()
-    );
+    /*chunk_freq has one entry per hash the entries use, and every count is
+    at least 1, so a count set to 0 marks a hash already listed. The value
+    is changed rather than the key removed: removing leaves markers in the
+    table that slow later lookups.*/
+    let unique = chunk_freq.len();
+    let mut order = Vec::with_capacity(unique);
 
-    /*Store the order of the chunks in order of the file with the most shared
-    chunks to the least.*/
-    for (fmp, _score) in scored_manifests {
-        for chunk in &fmp.chunk_metadata{
-            if seen_hashes.insert(chunk.hash){
-                sorted_hashes.push(chunk.hash);
+    'entries: for (entry, _score) in scored {
+        for hash in hashes_of(entry) {
+            if let Some(count) = chunk_freq.get_mut(&hash) && *count != 0 {
+                *count = 0;
+                order.push(hash);
+                /*Every hash is listed; the entries left can only repeat
+                them.*/
+                if order.len() == unique {
+                    break 'entries;
+                }
             }
         }
     }
 
-    SerializedData {
-        ser_file_manifest: manifests,
-        archive_toc: toc,
-        sorted_hashes,
-    }
+    order
 }
 
 /// Builds every byte of an SSMC archive that comes before the compressed

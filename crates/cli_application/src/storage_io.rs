@@ -946,28 +946,6 @@ impl<H: Copy + Display + Eq + Hash + Ord + Send + Sync + 'static> TempCache<H> {
         }
     }
 
-    pub fn get_keys(&self) -> Result<Vec<H>, CliError> {
-        let backend_guard = self.backend.lock().unwrap();
-
-        let mut keys: Vec<H> = match &*backend_guard {
-            CacheBackend::InMemory{map, ..} => {
-                map.iter()
-                .map(|entry| *entry.key())
-                .collect()
-            }
-            CacheBackend::OnDisk {location_map, ..} => {
-                location_map
-                    .keys()
-                    .cloned()
-                    .collect()
-            }
-        };
-
-        keys.sort();
-
-        Ok(keys)
-    }
-
     pub fn get_tot_data_size(&self) -> u64 {
         let backend_guard = self.backend.lock().unwrap();
 
@@ -1309,7 +1287,6 @@ mod tests {
                 [b"c".to_vec(), b"aaa".to_vec(), b"bb".to_vec()],
                 "in memory: {use_in_memory}"
             );
-            assert_eq!(cache.get_keys().unwrap(), [1, 2, 3]);
             assert_eq!(cache.get_tot_data_size(), 6);
             assert!(matches!(
                 cache.get_chunks(&[4]),
