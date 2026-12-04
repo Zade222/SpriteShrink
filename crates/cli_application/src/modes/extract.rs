@@ -59,13 +59,13 @@ const DISC_WRITE_BUFFER_SIZE: usize = 2048 * 2352;
 
 /// What extracting one archive entry writes, checked by [`check_plan`]
 /// before anything is written.
-struct EntryPlan {
+pub(super) struct EntryPlan {
     /// The entry's number, from 1, as `-l` and `-e` show it.
     number: usize,
     /// The names of the files it writes in the output folder.
     names: Vec<String>,
     /// The bytes it writes, from its manifest.
-    size: u64,
+    pub(super) size: u64,
     /// Whether it's a disc written as its original files, whose names
     /// come from its CUE sheet rather than the table of contents.
     split: bool,
@@ -80,7 +80,7 @@ impl EntryPlan {
     ///
     /// Returns `CliError::DataIntegrity` if `size` isn't `listed`: the
     /// archive contradicts itself, so it's damaged.
-    fn new(
+    pub(super) fn new(
         index: usize,
         names: Vec<String>,
         size: u64,
@@ -374,7 +374,7 @@ where
 ///
 /// Returns `CliError::InvalidRomIndex` if the archive has no entry
 /// `index`.
-fn ssmc_entry<'a, H>(
+pub(super) fn ssmc_entry<'a, H>(
     manifests: &'a [CheckedManifest<H>],
     toc: &'a [SSMCTocEntry],
     index: usize,
@@ -386,6 +386,75 @@ fn ssmc_entry<'a, H>(
             "ROM index {} is out of bounds.",
             index + 1
         )))
+}
+
+/// Decodes the file `fmp` describes from an SSMC archive and passes its
+/// bytes to `write` in order. Each chunk is checked against its stored hash
+/// as it's decoded, on `worker_count` threads (0 uses every core).
+///
+/// # Errors
+///
+/// Returns `write`'s error as it was raised; `CliError::Cancelled` once
+/// `running` is false; `CliError::InternalError` for a chunk missing from
+/// the chunk index; or `CliError::SpriteShrinkError` if a chunk doesn't
+/// decompress, or doesn't decompress to the bytes its hash says, or if a
+/// decoding thread can't be started or panics.
+pub(super) fn decode_ssmc_file<H>(
+    archive: &ArchiveFile,
+    prefix: &ParsedSSMC<H>,
+    fmp: &FileManifestParent<H>,
+    worker_count: usize,
+    running: &AtomicBool,
+    mut write: impl FnMut(&[u8]) -> Result<(), CliError>,
+) -> Result<(), CliError>
+where
+    H: Hashable + Display + Eq + Hash,
+{
+    /*The library passes on a callback's error as its message only. Keep
+    the error itself, so the user sees it as it was raised (an I/O error
+    stays an I/O error).*/
+    let callback_error = Cell::new(None);
+    let keep = |e: CliError| {
+        let stand_in = if e.is_cancelled() {
+            CliError::Cancelled
+        } else {
+            CliError::InternalError(e.to_string())
+        };
+        callback_error.set(Some(e));
+        stand_in
+    };
+
+    let read_chunks = |chunks: &[SSAChunkMeta<H>]| {
+        if !running.load(Ordering::SeqCst) {
+            return Err(keep(CliError::Cancelled));
+        }
+
+        chunks.iter().map(|scm| {
+            let location = prefix.chunk_index.get(&scm.hash)
+                .ok_or_else(|| CliError::InternalError(format!(
+                    "Decompression failed: Missing chunk with hash {}",
+                    scm.hash
+                )))?;
+
+            //The chunk index already holds absolute file offsets.
+            archive.read(location.offset, location.compressed_length as usize)
+        }).collect::<Result<_, _>>().map_err(keep)
+    };
+
+    let write_chunk = |data: &[u8]| {
+        if !running.load(Ordering::SeqCst) {
+            return Err(keep(CliError::Cancelled));
+        }
+        write(data).map_err(keep)
+    };
+
+    decompress_chunks_with(
+        worker_count,
+        &prefix.dictionary,
+        &fmp.chunk_metadata,
+        read_chunks,
+        write_chunk,
+    ).map_err(|e| callback_error.take().unwrap_or_else(|| CliError::from(e)))
 }
 
 /// Generic implementation of the file extraction process.
@@ -466,13 +535,7 @@ where
         for<'de> Deserialize<'de> +
         for<'de> Decode<'de>,
 {
-    let ParsedSSMC {
-        toc,
-        manifests: file_manifest,
-        dictionary,
-        chunk_index,
-        ..
-    } = prefix;
+    let ParsedSSMC { toc, manifests: file_manifest, .. } = prefix;
 
     let existing = ExistingFile::from_force(args.force);
     let plans = rom_indices
@@ -517,58 +580,11 @@ where
         partial file.*/
         let buffer_size = FILE_WRITE_BUFFER_SIZE;
         write_via_temp(&final_output_path, existing, buffer_size, |writer| {
-            /*The library passes on a callback's error as its message only.
-            Keep the error itself, so the user sees it as it was raised (an
-            I/O error stays an I/O error).*/
-            let callback_error = Cell::new(None);
-            let keep = |e: CliError| {
-                let stand_in = if e.is_cancelled() {
-                    CliError::Cancelled
-                } else {
-                    CliError::InternalError(e.to_string())
-                };
-                callback_error.set(Some(e));
-                stand_in
-            };
-
-            let read_chunks = |chunks: &[SSAChunkMeta<H>]| {
-                if !running.load(Ordering::SeqCst) {
-                    return Err(keep(CliError::Cancelled));
-                }
-
-                chunks.iter().map(|scm| {
-                    let location = chunk_index.get(&scm.hash)
-                        .ok_or_else(|| CliError::InternalError(format!(
-                            "Decompression failed: Missing chunk with hash \
-                            {}",
-                            scm.hash
-                        )))?;
-
-                    //The chunk index already holds absolute file offsets.
-                    archive.read(
-                        location.offset,
-                        location.compressed_length as usize
-                    )
-                }).collect::<Result<_, _>>().map_err(keep)
-            };
-
-            let write_chunk = |data: &[u8]| {
-                if !running.load(Ordering::SeqCst) {
-                    return Err(keep(CliError::Cancelled));
-                }
-                writer.write_all(data).map_err(|e| keep(e.into()))?;
+            decode_ssmc_file(&archive, prefix, fmp, worker_count, &running, |data| {
+                writer.write_all(data)?;
                 bar.inc(data.len() as u64);
                 Ok(())
-            };
-
-            decompress_chunks_with(
-                worker_count,
-                dictionary,
-                &fmp.chunk_metadata,
-                read_chunks,
-                write_chunk,
-            ).map_err(|e| callback_error.take()
-                .unwrap_or_else(|| CliError::from(e)))
+            })
         })?;
 
         debug!("{} extracted successfully", entry.filename);
@@ -578,6 +594,33 @@ where
     Ok(())
 }
 
+
+/// Disc `index` (from 0) of an SSMD archive: its manifest and its table
+/// of contents entry.
+///
+/// # Errors
+///
+/// Returns `CliError::InvalidRomIndex` if the archive has no disc `index`.
+pub(super) fn ssmd_entry<'a, H>(
+    manifests: &'a [DiscManifest<H>],
+    toc: &'a [SSMDTocEntry],
+    index: usize,
+) -> Result<(&'a DiscManifest<H>, &'a SSMDTocEntry), CliError> {
+    manifests.get(index).zip(toc.get(index)).ok_or_else(|| {
+        CliError::InvalidRomIndex(format!(
+            "Disc index {} is out of bounds.",
+            index + 1
+        ))
+    })
+}
+
+/// The bytes a disc rebuilds to, from its manifest's sector count.
+pub(super) fn disc_size<H>(manifest: &DiscManifest<H>) -> u64 {
+    let sectors = manifest.rle_sector_map.runs.iter().fold(0_u64, |total, run| {
+        total.saturating_add(run.0.into())
+    });
+    sectors.saturating_mul(2352)
+}
 
 fn extract_ssmd_data<H> (
     file_path: &Path,
@@ -607,23 +650,13 @@ where
         ..
     } = prefix;
 
-    let disc_entry = |index: usize| {
-        disc_manifests.get(index).zip(toc.get(index)).ok_or_else(|| {
-            CliError::InvalidRomIndex(format!(
-                "Disc index {} is out of bounds.",
-                index + 1
-            ))
-        })
-    };
+    let disc_entry = |index: usize| ssmd_entry(&disc_manifests, &toc, index);
     let existing = ExistingFile::from_force(args.force);
     let mut plans = Vec::with_capacity(disc_indices.len());
     let mut layouts = Vec::with_capacity(disc_indices.len());
     for &index in disc_indices {
         let (dm, entry) = disc_entry(index)?;
-        let sectors = dm.rle_sector_map.runs.iter().fold(0_u64, |total, run| {
-            total.saturating_add(run.0.into())
-        });
-        let size = sectors.saturating_mul(2352);
+        let size = disc_size(dm);
         let (parts, split) = disc_parts(dm, entry, size, args.split_bins)?;
         let mut names: Vec<String> =
             parts.iter().map(|(name, _)| name.clone()).collect();

@@ -164,6 +164,13 @@ SpriteShrink is a command-line interface (CLI) tool. All interactions are done v
     ./sprite_shrink -i ./output/my_collection.ssmc -o ./extracted_files/ -e 1,3
     ```
 
+* **Verify an Archive**:
+    Check that an archive is undamaged, for example after copying it, without extracting it:
+
+    ```bash
+    ./sprite_shrink -i ./output/my_collection.ssmc -v
+    ```
+
 ---
 
 ## Command-Line Arguments
@@ -177,6 +184,7 @@ Here's a quick reference for the main arguments:
 | `-l`       | `--list`              | Activates file list mode. Lists archive contents in a plain text table. Used with `-i` (input archive).| N/A           |
 | `-m`       | `--metadata`          | Activates metadata mode. Lists archive contents in json format. Used with -i (input archive).| `false`       |
 | `-e`       | `--extract`           | Specifies file indices to extract (e.g., `1,3,5-7`). Requires `-o` and `-i`.             | N/A           |
+| `-v`       | `--verify`            | Activates verify mode. Decodes every entry in an archive given with `-i` and checks it against the archive's stored hashes, writing nothing. Can't be used with `-o`, `-l`, `-m` or `-e`. | `false`       |
 |            | `--compression-level` | Sets the numerical compression level for the zstd algorithm.                             | `19`          |
 | `-w`       | `--window`            | Hashing algorithm window size (e.g., "2KB", "4KB"). Recommended: 2KB.                    | `2KB`         |
 | `-d`       | `--dictionary`        | Compression algorithm dictionary size (e.g., "16KB", "32KB"). Recommended: 16KB.         | `16KB`        |

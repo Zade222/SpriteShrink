@@ -168,6 +168,9 @@ pub enum CliError {
     The archive file may be corrupt.")]
     DataIntegrity(String),
 
+    #[error("{0} failed verification: {1}")]
+    VerificationFailed(String, Box<CliError>),
+
     #[error("Logging Error {0}")]
     LoggingError(#[from] tracing::dispatcher::SetGlobalDefaultError),
 
