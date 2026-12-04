@@ -72,7 +72,6 @@ pub struct DiscCompleteData<H: Hashable> {
     pub data_stream_layout: Vec<DataChunkLayout<H>>,
     pub disc_exception_index: Vec<(u32, u32)>,
     pub subheader_index: Vec<SubHeaderEntry>,
-    pub verification_hash: [u8; 64],
     pub integrity_hash: u64,
 }
 

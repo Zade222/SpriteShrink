@@ -30,7 +30,6 @@ use crate::{
 use flume::{
     bounded,
 };
-use sha2::{Digest,Sha512};
 use sprite_shrink::{
     ChunkDecompressor, ChunkLocation, Hashable, SpriteShrinkError,
 };
@@ -259,7 +258,9 @@ pub fn expand_subheader_map(
 const PROGRESS_SECTORS: usize = 256;
 
 /// Rebuilds every sector of the disc `manifest` describes and checks the
-/// SHA-512 of the result against `veri_hash`, without writing anything.
+/// XXH3-64 of the result against the manifest's `integrity_hash`, without
+/// writing anything. [`write_disc`] checks the same hash, so a disc that
+/// verifies here extracts, unless the archive is damaged afterwards.
 ///
 /// `get_data_chunks` and `get_audio_blocks` return the uncompressed data
 /// chunks and audio blocks for a list of hashes, in order. They run on
@@ -273,18 +274,13 @@ const PROGRESS_SECTORS: usize = 256;
 ///
 /// Returns an error if the manifest fails its checks
 /// ([`ReconstructionError::Manifest`]), either fetch callback fails, a
-/// sector can't be rebuilt, or the rebuilt disc doesn't match `veri_hash`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each archive section is a separate borrow; grouping them is \
-              an API change of its own"
-)]
+/// sector can't be rebuilt, or the rebuilt disc doesn't match the
+/// manifest's `integrity_hash` ([`ReconstructionError::HashMismatchError`]).
 pub fn verify_disc_integrity<A, D, E, H, P>(
     manifest: &DiscManifest<H>,
     exception_index: &[u64],
     exception_blob: &[u8],
     subheader_data: &[[u8; 8]],
-    veri_hash: &[u8; 64],
     get_data_chunks: D,
     get_audio_blocks: A,
     mut progress: P,
@@ -344,7 +340,7 @@ where
     )?;
     let mut msf_offsets = MsfOffsets::new(&manifest.lba_map);
 
-    let mut hasher = Sha512::new();
+    let mut hasher = Xxh3::new();
     let mut data_buffer: VecDeque<Vec<u8>> = VecDeque::new();
     let mut current_data_buf_size = 0usize;
     let mut audio_buffer:VecDeque<Vec<u8>> = VecDeque::new();
@@ -424,7 +420,7 @@ where
             SpriteShrinkCDError::Reconstruction(e)
         })?;
 
-        hasher.update(reconstructed_sector);
+        hasher.update(&reconstructed_sector);
 
         if (i + 1).is_multiple_of(PROGRESS_SECTORS) {
             progress((PROGRESS_SECTORS * 2352) as u64);
@@ -442,21 +438,27 @@ where
     audio_fetch_handle.join().map_err(|_| ReconstructionError::ThreadPanic(
         "Audio fetching thread panicked.".to_string()))?;
 
-    let calculated_hash: [u8; 64] = hasher.finalize().into();
+    check_integrity_hash(manifest.integrity_hash, hasher.finish())
+}
 
-    if calculated_hash.as_slice() == veri_hash {
+
+/// Checks a rebuilt disc's XXH3-64, `calculated`, against the one its
+/// manifest stores.
+///
+/// # Errors
+///
+/// [`ReconstructionError::HashMismatchError`], with both hashes in hex, if
+/// they differ.
+fn check_integrity_hash(
+    stored: u64,
+    calculated: u64,
+) -> Result<(), SpriteShrinkCDError> {
+    if calculated == stored {
         Ok(())
     } else {
-        let orig_hash_string: String = veri_hash.iter()
-            .map(|b| format!("{:02x}", b))
-            .collect();
-        let calc_hash_string: String = calculated_hash.iter()
-            .map(|b| format!("{:02x}", b))
-            .collect();
-
-        Err(ReconstructionError::HashMismatchError{
-            orig_hash: orig_hash_string,
-            calc_hash: calc_hash_string
+        Err(ReconstructionError::HashMismatchError {
+            orig_hash: format!("{stored:02x}"),
+            calc_hash: format!("{calculated:02x}"),
         }.into())
     }
 }
@@ -1215,27 +1217,10 @@ where
         Ok(())
     })?;
 
-    let calculated_hash = hasher.finish();
+    check_integrity_hash(manifest.integrity_hash, hasher.finish())?;
+    writer.flush()?;
 
-    if calculated_hash == manifest.integrity_hash {
-        writer.flush()?;
-
-        Ok(())
-    } else {
-        let orig_hash_string: String = format!(
-            "{:02x}",
-            manifest.integrity_hash
-        );
-        let calc_hash_string: String = format!(
-            "{:02x}",
-            calculated_hash
-        );
-
-        Err(ReconstructionError::HashMismatchError{
-            orig_hash: orig_hash_string,
-            calc_hash: calc_hash_string
-        }.into())
-    }
+    Ok(())
 }
 
 
@@ -1934,12 +1919,12 @@ mod tests {
                 content_hash: 1,
                 sector_type: SectorType::Audio,
             }],
+            integrity_hash: xxhash_rust::xxh3::xxh3_64(&audio),
             ..empty_manifest()
         };
-        let hash: [u8; 64] = Sha512::digest(&audio).into();
 
         verify_disc_integrity(
-            &manifest, &[], &[], &[], &hash,
+            &manifest, &[], &[], &[],
             fetch_from(Vec::new()),
             fetch_from(vec![(1, audio)]),
             |_| {},
@@ -1966,7 +1951,7 @@ mod tests {
         };
 
         verify_disc_integrity(
-            &manifest, exception_index, &[0; 296], &[[0; 8]], &[0; 64],
+            &manifest, exception_index, &[0; 296], &[[0; 8]],
             fetch_from(vec![(1, vec![0; 2048])]),
             fetch_from(Vec::new()),
             |_| {},

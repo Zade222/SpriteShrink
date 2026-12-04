@@ -15,10 +15,10 @@ use std::{
     },
 };
 
-use sha2::{Digest, Sha512};
 use sprite_shrink::{ChunkLocation, ChunkMap, Hashable, IsCancelled};
 use sprite_shrink_cd::{
     ContentBlock, CueSheet, DataChunkLayout, DiscManifest, DiscReconstructor,
+    ReconstructionError, SpriteShrinkCDError,
     ExceptionRegistry, ExceptionTable, FileSizeProvider, SSMDIndices,
     SectorDataProvider, SectorMap, SectorRegionStream, SectorType,
     SubheaderRegistry, SubheaderTable, UserDataStream,
@@ -332,7 +332,6 @@ fn verify(disc: &Archived) {
             )
         }
     };
-    let veri_hash: [u8; 64] = Sha512::digest(&disc.bin).into();
     let mut reported = 0;
 
     verify_disc_integrity(
@@ -340,7 +339,6 @@ fn verify(disc: &Archived) {
         &disc.indices.exception_index,
         &disc.exception_blob,
         &disc.subheader_table,
-        &veri_hash,
         fetcher(disc.data_chunks.clone()),
         fetcher(disc.audio_blocks.clone()),
         |bytes| reported += bytes,
@@ -646,10 +644,31 @@ fn the_generated_cue_has_the_same_layout() {
     assert_eq!(reparsed.files, disc.sheet.files);
 }
 
+/*Verification checks the same stored hash as extraction, so a disc that
+verifies when compressed also extracts.*/
 #[test]
-fn a_wrong_integrity_hash_fails_write_disc() {
+fn a_wrong_integrity_hash_fails_verification_and_write_disc() {
     let mut disc = archive(full_disc(), FULL_DISC_CUE);
     disc.manifest.integrity_hash ^= 1;
+
+    let fetcher = |store: HashMap<u64, Vec<u8>>| {
+        move |hashes: &[u64]| {
+            Ok::<_, Infallible>(hashes.iter().map(|hash| store[hash].clone()).collect())
+        }
+    };
+    let verified = verify_disc_integrity(
+        &disc.manifest,
+        &disc.indices.exception_index,
+        &disc.exception_blob,
+        &disc.subheader_table,
+        fetcher(disc.data_chunks.clone()),
+        fetcher(disc.audio_blocks.clone()),
+        |_| {},
+    );
+    assert!(matches!(
+        verified,
+        Err(SpriteShrinkCDError::Reconstruction(ReconstructionError::HashMismatchError { .. }))
+    ));
 
     let mut writer = BufWriter::new(Vec::new());
     write_disc(
