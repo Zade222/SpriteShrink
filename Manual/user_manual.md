@@ -20,6 +20,7 @@ Welcome to the official user manual for SpriteShrink! This guide provides everyt
     - [1. Compressing Files into an `.ssmc` Archive](#1-compressing-files-into-an-ssmc-archive)
     - [2. Inspecting an `.ssmc` Archive](#2-inspecting-an-ssmc-archive)
     - [3. Extracting Files from an `.ssmc` Archive](#3-extracting-files-from-an-ssmc-archive)
+    - [4. Verifying an Archive](#4-verifying-an-archive)
   - [Command Line Reference](#command-line-reference)
     - [Exit Status](#exit-status)
   - [Advanced Usage \& Performance Tuning](#advanced-usage--performance-tuning)
@@ -229,6 +230,21 @@ Let's extract the Japan and USA versions (indices 2 and 3) from our `MyGame.ssmc
 *   The `-f` (`--force`) flag is used here to create the output directory if it doesn't already exist, and to replace either file if it's already there. Without `-f`, SpriteShrink checks every file it would write before writing any of them, and stops, listing them, if any already exists.
 *   For `.ssmd` archives, if the disc image was split across multiple bin files or if it was just one bin file, extraction will reconstruct it as a single bin file and   the cue file will reflect that.
 
+### 4. Verifying an Archive
+
+To check that an archive is undamaged, for example after copying it to another drive, verify it.
+
+**Command Structure:**
+`./sprite_shrink -i <archive> --verify` (or `-v`)
+
+SpriteShrink decodes every file or disc in the archive and checks it against the hashes stored in the archive, as extraction does, but writes nothing. Each file in an `.ssmc` archive is checked chunk by chunk. Each disc in an `.ssmd` archive is rebuilt and checked chunk by chunk, audio block by audio block, and as a whole disc. It takes about as long as extracting the whole archive.
+
+```bash
+./sprite_shrink -i ./MyGame.ssmc --verify
+```
+
+If every check passes it prints the number of entries and bytes checked, unless `-q` is set, and exits with status `0`. Otherwise it names the first file or disc that failed and exits with status `1` (see [Exit Status](#exit-status)), so scripts can check many archives one at a time. `--verify` takes one archive and can't be combined with `-o`, `-l`, `-m` or `-e`.
+
 ---
 
 ## Command Line Reference
@@ -241,6 +257,7 @@ This is a quick reference for the most common arguments. For a full list, run `.
 | `-o`       | `--output`            | Path to the compression/extraction output path.                          |
 | `-l`       | `--list`              | View archive contents in a plain text table.                             |
 | `-e`       | `--extract`           | Extract files by index (e.g., `1,3,5-7`).                                |
+| `-v`       | `--verify`            | Check every entry in an archive against its stored hashes, writing nothing. |
 | `-p`       | `--progress`          | Show progress bars while compressing or extracting (not with `-q`).      |
 | `-f`       | `--force`             | Replace output files that already exist, and create the output directory if it doesn't exist. |
 |            | `--split-bins`        | Extract each CD as the files it was compressed from, instead of one `.bin`. GD-ROMs and discs with sessions are always extracted this way. |

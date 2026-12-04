@@ -341,6 +341,47 @@ fn a_damaged_chunk_stops_extraction() {
     assert_eq!(left, Vec::<std::ffi::OsString>::new());
 }
 
+#[test]
+fn verify_passes_every_fixture_archive() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for dir in ["baseline", "compat/v2", "compat/v2.1"] {
+        for name in ["roms.ssmc", "disc.ssmd"] {
+            let archive = fixtures.join(dir).join(name);
+            let printed = stdout_of(&["-i", archive.to_str().unwrap(), "--verify"]);
+            assert!(printed.contains("no errors found"), "{dir}/{name}:\n{printed}");
+        }
+    }
+}
+
+/*Each flipped byte is in the compressed data, 140 bytes from the end of
+the SSMC fixture (a chunk that decodes to the wrong bytes) and 1000 from
+the end of the SSMD one (a data chunk whose hash doesn't match).*/
+#[test]
+fn a_damaged_archive_fails_verification() {
+    let tmp = TempDir::new().unwrap();
+    for (name, from_end, entry) in [
+        ("roms.ssmc", 140, "other game.bin"),
+        ("disc.ssmd", 1000, "disc.bin"),
+    ] {
+        let mut bytes = fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/compat/v2")
+                .join(name),
+        )
+        .unwrap();
+        let offset = bytes.len() - from_end;
+        bytes[offset] ^= 1;
+        let archive = tmp.path().join(name);
+        fs::write(&archive, &bytes).unwrap();
+
+        let printed = failure_output(&["-i", archive.to_str().unwrap(), "--verify"]);
+        assert!(
+            printed.contains(&format!("{entry} failed verification")),
+            "{name}:\n{printed}"
+        );
+    }
+}
+
 /// Runs the CLI with its config, cache and data folders inside `home`, so it
 /// reads and writes its config file there. Only Linux finds them through
 /// these variables.

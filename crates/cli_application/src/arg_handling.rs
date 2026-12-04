@@ -91,6 +91,17 @@ pub struct Args {
     )]
     pub extract: Option<String>,
 
+    #[arg(
+        short,
+        long,
+        help_heading = "Primary Options",
+        conflicts_with_all = ["extract", "list", "metadata", "output"],
+        help = "Checks an archive given with -i: decodes every entry\nand \
+        checks it against the archive's stored hashes,\nwithout writing \
+        anything."
+    )]
+    pub verify: bool,
+
     //Tuning paramters
 
     #[arg(
@@ -315,7 +326,8 @@ fn given_on_command_line(matches: &ArgMatches, name: &str) -> bool {
 /// - The archive compression would write (`-o` with its extension, see
 ///   [`archive_path`]) already exists and `--force` isn't set, or `-o`
 ///   has no file name.
-/// - `--mode optical` with `--list`, `--extract` or `--metadata`.
+/// - `--mode optical` with `--list`, `--extract`, `--metadata` or
+///   `--verify`.
 /// - `--split-bins` without `--extract`.
 /// - Extraction with more than one input path.
 /// - An extraction range (`-e`) that isn't a list or range of numbers.
@@ -328,8 +340,9 @@ fn given_on_command_line(matches: &ArgMatches, name: &str) -> bool {
 /// - An input path that doesn't exist.
 /// - `--auto-tune` with both `-w` and `-d` given on the command line.
 ///
-/// clap rejects a missing `-i`, and `--extract` with `--list` or
-/// `--metadata`, before this runs.
+/// clap rejects a missing `-i`, `--extract` with `--list` or
+/// `--metadata`, and `--verify` with any of those or `-o`, before this
+/// runs.
 pub fn validate_args(
     args: &Args,
     matches: &ArgMatches
@@ -340,6 +353,7 @@ pub fn validate_args(
     if args.output.is_some()
         && !args.force
         && !args.list
+        && !args.verify
         && args.extract.is_none()
     {
         let archive = args.archive_path()?;
@@ -348,10 +362,13 @@ pub fn validate_args(
         }
     }
 
-    if args.mode == "optical" && (args.list || args.extract.is_some() || args.metadata) {
+    if args.mode == "optical"
+        && (args.list || args.extract.is_some() || args.metadata || args.verify)
+    {
         return Err(CliError::ConflictingArguments(
             "The --mode 'optical' flag is only applicable for compression and \
-            cannot be used with --list, --extract, or --metadata.".to_string(),
+            cannot be used with --list, --extract, --metadata, or --verify."
+            .to_string(),
         ));
     }
 
@@ -398,7 +415,7 @@ pub fn validate_args(
     }
 
     //Compression Mode
-    if !args.list && !args.metadata && args.extract.is_none() {
+    if !args.list && !args.metadata && !args.verify && args.extract.is_none() {
         if args.output.is_none() {
             return Err(CliError::MissingFlag(
                 "Output path (-o) is required when in compression mode."

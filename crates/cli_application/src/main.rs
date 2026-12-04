@@ -27,7 +27,7 @@ use tracing::{
 
 mod modes;
 use modes::{
-    run_extraction, run_info,
+    run_extraction, run_info, run_verify,
     compress_modes::{
         run_default_compression
     }
@@ -69,8 +69,8 @@ const EXIT_CANCELLED: u8 = 130;
 ///
 /// This function serves as the central controller for the application. It
 /// takes the validated command-line arguments and determines which
-/// operational mode to execute: compression, extraction, or metadata
-/// retrieval. It is also responsible for the initial processing of input
+/// operational mode to execute: compression, extraction, verification or
+/// metadata retrieval. It is also responsible for the initial processing of input
 /// paths, expanding directories into a list of files to be processed.
 ///
 /// # Arguments
@@ -108,6 +108,10 @@ fn run(
 
     if !dir_paths.is_empty() {
         file_paths.extend(files_from_dirs(&dir_paths)?);
+    }
+
+    if args.verify {
+        return verify(&file_paths, args, &running);
     }
 
     match (args.extract.as_ref(), (args.list || args.metadata)) {
@@ -217,6 +221,28 @@ fn run(
     }
 
     Ok(())
+}
+
+/// Runs verify mode on the one archive in `file_paths`.
+///
+/// # Errors
+///
+/// Returns `CliError::NoFilesFound` or `CliError::TooManyFiles` unless
+/// there is exactly one path, or [`run_verify`]'s errors.
+fn verify(
+    file_paths: &[PathBuf],
+    args: &Args,
+    running: &AtomicBool,
+) -> Result<(), CliError> {
+    let file_path = match file_paths {
+        [file_path] => file_path,
+        [] => return Err(CliError::NoFilesFound()),
+        _ => return Err(CliError::TooManyFiles(
+            "Only one archive can be verified at a time.".to_string(),
+        )),
+    };
+    debug!("Mode: Verify");
+    run_verify(file_path, args, running)
 }
 
 /// Checks the names inputs would be stored under: the file name in default
