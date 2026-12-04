@@ -89,6 +89,13 @@ pub enum CliError {
     )]
     CueRead(PathBuf, #[source] io::Error),
 
+    #[error(
+        "Can't read the playlist {path}: {err}",
+        path = .0.display(),
+        err = .1
+    )]
+    PlaylistRead(PathBuf, #[source] io::Error),
+
     #[error("Files with duplicate file names aren't allowed.\n{0}")]
     DuplicateNames(String),
 
