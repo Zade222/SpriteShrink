@@ -12,7 +12,7 @@ It also includes `lib_sprite_shrink`, a Rust library for integration into applic
 * **High Compression Ratios**: Achieves superior space savings by leveraging shared dictionary compression with **Zstandard** in addition to the deduplication.
 * **Flexible Archiving**: Consolidates deduplicated data into a single, highly compressed archive file.
 * **Parameter Auto-Tuning**: Automatically tunes chunking and compression parameters to find an optimal balance between compression speed and file size.
-* **Data Integrity**: Internally uses **SHA-512** hashing to verify that every extracted file is a byte-for-byte perfect copy of the original. Upon decompression it will also verify each file to ensure no corruption occurred since the creation of the archive.
+* **Data Integrity**: Before an archive is written, every file or disc is rebuilt from its deduplicated chunks and checked against the original, so a hash collision stops the run instead of producing a bad archive. The archive stores an **XXH3** hash of every chunk (64- or 128-bit), and of every disc in optical mode; extraction and `--verify` check them, so damage since the archive was made is reported rather than extracted.
 * **Metadata Inspection**: View a list of all files contained within an archive, along with their original filenames, sizes and indices.
 * **Precise Extraction**: Extract one or more specific files from an archive by index.
 * **Developer-Friendly Library**: A dedicated Rust library (`lib_sprite_shrink`) exposes core functionalities for easy integration into third-party applications.
@@ -52,8 +52,8 @@ A complete technical document detailing the binary layout, data structures, and 
 The compression process follows a multi-stage pipeline to ensure maximum efficiency:
 
 1.  **Chunking**: Input files are broken down into variable-sized chunks using the **FastCDC** content-defined chunking algorithm. This method ensures that identical segments of data produce identical chunks, regardless of their position in a file.
-2.  **Deduplication**: Each chunk is hashed using **xxh3**, and only one copy of each unique chunk is stored in a `data_store`. This significantly reduces redundancy across multiple files.
-3.  **Verification**: A **SHA-512** hash is generated for each input file to ensure data integrity when the archive is made.
+2.  **Deduplication**: Each chunk is hashed using **XXH3**, and only one copy of each unique chunk is kept. This significantly reduces redundancy across multiple files.
+3.  **Verification**: Each file is rebuilt from the unique chunks and checked against a **SHA-512** hash of the original, taken while it was chunked, so a hash collision stops the run before anything is written. In optical mode each disc is checked against an **XXH3-64** hash of the whole disc instead, which is stored in the archive and checked again on extraction.
 4.  **Dictionary Training**: A compression dictionary is generated from samples of the unique data chunks. This dictionary helps the Zstandard compression algorithm achieve better ratios on the specific data being archived.
 5.  **Compression**: The unique data chunks are compressed in parallel using the generated dictionary.
 6.  **Archiving**: The compressed chunks, file manifest, and header are serialized and written to a final archive file.
@@ -185,15 +185,15 @@ Here's a quick reference for the main arguments:
 | `-m`       | `--metadata`          | Activates metadata mode. Lists archive contents in json format. Used with -i (input archive).| `false`       |
 | `-e`       | `--extract`           | Specifies file indices to extract (e.g., `1,3,5-7`). Requires `-o` and `-i`.             | N/A           |
 | `-v`       | `--verify`            | Activates verify mode. Decodes every entry in an archive given with `-i` and checks it against the archive's stored hashes, writing nothing. Can't be used with `-o`, `-l`, `-m` or `-e`. | `false`       |
-|            | `--compression-level` | Sets the numerical compression level for the zstd algorithm.                             | `19`          |
+| `-c`       | `--compression-level` | Sets the numerical compression level for the zstd algorithm.                             | `19`          |
 | `-w`       | `--window`            | Hashing algorithm window size (e.g., "2KB", "4KB"). Recommended: 2KB.                    | `2KB`         |
 | `-d`       | `--dictionary`        | Compression algorithm dictionary size (e.g., "16KB", "32KB"). Recommended: 16KB.         | `16KB`        |
-| `-b`       | `--hash-bit-length`   | Sets the hashing algorithm bit length. Default value is 64. If the hash verification stage fails try setting to 128. | `false`       |
+| `-b`       | `--hash-bit-length`   | Sets the hashing algorithm bit length. Default value is 64. If the hash verification stage fails try setting to 128. | `64`          |
 |            | `--auto-tune`         | Autotune window and dictionary sizes for optimal size. Overrides manual settings.        | `false`       |
 |            | `--autotune-timeout`  | Sets the maximum time in seconds for each autotune iteration.                            | `None`        |
 |            | `--optimize-dictionary`| When finalizing the archive, optimize the dictionary for better compression. Can be **Very slow** depending on dictionary size. | `false`       |
 | `-t`       | `--threads`           | Sets max worker threads. Defaults to all available logical cores.                        | All cores     |
-|            | `ignore-config`       | Forces application to not read it's config and won't create one if it doesn't already exist. | `false`       |
+|            | `--ignore-config`     | Forces application to not read its config and won't create one if it doesn't already exist. | `false`       |
 |            | `--low-memory`        | Forces low-memory mode by using an on disk cache for temporarily storing data. Can adversely affect application performance. | `false`       |
 | `-f`       | `--force`             | Replaces output files that already exist (the archive, or extracted files) and creates the output directory if it doesn't exist. | `false`       |
 | `-p`       | `--progress`          | Shows progress bars while compressing or extracting, unless `--quiet` is set.            | `false`       |
