@@ -208,7 +208,9 @@ impl From<ProcessingError> for SsStatus {
             ProcessingError::SampleGeneration(_)
             | ProcessingError::DictionaryError(_) => SsStatus::DictionaryFailed,
             ProcessingError::HashMismatchError(_)
+            | ProcessingError::InputChanged(_)
             | ProcessingError::VerificationError(_) => SsStatus::VerificationFailed,
+            ProcessingError::DuplicateInputName(_) => SsStatus::InvalidName,
             ProcessingError::InternalError(_)
             | ProcessingError::ThreadPanic(_) => SsStatus::InternalError,
             ProcessingError::SeekOutOfBounds(_) => SsStatus::ReadOutOfRange,

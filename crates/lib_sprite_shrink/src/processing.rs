@@ -64,6 +64,12 @@ pub enum ProcessingError {
     #[error("An error occurred in an external callback: {0}")]
     External(String),
 
+    #[error("Two inputs are named {0}")]
+    DuplicateInputName(String),
+
+    #[error("{0} changed while it was being compressed")]
+    InputChanged(String),
+
     #[error("Operation cancelled by user.")]
     Cancelled,
 }
@@ -172,7 +178,7 @@ pub fn process_file_in_memory(
 /// [`MIN_WINDOW_SIZE`] to [`MAX_WINDOW_SIZE`]. `FastCDC` panics on sizes
 /// outside its limits, and a window size above `u32::MAX` could otherwise
 /// be truncated into the range and chunk with a different size than asked.
-fn chunker_sizes(window_size: u64) -> Result<(u32, u32, u32), ProcessingError> {
+pub(crate) fn chunker_sizes(window_size: u64) -> Result<(u32, u32, u32), ProcessingError> {
     let avg_size = u32::try_from(window_size)
         .ok()
         .filter(|size| (AVERAGE_MIN..=AVERAGE_MAX).contains(size))
@@ -588,8 +594,8 @@ pub fn gen_zstd_opt_dict(
 /// * `total_data_size`: The total combined size in bytes of all unique chunks.
 /// * `target_dictionary_size`: The size of the dictionary to be trained,
 ///   used to reserve space for the samples.
-/// * `get_chunk_data`: A callback function for retrieving a chunk's data by
-///   its hash and called with one hash at a time.
+/// * `get_chunk_data`: A callback function for retrieving chunks' data by
+///   their hashes, called with up to 256 hashes at a time.
 ///
 /// # Returns
 ///
@@ -603,7 +609,7 @@ pub fn gen_zstd_opt_dict(
 ///   and `ProcessingError::External` with its message for any other error
 ///   from it.
 /// - `ProcessingError::SampleGeneration` if the callback returns anything
-///   other than exactly one chunk for a hash.
+///   other than exactly one chunk for each hash it's given.
 pub fn build_train_samples<E, F, H>(
     sorted_hashes: &[H],
     total_data_size: u64,
@@ -657,36 +663,42 @@ where
     //Variable for tracking sum of the samples.
     let mut samples_size: u64 = 0;
 
-    for hash in sorted_hashes.iter().step_by(step) {
-        let sample = fetch_sample(get_chunk_data, *hash)?;
+    /*The chunks are fetched SAMPLE_BATCH at a time, so a host that reads
+    them from storage can read neighbouring chunks together.*/
+    let selected: Vec<H> = sorted_hashes.iter().step_by(step).copied().collect();
+    for batch in selected.chunks(SAMPLE_BATCH) {
+        for sample in fetch_samples(get_chunk_data, batch)? {
+            /*Stop before the sample that would take the total over the
+            limit. Chunk sizes vary, so a step chosen from the total size
+            can still select slightly too much.*/
+            samples_size += sample.len() as u64;
+            if samples_size > max_samples_size {
+                return Ok((samples_buffer, sample_sizes));
+            }
 
-        /*Stop before the sample that would take the total over the limit.
-        Chunk sizes vary, so a step chosen from the total size can still
-        select slightly too much.*/
-        samples_size += sample.len() as u64;
-        if samples_size > max_samples_size {
-            break;
+            sample_sizes.push(sample.len());
+            samples_buffer.extend_from_slice(&sample);
         }
-
-        sample_sizes.push(sample.len());
-        samples_buffer.extend_from_slice(&sample);
     }
 
     Ok((samples_buffer, sample_sizes))
 }
 
-/// Reads the chunk stored under `hash` with `get_chunk_data`, mapping the
-/// callback's errors to `ProcessingError`.
-fn fetch_sample<E, F, H>(
+/// How many chunks [`sample_chunks`] asks the chunk callback for at once.
+const SAMPLE_BATCH: usize = 256;
+
+/// Reads the chunks stored under `hashes` with `get_chunk_data`, mapping
+/// the callback's errors to `ProcessingError`.
+fn fetch_samples<E, F, H>(
     get_chunk_data: &F,
-    hash: H,
-) -> Result<Vec<u8>, ProcessingError>
+    hashes: &[H],
+) -> Result<Vec<Vec<u8>>, ProcessingError>
 where
     E: std::error::Error + IsCancelled,
     F: Fn(&[H]) -> Result<Vec<Vec<u8>>, E> + ?Sized,
     H: Copy,
 {
-    let chunks = get_chunk_data(&[hash]).map_err(|e| {
+    let chunks = get_chunk_data(hashes).map_err(|e| {
         if e.is_cancelled() {
             ProcessingError::Cancelled
         } else {
@@ -694,17 +706,16 @@ where
         }
     })?;
 
-    /*A hash names exactly one chunk. The conversion from Vec to a
-    one-element array is the count check: it succeeds only when the Vec
-    holds exactly one chunk, and otherwise hands the Vec back so its length
-    can be reported. Any other count means the callback broke its
-    contract.*/
-    match <[Vec<u8>; 1]>::try_from(chunks) {
-        Ok([chunk]) => Ok(chunk),
-        Err(chunks) => Err(ProcessingError::SampleGeneration(format!(
-            "the chunk callback returned {} chunks for one hash",
-            chunks.len()
-        ))),
+    /*A hash names exactly one chunk, so any other count means the callback
+    broke its contract.*/
+    if chunks.len() == hashes.len() {
+        Ok(chunks)
+    } else {
+        Err(ProcessingError::SampleGeneration(format!(
+            "the chunk callback returned {} chunks for {} hashes",
+            chunks.len(),
+            hashes.len()
+        )))
     }
 }
 
@@ -1583,10 +1594,9 @@ mod tests {
 
     #[test]
     fn samples_need_exactly_one_chunk_per_hash() {
-        // Returning no chunks used to panic on `remove(0)`. A hash names one
-        // chunk, so a second chunk means the callback broke its contract;
-        // it used to be ignored.
-        for count in [0, 2] {
+        // Two hashes are asked for together. A hash names one chunk, so any
+        // other count means the callback broke its contract.
+        for count in [0, 3] {
             let result = build_train_samples(
                 &[1_u64, 2],
                 200,
@@ -1600,7 +1610,7 @@ mod tests {
             assert_eq!(
                 message,
                 format!(
-                    "the chunk callback returned {count} chunks for one hash"
+                    "the chunk callback returned {count} chunks for 2 hashes"
                 )
             );
         }

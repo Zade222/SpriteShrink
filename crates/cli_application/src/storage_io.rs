@@ -536,6 +536,80 @@ impl ArchiveFile {
     }
 }
 
+/// The input files of a compression run. Each is opened when it's first
+/// read and kept open, up to `limit` files, closing the one read longest
+/// ago first, so a run over thousands of files stays under the system's
+/// limit on open files (256 by default on macOS, often 1,024 on Linux).
+///
+/// Reads are positioned, so several threads can read at once; the lock
+/// covers only the list of open files, not the reads.
+#[derive(Debug)]
+pub struct InputFiles {
+    paths: Vec<PathBuf>,
+    /// The open files by input index, most recently read first.
+    open: Mutex<Vec<(usize, Arc<File>)>>,
+    limit: usize,
+}
+
+impl InputFiles {
+    /// How many inputs a compression run keeps open at once.
+    pub const OPEN_LIMIT: usize = 64;
+
+    /// Inputs at `paths`, keeping at most `limit` (at least 1) open.
+    pub fn new(paths: Vec<PathBuf>, limit: usize) -> Self {
+        Self { paths, open: Mutex::new(Vec::new()), limit: limit.max(1) }
+    }
+
+    /// The list of open files. A thread that panicked while holding the
+    /// lock left it a valid list, at worst missing a file, which is then
+    /// opened again.
+    fn open_files(&self) -> std::sync::MutexGuard<'_, Vec<(usize, Arc<File>)>> {
+        self.open.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Input `input`, opened if it isn't open, and moved to the front of
+    /// the list.
+    fn file(&self, input: usize) -> Result<Arc<File>, CliError> {
+        let reuse = |open: &mut Vec<(usize, Arc<File>)>| {
+            let position = open.iter().position(|(index, _)| *index == input)?;
+            let entry = open.remove(position);
+            let file = Arc::clone(&entry.1);
+            open.insert(0, entry);
+            Some(file)
+        };
+        if let Some(file) = reuse(&mut self.open_files()) {
+            return Ok(file);
+        }
+
+        /*Opened without the lock, so other threads' reads don't wait for
+        it. Another thread may open the same file meanwhile; the first one
+        listed is kept.*/
+        let path = self.paths.get(input).ok_or_else(|| {
+            CliError::InternalError(format!("no input {input}"))
+        })?;
+        let file = Arc::new(File::open(path)?);
+        let mut open = self.open_files();
+        if let Some(listed) = reuse(&mut open) {
+            return Ok(listed);
+        }
+        open.insert(0, (input, Arc::clone(&file)));
+        /*A file dropped here closes once any read still using it ends.*/
+        open.truncate(self.limit);
+        Ok(file)
+    }
+
+    /// Fills `buf` from input `input`, starting at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// `CliError::Io` if the input can't be opened or read, or holds fewer
+    /// bytes than asked for.
+    pub fn read(&self, input: usize, offset: u64, buf: &mut [u8]) -> Result<(), CliError> {
+        let file = self.file(input)?;
+        Ok(read_exact_at(&file, buf, offset)?)
+    }
+}
+
 #[cfg(unix)]
 fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
     std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
@@ -661,42 +735,6 @@ pub fn load_config() -> Result<SpriteShrinkConfig, CliError> {
         Err(e) => Err(CliError::from(e)),
     }
 }
-/// Calculates the total combined size of all files from a list of paths.
-///
-/// This function iterates over a slice of `PathBuf`s, retrieves the metadata
-/// for each file, and sums their individual sizes to determine the total
-/// input data size in bytes. This is useful for making decisions about
-/// memory usage, such as whether to use an in-memory or on-disk database
-/// during the compression process.
-///
-/// # Arguments
-///
-/// * `file_paths`: A slice of `PathBuf`s, where each path points to a file
-///   whose size will be included in the total.
-///
-/// # Returns
-///
-/// A `Result` which is:
-/// - `Ok(u64)` containing the total combined size of all files in bytes.
-/// - `Err(CliError::Io)` if the metadata for any file cannot be read.
-///
-/// # Errors
-///
-/// This function will return an `Err` if `fs::metadata` fails for any of the
-/// provided paths, for example, if a file does not exist or the application
-/// lacks the necessary permissions to read it.
-pub fn calc_tot_input_size(
-    file_paths: &[PathBuf],
-) -> Result<u64, CliError> {
-    let mut size_sum: u64 = 0;
-
-    for path in file_paths{
-        let metadata = fs::metadata(path)?;
-        size_sum += metadata.len();
-    }
-
-    Ok(size_sum)
-}
 
 /// Manages log file retention by deleting old log files.
 ///
@@ -787,20 +825,10 @@ fn remove_old_logs(
     Ok(())
 }
 
-/// Generates unique paths for temporary cache.
-///
-/// This function creates platform-specific paths for two temporary cache
-/// files: one for the main compression process and another for auto-tuning.
-/// The paths are constructed using the application's cache directory and the
-/// current process ID (PID) to ensure uniqueness and avoid conflicts between
-/// multiple concurrent instances of the application.
-///
-/// # Returns
-///
-/// A `CacheInfo` holding:
-/// - The path for the main temporary database (e.g., `.../cache/12345.tmp`).
-/// - The path for the auto-tuning temporary database (e.g.,
-///   `.../cache/auto_tune_12345.tmp`).
+/// The path optical mode's temporary chunk caches are named from, in the
+/// application's cache directory and named after the process ID, so
+/// several runs at once don't share files (e.g. `.../cache/12345.tmp`).
+/// The directory may not exist yet.
 pub fn get_cache_paths() -> CacheInfo {
     let pid = id();
 
@@ -812,18 +840,11 @@ pub fn get_cache_paths() -> CacheInfo {
     .cache_dir()
     .to_path_buf();
 
-    let cache_path = cache_dir.clone()
+    let cache_path = cache_dir
         .join(format!("{pid}"))
         .with_extension("tmp");
 
-    let at_cache_path = cache_dir.clone()
-        .join(format!("auto_tune_{pid}"))
-        .with_extension("tmp");
-
-    CacheInfo {
-        cache_path,
-        at_cache_path,
-    }
+    CacheInfo { cache_path }
 }
 
 
@@ -1295,6 +1316,26 @@ mod tests {
 
             drop(cache);
             assert!(!path.exists(), "in memory: {use_in_memory}");
+        }
+    }
+
+    /// Many inputs are read through no more open files than the limit, so
+    /// a large set stays under the system's limit on open files.
+    #[test]
+    fn input_files_keep_at_most_the_limit_open() {
+        let tmp = TempDir::new().unwrap();
+        let paths: Vec<PathBuf> = (0_u8..10).map(|i| {
+            let path = tmp.path().join(format!("{i}.bin"));
+            fs::write(&path, [i; 4]).unwrap();
+            path
+        }).collect();
+        let inputs = InputFiles::new(paths, 3);
+
+        for i in 0_u8..10 {
+            let mut buf = [0; 2];
+            inputs.read(usize::from(i), 1, &mut buf).unwrap();
+            assert_eq!(buf, [i; 2]);
+            assert!(inputs.open_files().len() <= 3);
         }
     }
 

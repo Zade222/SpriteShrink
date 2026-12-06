@@ -13,9 +13,7 @@ use std::{
 use dashmap::DashMap;
 use serde::{Serialize, Deserialize};
 
-use sprite_shrink::{
-    ChunkHasher, ChunkMap, FileManifestParent, Hashable, SSAChunkMeta
-};
+use sprite_shrink::{ChunkHasher, ChunkMap, Hashable};
 use sprite_shrink_cd::{
     ContentBlock, DataChunkLayout, DiscFile, RleSectorMap, SubHeaderEntry
 };
@@ -36,7 +34,6 @@ pub enum CacheBackend<H: Hash + Eq> {
 
 pub struct CacheInfo {
     pub cache_path: PathBuf,
-    pub at_cache_path: PathBuf,
 }
 
 #[derive(Debug)]
@@ -44,23 +41,6 @@ pub enum CacheTarget {
     Data,
     Audio,
 }
-
-/// A message containing a single data chunk and its hash.
-///
-/// This struct is used to send chunk data from file processing workers to a
-/// central aggregator thread, enabling concurrent chunking and storage.
-///
-/// # Fields
-///
-/// * `chunk_hash`: The unique hash identifier of the data chunk.
-/// * `chunk_data`: The raw binary data of the chunk.
-#[derive(Debug)]
-pub struct ChunkMessage<H: Hashable> {
-    pub chunk_hash: H,
-    pub chunk_data: Vec<u8>,
-    pub chunk_size: usize
-}
-
 
 #[derive(Debug)]
 pub struct DiscCompleteData<H: Hashable> {
@@ -74,51 +54,6 @@ pub struct DiscCompleteData<H: Hashable> {
     pub subheader_index: Vec<SubHeaderEntry>,
     pub integrity_hash: u64,
 }
-
-/// A container for all metadata generated after processing a single file.
-///
-/// This struct holds the complete results from the chunking and hashing stage
-/// for one file, including its verification hash and the metadata for all of
-/// its constituent chunks.
-///
-/// # Fields
-///
-/// * `file_name`: The original name of the processed file.
-/// * `verification_hash`: The SHA-512 hash of the entire original file, for
-///   verification.
-/// * `chunk_count`: The total number of chunks the file was divided into.
-/// * `chunk_meta`: A vector of metadata for each chunk, including its hash and
-///   position.
-#[derive(Debug)]
-pub struct FileCompleteData<H: Hashable> {
-    pub file_name: String,
-    pub verification_hash: [u8; 64],
-    pub chunk_count: u64,
-    pub chunk_meta: Vec<SSAChunkMeta<H>>
-}
-
-/// Holds all per‑file metadata that is produced by the chunking stage.
-///
-/// `process_files` returns a `Result<FileData<H>, CliError>`. The function
-///  builds two concurrent hash maps while it processes the input files.
-///
-/// * `file_manifest`: A dashmap that contains FileManifestParents and is used
-///   to describe the structure of each file within the archive.
-///
-/// * `veri_hashes`: maps a *file name* (`String`) to the SHA‑512
-///   verification hash (`[u8; 64]`) of the original file. After the
-///   archive is written the verification step reads this map to ensure the
-///   reconstructed file matches the original data.
-///
-/// Both maps are `DashMap`s, which means they can be written to from many
-/// worker threads without additional synchronization. The struct is generic
-/// over the hash type `H` (must implement `Hashable`) so that any supported
-/// hash algorithm can be used.
-pub struct FileData<H: Hashable>{
-    pub file_manifest: DashMap<String, FileManifestParent<H>>,
-    pub veri_hashes: DashMap<String, [u8; 64]>,
-}
-
 
 pub struct LocationData{
     pub offset: u64,

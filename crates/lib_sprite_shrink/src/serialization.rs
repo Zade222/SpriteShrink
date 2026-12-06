@@ -104,11 +104,22 @@ pub fn serialize_uncompressed_data<H>(
 where
     H: Copy + Ord + Eq + std::hash::Hash,
 {
-    let mut entries: Vec<(String, FileManifestParent<H>)> = file_manifest
+    let entries: Vec<(String, FileManifestParent<H>)> = file_manifest
         .iter()
         .map(|entry| (entry.key().clone(), entry.value().clone()))
         .collect();
 
+    serialize_manifests(entries)
+}
+
+/// [`serialize_uncompressed_data`] for manifests the caller owns, which it
+/// consumes instead of copying.
+pub(crate) fn serialize_manifests<H>(
+    mut entries: Vec<(String, FileManifestParent<H>)>,
+) -> SerializedData<H>
+where
+    H: Copy + Ord + Eq + std::hash::Hash,
+{
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut toc = Vec::with_capacity(entries.len());

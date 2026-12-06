@@ -273,6 +273,13 @@ where
     };
 
     let cache_info = get_cache_paths();
+    /*Default mode used to create the cache directory; the disk caches here
+    need it in --low-memory runs.*/
+    if !process_in_memory
+        && let Some(cache_dir) = cache_info.cache_path.parent()
+    {
+        fs::create_dir_all(cache_dir)?;
+    }
 
     let base_path = cache_info.cache_path.with_extension("");
     let stem = base_path.file_name().unwrap().to_str().unwrap();
@@ -545,7 +552,7 @@ where
         .with_progress(compression_progress.callback())
         .build()?;
     compression_progress.finish();
-    super::note_if_no_dictionary(&comp_data);
+    super::note_if_no_dictionary(comp_data.dictionary_size);
 
     /*Flush, then take a second handle to the file. It shares the first
     one's position, so write_archive's rewind applies to both.*/

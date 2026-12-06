@@ -216,9 +216,10 @@ pub struct Args {
         long,
         help_heading = "Behavior and Output Control",
         default_value_t = false,
-        help = "Forces low-memory mode by using an on disk cache for \n\
-        temporarily storing data. Can adversely effect \napplication \
-        performance."
+        help = "Keeps chunks out of memory: the default mode reads \n\
+        them again from the input files, which must not change \n\
+        until it finishes; optical mode keeps them in a \n\
+        temporary file. Can be slower."
     )]
     pub low_memory: bool,
 

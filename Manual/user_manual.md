@@ -289,7 +289,7 @@ SpriteShrink offers several options to fine-tune the compression process. For mo
 
 *   `--optimize-dictionary`: This flag makes the dictionary training process much more thorough. It can be **very slow** and **unstable** with large input data sets, but further improves the compression ratio. It is best used in combination with `--auto-tune`.
 
-*   `--low-memory`: If you are running SpriteShrink on a machine with limited RAM (e.g., a Raspberry Pi), this flag will force the application to use a disk-based cache instead of keeping everything in memory. This will be noticeably slower but will prevent the system from running out of memory.
+*   `--low-memory`: If you are running SpriteShrink on a machine with limited RAM (e.g., a Raspberry Pi), this flag keeps chunks out of memory. In the default mode SpriteShrink then keeps only where each chunk was found and reads it again from the input files when it's needed, so the input files must stay in place and unchanged until compression finishes; a file that changes stops the run with an error naming it. In optical mode it keeps chunks in a temporary file. SpriteShrink does this by itself when the input won't fit in memory. It can be slower, but keeps the system from running out of memory.
 
 *   `-t` or `--threads`: By default, SpriteShrink will use all available CPU cores to work as fast as possible. You can use this flag to limit the number of threads if you need to use your computer for other tasks while it's running (e.g., `-t 4`).
 
@@ -364,9 +364,10 @@ optimize_dictionary = false
 # 0 means use all available cores.
 threads = 0
 
-# Enable (true) or disable (false) low memory mode. Forces the use of a
-# temporary cache instead of processing all files in memory even if the
-# application determines there is enough memory to do so.
+# Enable (true) or disable (false) low memory mode. Keeps chunks out of
+# memory even if the application determines there is enough memory: the
+# default mode reads them again from the input files, optical mode keeps
+# them in a temporary file.
 # Default = false
 low_memory = false
 
