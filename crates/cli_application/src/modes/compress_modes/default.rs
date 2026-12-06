@@ -1,105 +1,68 @@
-//! Implements the compression mode for the command-line application.
+//! Implements the default compression mode for the command-line
+//! application.
 //!
-//! This module contains the primary logic for the file compression and
-//! archiving process. It defines the `run_compression` function, which
-//! orchestrates a multi-stage pipeline to read input files, process
-//! them in parallel to find duplicate data chunks, and then serialize,
-//! verify, and compress the unique data into a final archive file.
+//! This module contains `default_compression`, which opens the input files
+//! and runs the library's compression pipeline over them: chunking every
+//! file, checking that each rebuilds from the unique chunks, and
+//! compressing those chunks into the archive.
 
 use std::{
+    collections::HashSet,
     fmt::{Debug, Display},
-    fs::{File, create_dir_all},
+    fs,
     io::{BufWriter, IntoInnerError, Write},
     path::{Path, PathBuf},
-    sync::{Arc, atomic::{
-        AtomicBool, Ordering
-    }},
-    thread,
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
 };
 
 use bitcode::Encode;
-use dashmap::DashMap;
-use directories::ProjectDirs;
-use fastcdc::v2020::{StreamCDC, Normalization};
-use flume::{bounded};
-use sprite_shrink::{
-    SS_SEED,
-    ArchiveBuilder, FileManifestParent, HashType, Hashable,
-    SSAChunkMeta,
-    build_ssmc_prefix, serialize_uncompressed_data, verify_single_file
-};
-use rayon::prelude::*;
 use serde::Serialize;
-use sha2::{Digest,Sha512};
-use tempfile::tempfile_in;
-use tracing::{
-    debug,
-    info,
+use sprite_shrink::{
+    ChunkOptions, ChunkStorage, CompressOptions, HashType, Hashable, InputFile,
+    chunk_files,
 };
+use tempfile::tempfile_in;
+use tracing::{debug, info};
 
 use crate::{
     arg_handling::Args,
     auto_tune::{auto_tune_dict, auto_tune_win},
-    cli_types::{
-        APPIDENTIFIER,
-        ChunkMessage, FileData, FileCompleteData,
-    },
     error_handling::CliError,
     progress::{
         CompressionProgress, byte_bar, compression_summary, shows_progress
     },
     storage_io::{
-        calc_tot_input_size, get_cache_paths, parent_dir, write_archive,
-        ExistingFile, TempCache
+        parent_dir, write_archive, ExistingFile, InputFiles, entry_name
     },
     utils::{process_in_memory_check, set_priority},
 };
 
-/// Executes the file compression and archiving process.
+/// Compresses `file_paths` into the archive at `final_output_path`.
 ///
-/// This is the main entry point for the compression operation. It manages a
-/// multi-stage pipeline that reads input files, processes them in parallel to
-/// identify duplicate data chunks, and then serializes, verifies, and
-/// compresses the unique data into a final archive file.
+/// Each file is read once to chunk it. The unique chunks are kept in memory
+/// when the input fits, as the free-memory check decides; otherwise, or
+/// with `--low-memory`, only where each was found is kept, and chunks are
+/// read again from the inputs when they're needed. Every file is then
+/// rebuilt from the unique chunks and checked against its SHA-512 before
+/// the chunks are compressed. With `--auto-tune`, window and dictionary
+/// sizes are tried first.
 ///
-/// A key feature of this process is its use of a temporary on disk cache to
-/// store unique chunks. This approach minimizes memory usage, making it
-/// suitable for processing large files that might not fit into RAM.
-///
-/// The function can automatically tune chunking and compression parameters for
-/// optimal size if `--auto-tune` is enabled. It also uses distinct thread
-/// configurations for I/O-bound and CPU-bound stages to enhance performance.
+/// `--threads` limits chunking, checking and compression.
 ///
 /// # Arguments
 ///
-/// * `file_paths`: A vector of `PathBuf`s for all files to be included in the
-///   archive.
-/// * `args`: A reference to the `Args` struct, containing all user-provided
-///   settings. The `--auto-tune` flag enables parameter optimization.
+/// * `file_paths`: The files to archive.
+/// * `final_output_path`: Where to write the archive.
+/// * `args`: The user's settings.
 /// * `hash_type`: The hash type `H` is, recorded in the archive header.
-/// * `running`: An `Arc<AtomicBool>` used for graceful cancellation of the
-///   operation.
-///
-/// # Type Parameters
-///
-/// * `H`: The generic hash type, which must implement the traits required for
-///   hashing and serialization
-///
-/// # Returns
-///
-/// A `Result` which is:
-/// - `Ok(())` if the entire compression and writing process completes
-///   successfully.
-/// - `Err(CliError)` if any part of the process fails, from reading input
-///   files to writing the final archive.
+/// * `running`: Cleared to cancel the run.
 ///
 /// # Errors
 ///
-/// This function can return an error in several cases, including:
-/// - `CliError::NoFilesError` if the `file_paths` vector is empty.
-/// - `CliError::InternalError` if a thread pool cannot be created.
-/// - Any error propagated from file I/O transactions,
-///   data processing, verification, or final archive writing stages.
+/// Returns an error if an input can't be opened or read, a file doesn't
+/// rebuild from the unique chunks (a hash collision), an input changes
+/// while it's being compressed, the run is cancelled, or the archive can't
+/// be written.
 pub fn default_compression<H>(
     file_paths: Vec<PathBuf>,
     final_output_path: &Path,
@@ -120,300 +83,100 @@ where
 
     set_priority()?;
 
-    let input_data_size = calc_tot_input_size(&file_paths)?;
+    let mut paths = Vec::with_capacity(file_paths.len());
+    let mut inputs = Vec::with_capacity(file_paths.len());
+    let mut names = HashSet::with_capacity(file_paths.len());
+    for path in &file_paths {
+        let name = entry_name(path).ok_or_else(|| CliError::UnusableName(
+            path.display().to_string(),
+            "it has no file name".to_string(),
+        ))?;
+        /*The input check refuses two different files with one name, so a
+        name seen again is the same file given twice, such as through its
+        folder and on its own.*/
+        if !names.insert(name.clone()) {
+            continue;
+        }
+        let size = fs::metadata(path)?.len();
+        inputs.push(InputFile { name, size });
+        paths.push(path.clone());
+    }
+    let input_data_size: u64 = inputs.iter().map(|input| input.size).sum();
 
-    let process_in_memory = if args.low_memory {
-        false
+    let storage = if !args.low_memory && process_in_memory_check(input_data_size)
+    {
+        ChunkStorage::Memory
     } else {
-        process_in_memory_check(input_data_size)
+        ChunkStorage::Source
+    };
+    debug!("Keeping chunks: {storage:?}");
+
+    /*Reads the inputs at an offset, so it can be called from several
+    threads at once, keeping only a few open. Cloned for each auto-tune
+    trial.*/
+    let read = {
+        let files = Arc::new(InputFiles::new(paths, InputFiles::OPEN_LIMIT));
+        move |input: usize, offset: u64, buf: &mut [u8]| files.read(input, offset, buf)
+    };
+    let cancelled = {
+        let running = Arc::clone(&running);
+        move || !running.load(Ordering::SeqCst)
     };
 
-    let proj_dirs = ProjectDirs::from(
-        APPIDENTIFIER.qualifier,
-        APPIDENTIFIER.organization,
-        APPIDENTIFIER.application)
-    .unwrap();
+    let threads = args.threads.unwrap_or(0);
+    let level = i32::from(args.compression_level);
 
-    let cache_dir = proj_dirs.cache_dir();
-    create_dir_all(cache_dir)?;
+    let mut window_size = args.window.map_or(2 * 1024, |size| size.as_u64());
+    let mut dictionary_size = args.dictionary.map_or(16 * 1024, |size| size.as_u64());
 
-    let cache_info = get_cache_paths();
-
-    let temp_cache = Arc::new(
-        TempCache::<H>::new(cache_info.cache_path, process_in_memory)?
-    );
-
-    /*Stores the chunk metadata for each file.
-    The key is the file name and the value is a FileManifestParent struct.*/
-    let file_manifest: DashMap<
-        String,
-        FileManifestParent<H>
-    >;
-
-    /*Stores the SHA-512 hash for each file.
-    The String is the file name and the array is the 512 bit hash as a 64 byte
-    array.*/
-    let veri_hashes: DashMap<String, [u8; 64]>;
-
-    //Used for storing overall file size.
-    let chunk_sum: u64;
-
-    /*Numerical compression level pulled from the args.*/
-    let level: i32 = args.compression_level as i32;
-
-    /*Stores the amount of threads used by the parallel task of running
-    process_file_in_memory function.*/
-    let process_threads = args.threads.map_or(0, |count| count);
-
-    //Callback for getting a list of chunks from the provided list of hashes
-    let chunk_ret_cb = Arc::new({
-        let cache_clone = Arc::clone(&temp_cache);
-        let running_clone = Arc::clone(&running);
-        move |hashes: &[H]| -> Result<Vec<Vec<u8>>, CliError> {
-            if !running_clone.load(Ordering::SeqCst) {
-                return Err(CliError::Cancelled);
-            }
-
-            cache_clone.get_chunks(hashes)
-        }
-    });
-
-    let insert_batch_cb = {
-        let cache_clone = Arc::clone(&temp_cache);
-        let running_clone = Arc::clone(&running);
-        move |
-            chunk_batch: &[(H, Vec<u8>)]
-        | -> Result<(), CliError> {
-            if !running_clone.load(Ordering::SeqCst) {
-                return Err(CliError::Cancelled);
-            }
-
-            cache_clone.insert_batch(chunk_batch)?;
-            Ok(())
-        }
-    };
-
-    /*Create read_pool to specify the amount of threads to be used by the
-    parallel process that follows it.*/
-    let _process_pool = {
-        let builder = rayon::ThreadPoolBuilder::new()
-            .num_threads(process_threads);
-
-        builder.build()
-            .map_err(|e| CliError::InternalError(
-                format!("Failed to create thread pool: {e}")))?
-    };
-
-    //Sets the window size from cmd argument or default of 2kib
-    let mut best_window_size = args.window.map_or(
-        2 * 1024, |byte| byte.as_u64());
-
-    //Sets the dictionary size from cmd argument or default of 16kib
-    let mut best_dictionary_size = args.dictionary.map_or(
-        16 * 1024, |byte| byte.as_u64());
-
-    //Autotune if flag was provided.
-    if args.auto_tune {
-        //If window size was not specified, find optimal window size.
-        if args.window.is_none() {
-            let processor = |
-                    window_size: u64
-            | -> Result<(FileData<H>, Arc<TempCache<H>>), CliError> {
-                let at_temp_cache = Arc::new(
-                    TempCache::<H>::new(
-                        cache_info.at_cache_path.clone(),
-                        process_in_memory
-                    ).unwrap()
-                );
-
-                let at_insert_batch_cb = {
-                    let cache_clone = Arc::clone(&at_temp_cache);
-                    let running_clone = Arc::clone(&running);
-                    move |
-                        chunk_batch: &[(H, Vec<u8>)]
-                    | -> Result<(), CliError> {
-                        if !running_clone.load(Ordering::SeqCst) {
-                            return Err(CliError::Cancelled);
-                        }
-
-                        cache_clone.insert_batch(chunk_batch)?;
-                        Ok(())
-                    }
-                };
-
-                let file_data = process_files(
-                    &file_paths,
-                    window_size,
-                    &input_data_size,
-                    false,
-                    at_insert_batch_cb,
-                    &running
-                )?;
-
-                Ok((file_data, at_temp_cache))
-            };
-
-
-            best_window_size = auto_tune_win(args, &running, processor)?;
-
-        }
-
-        /*Using either the autotune best window size or the user set value,
-        process all files.*/
-        let _temp_data = process_files(
-            &file_paths,
-            best_window_size,
-            &input_data_size,
-            shows_progress(args),
-            insert_batch_cb,
-            &running
-        )?;
-
-        file_manifest = _temp_data.file_manifest;
-        veri_hashes = _temp_data.veri_hashes;
-
-        /*Serialize the data for later using it for verifying the files. */
-        let temp_serialized_data = serialize_uncompressed_data(&file_manifest);
-
-        //Calc the sum of all chunks in cache
-        chunk_sum = temp_cache.get_tot_data_size();
-
-        //If dicionary size was not specified, find optimal dictionary size.
-        if args.dictionary.is_none() {
-            let get_chunk_data_for_test = {
-                let cb = Arc::clone(&chunk_ret_cb);
-                move |hashes: &[H]| cb(hashes)
-            };
-
-            best_dictionary_size = auto_tune_dict(
-                args,
-                chunk_sum,
-                &temp_serialized_data,
-                get_chunk_data_for_test
+    if args.auto_tune && args.window.is_none() {
+        window_size = auto_tune_win(args, |window_size| {
+            let trial = chunk_files::<H, _, _, _, _>(
+                inputs.clone(),
+                read.clone(),
+                cancelled.clone(),
+                ChunkOptions { window_size, worker_threads: threads, storage },
+                |_| {},
             )?;
-        }
-    } else {
-        /*If not autotuning window or dictionary size, just process files.*/
-        let temp_data = process_files(
-            &file_paths,
-            best_window_size,
-            &input_data_size,
-            shows_progress(args),
-            insert_batch_cb,
-            &running,
-        )?;
+            Ok(trial.test_compression(level, 8192, threads)?)
+        })?;
+    }
 
-        file_manifest = temp_data.file_manifest;
-        veri_hashes = temp_data.veri_hashes;
+    let chunking_bar = byte_bar(
+        shows_progress(args),
+        input_data_size,
+        "Chunking files..."
+    );
+    let chunked = chunk_files::<H, _, _, _, _>(
+        inputs,
+        read,
+        cancelled,
+        ChunkOptions { window_size, worker_threads: threads, storage },
+        |bytes| chunking_bar.inc(bytes),
+    )?;
+    chunking_bar.finish_with_message("File chunking complete.");
 
-        //Calc the sum of all chunks in databse
-        chunk_sum = temp_cache.get_tot_data_size();
+    if args.auto_tune && args.dictionary.is_none() {
+        dictionary_size = auto_tune_dict(args, |dictionary_size| {
+            let dictionary_size = usize::try_from(dictionary_size)
+                .map_err(|err| CliError::InternalError(format!(
+                    "Dictionary size {dictionary_size} doesn't fit in \
+                    memory: {err}"
+                )))?;
+            Ok(chunked.test_compression(level, dictionary_size, threads)?)
+        })?;
     }
 
     debug!("All files processed. Verifying data...");
-
-    /*Serialize and organize data. */
-
-    /*ser_file_manifest: Serialized file manifest.
-    Sorted vector that contains:
-        The file name as a string.
-        How many chunks the file requires.
-        A sorted vector contain chunk location data. Sorted offset*/
-
-    /*sorted_hashes: Sorted vector that stores all chunk hashes.*/
-
-    /*Prepares and serializes all data for the final archive. See above for
-    each variable in the output tuple.*/
-    let serialized_data = serialize_uncompressed_data(&file_manifest);
-
-    /*Drop file_manifest since it is no longer needed and was only used for
-    verifying files.*/
-    drop(file_manifest);
-
-    let archive_toc = serialized_data.archive_toc;
 
     let verification_bar = byte_bar(
         shows_progress(args),
         input_data_size,
         "Verifying files..."
     );
-
-    //Vector used to track status of each thread.
-    let mut thread_handles = vec![];
-
-    /*Pulls each chunk for a file, generating a hash for the file,
-    and verifies the hash matches the hash of original file.*/
-    for (i, fmp) in serialized_data.ser_file_manifest.iter().enumerate() {
-        let file_title = archive_toc[i].filename.clone();
-        let fmp_owned = fmp.clone();
-
-        let entry = veri_hashes.get(&file_title)
-            .ok_or_else(|| CliError::InternalError(format!(
-            "Verification hash missing for file: {}",
-            file_title
-        )))?;
-
-        let veri_hash = *entry.value();
-
-        let get_chunk_data_for_verify = {
-            let cb = Arc::clone(&chunk_ret_cb);
-            let verify_running_clone = Arc::clone(&running);
-            move |hashes: &[H]| -> Result<Vec<Vec<u8>>, CliError> {
-                if !verify_running_clone.load(Ordering::SeqCst) {
-                    return Err(CliError::Cancelled);
-                }
-                cb(hashes)
-            }
-        };
-
-        let bar = verification_bar.clone();
-        let progress_closure = move |bytes_processed: u64| {
-            bar.inc(bytes_processed);
-        };
-
-        let handle = thread::spawn(move ||{
-            verify_single_file(
-                file_title,
-                &fmp_owned,
-                &veri_hash,
-                get_chunk_data_for_verify,
-                progress_closure
-            )
-        });
-        thread_handles.push(handle);
-    }
-
-    /*Check whether each thread completed without error. */
-    for handle in thread_handles {
-        match handle.join()
-            .expect("A verification thread panicked.") {
-            Ok(_) => (), //Verification succeeded for this file
-            Err(e) => return Err(e.into()), //Propagate the error
-        }
-    }
-
-    verification_bar.set_position(input_data_size);
+    chunked.verify(threads, |bytes| verification_bar.inc(bytes))?;
     verification_bar.finish_with_message("File verification passed!");
-    //At this point, verification is complete. We can free all related data.
-    drop(veri_hashes);
-
     debug!("File verification passed!");
-
-    let compression_progress = CompressionProgress::new(args);
-
-    let get_chunk_data_for_lib = {
-        let cb = Arc::clone(&chunk_ret_cb);
-        let lib_running_clone = Arc::clone(&running);
-        move |hashes: &[H]| -> Result<Vec<Vec<u8>>, CliError> {
-            if !lib_running_clone.load(Ordering::SeqCst) {
-                return Err(CliError::Cancelled);
-            }
-
-            let ret_chunks = cb(hashes)?;
-
-            Ok(ret_chunks)
-        }
-    };
 
     /*Holds the compressed data until the prefix can be built. The file has
     no name, so the system deletes it however the run ends.*/
@@ -422,53 +185,29 @@ where
     //Batches the compressed chunks into larger writes to the temporary file.
     let mut writer = BufWriter::with_capacity(64 * 1024, tmp_file);
 
-    /*Writes each compressed chunk, in order. The builder only borrows the
-    writer, so it can be flushed once the build is done.*/
-    let tmp_chunk_write_cb = |chunk: &[u8]| -> Result<(), CliError> {
-        writer.write_all(chunk)?;
-        Ok(())
-    };
+    let compression_progress = CompressionProgress::new(args);
+    let compressed = chunked.compress(
+        CompressOptions {
+            compression_level: level,
+            dictionary_size,
+            optimize_dictionary: args.optimize_dictionary,
+            worker_threads: threads,
+            hash_type: hash_type.id(),
+        },
+        |chunk: &[u8]| writer.write_all(chunk).map_err(CliError::from),
+        compression_progress.callback(),
+    )?;
+    compression_progress.finish();
+    super::note_if_no_dictionary(compressed.dictionary_size);
 
-    /*Assembles the final archive header from its constituent parts, structures
-    it according to the ssmc spec and returns the byte data ready to be
-    written.*/
-    let mut builder = ArchiveBuilder::new(
-        &serialized_data.sorted_hashes,
-        chunk_sum,
-        get_chunk_data_for_lib,
-        tmp_chunk_write_cb
-    );
-
-    //Set optional paramters for the builder.
-    builder.compression_level(level)
-        .dictionary_size(best_dictionary_size)
-        .optimize_dictionary(args.optimize_dictionary)
-        .worker_threads(args.threads.unwrap_or(0));
-
-    //Start the build process using the progress callback.
-    let comp_data = builder.with_progress(compression_progress.callback())
-        .build()?;
-    super::note_if_no_dictionary(&comp_data);
-
-    /*Every chunk is written once build returns. into_inner flushes and
+    /*Every chunk is written once compress returns. into_inner flushes and
     returns any error, which a drop would discard.*/
     let mut tmp_file = writer.into_inner()
         .map_err(IntoInnerError::into_error)?;
 
-    compression_progress.finish();
-
-    /*Builds every byte of the archive that comes before the compressed
-    data: header, TOC, format data, manifest, dictionary and chunk index.*/
-    let final_data = build_ssmc_prefix(
-        &archive_toc,
-        &serialized_data.ser_file_manifest,
-        &comp_data,
-        hash_type.id(),
-    )?;
-
     //Write the prefix, then the compressed data, to the archive.
     let existing = ExistingFile::from_force(args.force);
-    write_archive(final_output_path, existing, &final_data, &mut tmp_file)?;
+    write_archive(final_output_path, existing, &compressed.prefix, &mut tmp_file)?;
 
     let archive_size = std::fs::metadata(final_output_path)?.len();
     info!("{}", compression_summary(
@@ -478,314 +217,4 @@ where
     ));
 
     Ok(())
-}
-
-/// Concurrently processes a list of files to chunk data and collect metadata.
-///
-/// This function orchestrates the parallel processing of input files. It
-/// spawns a pool of worker threads to handle the I/O-intensive task of
-/// reading and chunking files.
-///
-/// The main components of its operation are:
-/// 1.  **Worker Pool**: A `rayon` thread pool is created to run
-///     `file_chunk_worker` on multiple files simultaneously.
-/// 2.  **Communication Channels**: It uses `flume` channels to decouple the
-///     file chunking process from the data storage process. Worker threads
-///     send chunks to a central receiver.
-/// 3.  **Data Aggregation**: While the workers are running, the main thread
-///     receives `ChunkMessage`s and inserts the unique chunks into the
-///     `data_store`. It also collects the `FileManifestParent` and
-///     verification hashes for each file.
-///
-/// This concurrent design ensures that CPU-bound hashing and I/O-bound file
-/// reading can proceed efficiently without blocking each other.
-///
-/// # Arguments
-///
-/// * `file_paths`: A slice of `PathBuf`s representing all the input files to
-///   be processed.
-/// * `window_size`: The target average chunk size to be used by the chunking
-///   algorithm.
-///
-/// # Type Parameters
-///
-/// * `H`: The generic hash type, which must implement the traits required for
-///   hashing and serialization.
-///
-/// # Returns
-///
-/// A `Result` which is:
-/// - `Ok(FileData<H>)`on success. The struct contains:
-///   - A `DashMap` for the file manifest, mapping filenames to their metadata.
-///   - A `DashMap` for verification hashes, mapping filenames to their SHA-512
-///     hashes.
-/// - `Err(CliError)` if any part of the parallel processing fails, such as a
-///   worker thread panicking or a failure to unwrap the shared data
-///   structures.
-fn process_files<H, W>(
-    file_paths: &[PathBuf],
-    window_size: u64,
-    total_input_size: &u64,
-    print_progress: bool,
-    mut insert_batch_cb: W,
-    running: &Arc<AtomicBool>,
-) -> Result<FileData<H>, CliError>
-where
-    H: Hashable
-        + Ord
-        + Display
-        + Serialize
-        + for<'de> serde::Deserialize<'de>
-        + Send
-        + 'static,
-    W: FnMut(&[(H, Vec<u8>)]) -> Result<(), CliError> + Send + 'static,
-
-{
-    let progress_bar = byte_bar(
-        print_progress,
-        *total_input_size,
-        "Chunking files..."
-    );
-
-    const BATCH_SIZE: usize = 1000;
-
-    //Initialize flume channels for inter thread communication
-    let (sender, receiver) = bounded(BATCH_SIZE);
-
-    let (batch_sender, batch_receiver) = bounded::<Vec<(H, Vec<u8>)>>(100);
-
-    let writer_handle = thread::spawn(move || -> Result<(), CliError> {
-        while let Ok(batch) = batch_receiver.recv() {
-            insert_batch_cb(&batch)?;
-        };
-
-        Ok(())
-    });
-
-    let shared_file_manifest: Arc<DashMap<
-        String,
-        FileManifestParent<H>
-    >> = Arc::new(DashMap::new());
-
-    let shared_veri_hashes: Arc<
-        DashMap<String,
-        [u8; 64]
-    >> = Arc::new(DashMap::new());
-
-    let thread_count = thread::available_parallelism()?.get();
-
-    //Reserve one thread for the mainprocessing/aggregation logic.
-    let task_thread_count = std::cmp::max(
-        1,
-        thread_count.saturating_sub(1)
-    );
-
-    let worker_pool = {
-        let builder = rayon::ThreadPoolBuilder::new()
-            .num_threads(task_thread_count);
-
-        builder.build()
-            .map_err(|e| CliError::InternalError(
-                format!("Failed to create thread pool: {e}")))?
-    };
-
-    let worker_file_manifest = shared_file_manifest.clone();
-    let worker_veri_hashes = shared_veri_hashes.clone();
-
-    let file_paths_owned = file_paths.to_owned();
-
-    let worker_handle = thread::spawn(move || -> Result<(), CliError> {
-        worker_pool.install(|| -> Result<(), CliError>{
-            file_paths_owned
-                .par_iter()
-                .try_for_each(|path| -> Result<(), CliError> {
-                    let sender_clone = sender.clone();
-                    let fcd = file_chunk_worker(
-                        path,
-                        window_size,
-                        sender_clone
-                    )?;
-
-                    worker_veri_hashes.insert(
-                        fcd.file_name.clone(),
-                        fcd.verification_hash
-                    );
-
-                    let mut fmp = FileManifestParent{
-                        chunk_count: fcd.chunk_count,
-                        chunk_metadata: fcd.chunk_meta
-                    };
-
-                    fmp.chunk_metadata.sort_by_key(|metadata|
-                        metadata.offset
-                    );
-
-                    worker_file_manifest.insert(
-                        fcd.file_name.clone(),
-                        fmp
-                    );
-
-                    Ok(())
-                })?;
-            Ok(())
-        })?;
-        Ok(())
-    });
-
-    let mut chunk_batch: Vec<(H, Vec<u8>)> = Vec::with_capacity(BATCH_SIZE);
-
-    //While workers are processing files, loop until done.
-    while let Ok(message) = receiver.recv() {
-        if !running.load(Ordering::SeqCst) {
-            //Early exit on cancellation
-            return Err(CliError::Cancelled);
-        }
-
-        //For every message received, store in chunk batch.
-        chunk_batch.push((message.chunk_hash, message.chunk_data));
-
-        if chunk_batch.len() >= BATCH_SIZE {
-            //When the batch is full, write it to the cache
-            batch_sender.send(std::mem::take(&mut chunk_batch))
-                .map_err(|e| CliError::FlumeSendError(e.to_string()))?;
-            chunk_batch.reserve(BATCH_SIZE);
-        }
-
-        //For every received chunk, increment progress bar.
-        progress_bar.inc(message.chunk_size as u64);
-    };
-
-    //Write any remaining chunks in the batch
-    if !chunk_batch.is_empty() {
-        batch_sender.send(chunk_batch)
-            .map_err(|e| CliError::FlumeSendError(e.to_string()))?;
-    };
-
-    //Batch sender is done so drop it and clean up any related threads.
-    drop(batch_sender);
-    writer_handle.join().expect("The writer thread panicked.")?;
-
-    //Check for any worker errors.
-    worker_handle.join().expect("A file chunk worker thread panicked.")?;
-
-    progress_bar.finish_with_message("File chunking complete.");
-
-    //Pull manifest and hashes from their Arcs.
-    let final_manifest = Arc::try_unwrap(shared_file_manifest)
-        .map_err(|_| CliError::InternalError(
-            "Failed to unwrap Arc for file manifest".to_string()))?;
-    let final_hashes = Arc::try_unwrap(shared_veri_hashes)
-        .map_err(|_| CliError::InternalError(
-            "Failed to unwrap Arc for verification hashes".to_string()))?;
-
-    let final_data = FileData{
-        file_manifest: final_manifest,
-        veri_hashes: final_hashes,
-    };
-
-    Ok(final_data)
-}
-
-/// Processes a single file to chunk its data and send the chunks through a
-/// channel.
-///
-/// This function is designed to run in a worker thread. It reads a file from
-/// the provided `file_path`, processes it as a stream, and breaks it into
-/// content-defined chunks using `StreamCDC`.
-///
-/// For each chunk, it performs the following actions:
-/// 1.  Calculates a hash of the chunk's data.
-/// 2.  Sends the chunk's hash and its binary data to the main processing
-///     thread via the `send_channel`.
-/// 3.  Collects metadata (`SSAChunkMeta`) for the chunk, including its hash,
-///     original offset, and length.
-///
-/// Additionally, it computes a single SHA-512 verification hash for the
-/// entire file to ensure data integrity during later stages.
-///
-/// # Arguments
-///
-/// * `file_path`: A `PathBuf` pointing to the input file to be processed.
-/// * `window_size`: The target average chunk size for the content-defined
-///   chunking algorithm.
-/// * `send_channel`: A `flume::Sender` used to send `ChunkMessage`s
-///   (containing the chunk hash and data) to a receiver on another thread for
-///   storage and further processing.
-///
-/// # Type Parameters
-///
-/// * `H`: A generic type that must implement the `Hashable` and `Send` traits.
-///   This allows the function to work with different hash types
-///   (e.g., `u64`, `u128`).
-///
-/// # Returns
-///
-/// A `Result` which is:
-/// - `Ok(FileCompleteData<H>)` on success, containing the file's name, its
-///   complete verification hash, and metadata for all of its chunks.
-/// - `Err(CliError)` if any I/O operation fails or if chunking the file
-///   encounters an error.
-fn file_chunk_worker<H>(
-    file_path: &PathBuf,
-    window_size: u64,
-    send_channel: flume::Sender<ChunkMessage<H>>
-) -> Result<FileCompleteData<H>, CliError>
-where
-    H: Hashable + Send,
-{
-    let mut hasher = Sha512::new();
-
-    let mut chunk_meta: Vec<SSAChunkMeta<H>> = Vec::new();
-
-    let file = File::open(file_path)?;
-    let file_name = file_path
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .to_string();
-
-    let mut chunk_count: u64 = 0;
-
-    let stream_chunker = StreamCDC::with_level_and_seed(
-        file,
-        (window_size / 4) as u32,
-        window_size as u32,
-        (window_size * 4) as u32,
-        Normalization::Level0,
-        SS_SEED
-    );
-
-    for result in stream_chunker {
-        let chunk = result?;
-
-        hasher.update(chunk.data.as_slice());
-
-        let chunk_hash = H::from_bytes_with_seed(
-            chunk.data.as_slice()
-        );
-
-        let message = ChunkMessage::<H>{
-            chunk_hash,
-            chunk_data: chunk.data,
-            chunk_size: chunk.length,
-        };
-
-        if send_channel.send(message).is_err() {
-            break;
-        }
-
-        chunk_count += 1;
-        chunk_meta.push(SSAChunkMeta{
-            hash: chunk_hash,
-            offset: chunk.offset,
-            length: chunk.length as u32
-        });
-    };
-
-    Ok(FileCompleteData {
-        file_name,
-        verification_hash: hasher.finalize().into(),
-        chunk_count,
-        chunk_meta
-    })
 }

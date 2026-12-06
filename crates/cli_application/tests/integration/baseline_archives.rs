@@ -68,6 +68,8 @@ fn write_rom_set(dir: &Path) -> Vec<(String, Vec<u8>)> {
     files
 }
 
+/// Both ways of keeping chunks give the baseline: in memory, and with
+/// `--low-memory`, read back from the input files.
 #[test]
 fn default_mode_archive_matches_baseline() {
     let tmp = TempDir::new().unwrap();
@@ -85,13 +87,16 @@ fn default_mode_archive_matches_baseline() {
         .iter()
         .map(|(name, _)| input_dir.join(name).to_string_lossy().into_owned())
         .collect();
-    let mut args = vec!["-o", archive.to_str().unwrap()];
-    for input in &inputs {
-        args.extend(["-i", input]);
-    }
-    run_cli(&args);
+    for storage in [None, Some("--low-memory")] {
+        let mut args = vec!["-f", "-o", archive.to_str().unwrap()];
+        args.extend(storage);
+        for input in &inputs {
+            args.extend(["-i", input]);
+        }
+        run_cli(&args);
 
-    check_against_fixture(&archive, "roms.ssmc");
+        check_against_fixture(&archive, "roms.ssmc");
+    }
 
     run_cli(&[
         "-i", archive.to_str().unwrap(),

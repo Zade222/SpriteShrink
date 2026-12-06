@@ -43,8 +43,10 @@ use crate::{
 pub fn process_in_memory_check (
     input_data_size: u64,
 ) -> bool {
+    /*Only the memory figures are read: refreshing everything reads every
+    process's /proc entries, tens of thousands of reads on a busy system.*/
     let mut system_info = System::new();
-    system_info.refresh_all();
+    system_info.refresh_memory();
 
     let free_mem = system_info.available_memory();
 

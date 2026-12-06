@@ -14,6 +14,12 @@ pub use archive::{
     decompress_chunk_checked, decompress_chunks_with
 };
 
+mod compress;
+pub use compress::{
+    ChunkOptions, ChunkStorage, ChunkedFiles, CompressOptions,
+    CompressedArchive, InputFile, chunk_files
+};
+
 pub mod ffi;
 
 mod lib_error_handling;

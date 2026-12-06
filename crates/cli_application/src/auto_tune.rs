@@ -1,18 +1,7 @@
-use std::{
-    fmt::{Debug, Display},
-    sync::{Arc, atomic::{
-        AtomicBool, Ordering
-    }},
-    time::{Duration, Instant}
-};
+use std::time::{Duration, Instant};
 
-use bitcode::Encode;
 use indicatif::{ProgressBar, ProgressStyle};
-use sprite_shrink::{
-    MAX_WINDOW_SIZE,
-    Hashable, SerializedData,
-    serialize_uncompressed_data, test_compression
-};
+use sprite_shrink::MAX_WINDOW_SIZE;
 use tracing::{
     debug,
     warn
@@ -20,9 +9,7 @@ use tracing::{
 
 use crate::{
     arg_handling::Args,
-    cli_types::FileData,
     error_handling::CliError,
-    storage_io::TempCache
 };
 
 /// The largest dictionary size, in bytes, that auto-tune tries.
@@ -84,65 +71,50 @@ fn tune<E>(
 }
 
 
-pub fn auto_tune_dict<F, H>(
+/// A spinner showing `message` while tuning, if `--progress` is set.
+fn tuning_spinner(args: &Args, message: &'static str) -> Option<ProgressBar> {
+    if !args.progress {
+        return None;
+    }
+    let bar = ProgressBar::new_spinner();
+    bar.enable_steady_tick(Duration::from_millis(500));
+    bar.set_style(
+        ProgressStyle::with_template("{msg} {spinner}")
+            .unwrap()
+            .tick_strings(&[
+                "   ",
+                ".  ",
+                ".. ",
+                "...",
+                " ..",
+                "  .",
+                "   ",
+            ]),
+    );
+    bar.set_message(message);
+    Some(bar)
+}
+
+/// Finds the dictionary size giving the smallest archive, from 8 KiB up to
+/// 1 MiB. `measure` returns the estimated archive size for a dictionary
+/// size.
+///
+/// # Errors
+///
+/// Returns the first error from `measure`.
+pub fn auto_tune_dict(
     args: &Args,
-    chunk_sum: u64,
-    ser_data: &SerializedData<H>,
-    chunk_ret_cb: F,
-) -> Result<u64, CliError>
-where
-    F: Fn(&[H]) -> Result<Vec<Vec<u8>>, CliError>
-        + Clone
-        + Send
-        + Sync
-        + 'static,
-    H: Hashable + Debug + Encode
-{
-    let timeout_dur = args.autotune_timeout.
-        map(Duration::from_secs);
+    measure: impl FnMut(u64) -> Result<usize, CliError>,
+) -> Result<u64, CliError> {
+    let timeout_dur = args.autotune_timeout.map(Duration::from_secs);
+    let dictionary_bar = tuning_spinner(args, "Tuning dictionary size");
 
-    let dictionary_bar = if args.progress {
-        let bar = ProgressBar::new_spinner();
-        bar.enable_steady_tick(Duration::from_millis(500));
-        bar.set_style(
-            ProgressStyle::with_template("{msg} {spinner}")
-                .unwrap()
-                .tick_strings(&[
-                    "   ",
-                    ".  ",
-                    ".. ",
-                    "...",
-                    " ..",
-                    "  .",
-                    "   ",
-                ]),
-        );
-        bar.set_message("Tuning dictionary size");
-        Some(bar)
-    } else {
-        None
-    };
-
-    let best_dict_size = tune::<CliError>(
+    let best_dict_size = tune(
         8192,
         MAX_TUNED_DICTIONARY_SIZE,
         timeout_dur,
         "dictionary",
-        |dict_size| {
-            let dict_size = usize::try_from(dict_size).map_err(|err| {
-                CliError::InternalError(format!(
-                    "Dictionary size {dict_size} doesn't fit in memory: {err}"
-                ))
-            })?;
-            Ok(test_compression(
-                &ser_data.sorted_hashes,
-                chunk_sum,
-                args.threads.unwrap_or(0),
-                dict_size,
-                i32::from(args.compression_level),
-                chunk_ret_cb.clone()
-            )?)
-        },
+        measure,
     )?;
 
     if let Some(bar) = &dictionary_bar {
@@ -153,89 +125,28 @@ where
 }
 
 
-pub fn auto_tune_win<H, F>(
+/// Finds the chunking window size giving the smallest archive, from 512
+/// bytes up to [`MAX_WINDOW_SIZE`]. `measure` chunks the input with a
+/// window size and returns the estimated archive size.
+///
+/// # Errors
+///
+/// Returns the first error from `measure`.
+pub fn auto_tune_win(
     args: &Args,
-    running: &Arc<AtomicBool>,
-    mut processor_fn: F,
-) -> Result<u64, CliError>
-where
-    H: Hashable
-        + Debug
-        + Display
-        + Ord
-        + Encode,
-    F: FnMut(u64) -> Result<(FileData<H>, Arc<TempCache<H>>), CliError>,
-{
-    let timeout_dur = args.autotune_timeout.
-        map(Duration::from_secs);
-
-    let window_bar = if args.progress {
-        let bar = ProgressBar::new_spinner();
-        bar.enable_steady_tick(Duration::from_millis(500));
-        bar.set_style(
-            ProgressStyle::with_template("{msg} {spinner}")
-                .unwrap()
-                .tick_strings(&[
-                    "   ",
-                    ".  ",
-                    ".. ",
-                    "...",
-                    " ..",
-                    "  .",
-                    "   ",
-                ]),
-        );
-        bar.set_message("Tuning window size");
-        Some(bar)
-    } else {
-        None
-    };
+    measure: impl FnMut(u64) -> Result<usize, CliError>,
+) -> Result<u64, CliError> {
+    let timeout_dur = args.autotune_timeout.map(Duration::from_secs);
+    let window_bar = tuning_spinner(args, "Tuning window size");
 
     /*FastCDC panics on a window above `MAX_WINDOW_SIZE`, so tuning stops
     there.*/
-    let best_window_size = tune::<CliError>(
+    let best_window_size = tune(
         512,
         MAX_WINDOW_SIZE,
         timeout_dur,
         "window",
-        |window_size| {
-            let (file_data, temp_cache) = processor_fn(window_size)?;
-
-            /*Callback for getting one or more chunks from the temporary
-            cache*/
-            let chunk_ret_cb = Arc::new({
-                let cache_clone = Arc::clone(&temp_cache);
-                let running_clone = Arc::clone(running);
-                move |hashes: &[H]| -> Result<Vec<Vec<u8>>, CliError> {
-                    if !running_clone.load(Ordering::SeqCst) {
-                        return Err(CliError::Cancelled);
-                    }
-
-                    cache_clone.get_chunks(hashes)
-                }
-            });
-
-            let serialized_data =
-                serialize_uncompressed_data(&file_data.file_manifest);
-
-            let total_data_size = temp_cache.get_tot_data_size();
-
-            let get_chunk_data_for_test = {
-                let cb = Arc::clone(&chunk_ret_cb);
-                move |hashes: &[H]| cb(hashes)
-            };
-
-            /*Compress the data and measure the size
-            (dictionary size + compressed data size)*/
-            Ok(test_compression(
-                &serialized_data.sorted_hashes,
-                total_data_size,
-                args.threads.unwrap_or(0),
-                8192,
-                i32::from(args.compression_level),
-                get_chunk_data_for_test,
-            )?)
-        },
+        measure,
     )?;
 
     if let Some(bar) = &window_bar {

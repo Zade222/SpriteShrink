@@ -36,9 +36,10 @@ optimize_dictionary = false
 # 0 means use all available cores.
 threads = 0
 
-# Enable (true) or disable (false) low memory mode. Forces the use of a
-# temporary cache instead of processing all files in memory even if the
-# application determines there is enough memory to do so.
+# Enable (true) or disable (false) low memory mode. Keeps chunks out of
+# memory even if the application determines there is enough memory: the
+# default mode reads them again from the input files, optical mode keeps
+# them in a temporary file.
 # Default = false
 low_memory = false
 
