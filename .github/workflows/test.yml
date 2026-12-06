@@ -1,7 +1,11 @@
 name: Tests
 
 on:
+  # Pull requests test their branches. The run on master tests each merge
+  # as it landed and saves the build cache that pull requests can restore
+  # (a cache saved by a pull request is visible to that pull request only).
   push:
+    branches: [master]
   pull_request:
 
 concurrency:
