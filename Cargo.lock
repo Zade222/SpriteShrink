@@ -1332,7 +1332,6 @@ dependencies = [
  "fastcdc",
  "flume",
  "foldhash",
- "libc",
  "proptest",
  "serde",
  "sha2",

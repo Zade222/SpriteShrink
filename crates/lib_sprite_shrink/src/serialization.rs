@@ -9,7 +9,6 @@
 use std::cmp::Reverse;
 
 use bitcode::{Encode, encode};
-use dashmap::DashMap;
 use thiserror::Error;
 
 use crate::lib_error_handling::SpriteShrinkError;
@@ -35,85 +34,20 @@ pub enum SerializationError {
     Cancelled,
 }
 
-/// Extracts all values from a DashMap into a vector.
+/// Puts the files' manifests in archive order and lays out their chunks.
 ///
-/// This utility function iterates over a `DashMap`, clones each value,
-/// and collects them into a new `Vec`. This is a convenient way to get a
-/// snapshot of all values in the map for further processing, such as
-/// sorting or serialization.
-///
-/// # Arguments
-///
-/// * `input_dash`: A reference to the `DashMap` to extract values from.
-///
-/// # Returns
-///
-/// A `Vec` containing clones of all the values from the input map.
-pub fn dashmap_values_to_vec<T, R>(
-    input_dash: &DashMap<T, R>
-) -> Vec<R>
-where
-    T: Eq + std::hash::Hash,
-    R: Clone,
-{
-    // .iter() creates an iterator over the DashMap's entries.
-    // .map() iterates through each entry and extracts a clone of the value.
-    // .collect() assembles the cloned values into a Vec.
-    input_dash.iter().map(|entry| entry.value().clone()).collect()
-}
-
-/// Prepares and serializes all data necessary for the final archive assembly.
-///
-/// This function acts as a final preparation step before the archive is
-/// constructed. It takes the collected file metadata and organizes it into a
-/// consistent, serializable format. It only reads the manifests: no chunk
-/// data is needed.
-///
-/// The key operations performed are:
-/// 1.  **Sorting the File Manifest**: The file manifest is sorted
-///     alphabetically by filename. This provides a deterministic,
-///     user friendly order for the logical file listing within the archive.
-/// 2.  **Sorting Chunk Metadata**: For each file in the manifest, its
-///     constituent chunks are sorted by their original byte offset. This is
-///     critical for ensuring files can be correctly reconstructed during
-///     extraction.
-/// 3.  **Laying Out the Chunks**: `sorted_hashes` comes from
-///     [`chunk_layout_order`], so each file's chunks are stored in the order
-///     the file uses them, and the most shared ones first.
-///
-/// # Arguments
-///
-/// * `file_manifest`: A thread-safe `DashMap` where each key is a filename and
-///   the value is the corresponding `FileManifestParent` struct containing all
-///   of its metadata.
+/// 1. The files are sorted by name, the order the table of contents lists
+///    them in.
+/// 2. Each file's chunks are sorted by offset, the order it's rebuilt in.
+/// 3. `sorted_hashes` comes from [`chunk_layout_order`], so each file's
+///    chunks are stored in the order the file uses them, and the most
+///    shared ones first.
 ///
 /// # Returns
 ///
 /// The table of contents and file manifests, both sorted by filename, and
 /// every chunk hash the files use, once each, in the order to lay the
 /// chunks out in.
-///
-/// # Type Parameters
-///
-/// * `H`: The generic hash type, which must be `Copy`, `Ord`, `Eq` and
-///   `Hash`.
-#[must_use]
-pub fn serialize_uncompressed_data<H>(
-    file_manifest: &DashMap<String, FileManifestParent<H>>,
-) -> SerializedData<H>
-where
-    H: Copy + Ord + Eq + std::hash::Hash,
-{
-    let entries: Vec<(String, FileManifestParent<H>)> = file_manifest
-        .iter()
-        .map(|entry| (entry.key().clone(), entry.value().clone()))
-        .collect();
-
-    serialize_manifests(entries)
-}
-
-/// [`serialize_uncompressed_data`] for manifests the caller owns, which it
-/// consumes instead of copying.
 pub(crate) fn serialize_manifests<H>(
     mut entries: Vec<(String, FileManifestParent<H>)>,
 ) -> SerializedData<H>
@@ -243,8 +177,10 @@ where
 /// data: the file header, table of contents, format data, file manifest,
 /// dictionary and chunk index, in the order the specification lays them out.
 ///
-/// The host writes the returned prefix and then appends the compressed chunk
-/// data that [`ArchiveBuilder::build`] passed to its write callback. The
+/// [`ChunkedFiles::compress`] calls this, and is the usual way to build an
+/// archive. This is for a host that compresses with [`ArchiveBuilder`]
+/// itself: it writes the returned prefix and then appends the compressed
+/// chunk data that [`ArchiveBuilder::build`] passed to its write callback. The
 /// prefix is always `metadata_prefix_end()` bytes long, so the compressed
 /// data starts exactly where the format data says it does.
 ///
@@ -266,6 +202,8 @@ where
 /// 32-bit offsets.
 ///
 /// [`check_entry_name`]: crate::check_entry_name
+/// [`ChunkedFiles::compress`]: crate::ChunkedFiles::compress
+/// [`ArchiveBuilder`]: crate::ArchiveBuilder
 /// [`ArchiveBuilder::build`]: crate::ArchiveBuilder::build
 /// [`HASH_TYPE_XXH3_64`]: crate::HASH_TYPE_XXH3_64
 /// [`HASH_TYPE_XXH3_128`]: crate::HASH_TYPE_XXH3_128
@@ -343,10 +281,10 @@ mod tests {
         }
     }
 
-    /// The files' manifests, keyed by name.
+    /// The files' manifests, with their names.
     fn manifests(
         files: &[(&str, FileManifestParent<u64>)],
-    ) -> DashMap<String, FileManifestParent<u64>> {
+    ) -> Vec<(String, FileManifestParent<u64>)> {
         files
             .iter()
             .map(|(name, manifest)| ((*name).to_owned(), manifest.clone()))
@@ -360,7 +298,7 @@ mod tests {
             ("a.bin", manifest(&[(2, 10), (3, 10)])),
             ("b.bin", manifest(&[(4, 10), (5, 10), (6, 10)])),
         ]);
-        let data = serialize_uncompressed_data(&manifests);
+        let data = serialize_manifests(manifests.clone());
 
         let names: Vec<&str> = data
             .archive_toc
@@ -373,7 +311,9 @@ mod tests {
         for (entry, manifest) in data.archive_toc.iter().zip(&data.ser_file_manifest) {
             assert_eq!(
                 manifest.chunk_count,
-                manifests.get(&entry.filename).unwrap().chunk_count,
+                manifests.iter()
+                    .find(|(name, _)| *name == entry.filename)
+                    .unwrap().1.chunk_count,
                 "{}",
                 entry.filename
             );
@@ -390,7 +330,7 @@ mod tests {
         shuffled.chunk_metadata.swap(1, 2);
         let manifests = manifests(&[("file.bin", shuffled)]);
 
-        let data = serialize_uncompressed_data(&manifests);
+        let data = serialize_manifests(manifests.clone());
 
         assert_eq!(data.archive_toc[0].uncompressed_size, 187);
         let offsets: Vec<u64> = data.ser_file_manifest[0]
@@ -404,7 +344,7 @@ mod tests {
     #[test]
     fn an_empty_file_has_size_zero() {
         let manifests = manifests(&[("empty.bin", manifest(&[])), ("a.bin", manifest(&[(1, 5)]))]);
-        let data = serialize_uncompressed_data(&manifests);
+        let data = serialize_manifests(manifests.clone());
         assert_eq!(data.archive_toc[1].filename, "empty.bin");
         assert_eq!(data.archive_toc[1].uncompressed_size, 0);
     }
@@ -417,7 +357,7 @@ mod tests {
             ("b.bin", manifest(&[(1, 10), (3, 10)])),
             ("c.bin", manifest(&[(4, 10), (1, 10)])),
         ]);
-        let data = serialize_uncompressed_data(&manifests);
+        let data = serialize_manifests(manifests.clone());
 
         assert_eq!(data.sorted_hashes.len(), 4);
         let unique: HashSet<u64> = data.sorted_hashes.iter().copied().collect();
@@ -436,7 +376,7 @@ mod tests {
             ("m.bin", manifest(&[(1, 10), (2, 10), (30, 10), (31, 10)])),
             ("z.bin", manifest(&[(1, 10), (2, 10), (3, 10), (10, 10)])),
         ]);
-        let data = serialize_uncompressed_data(&manifests);
+        let data = serialize_manifests(manifests.clone());
 
         assert_eq!(data.sorted_hashes, [1, 2, 3, 10, 20, 21, 30, 31]);
     }
@@ -449,20 +389,8 @@ mod tests {
         // that put b.bin first.
         let zeros = vec![(1, 10); 1 << 16];
         let manifests = manifests(&[("a.bin", manifest(&zeros)), ("b.bin", manifest(&[(2, 10)]))]);
-        let data = serialize_uncompressed_data(&manifests);
+        let data = serialize_manifests(manifests.clone());
 
         assert_eq!(data.sorted_hashes, [1, 2]);
-    }
-
-    #[test]
-    fn dashmap_values_to_vec_returns_every_value() {
-        let map = DashMap::new();
-        map.insert("a", 1);
-        map.insert("b", 2);
-        map.insert("c", 3);
-
-        let mut values = dashmap_values_to_vec(&map);
-        values.sort_unstable();
-        assert_eq!(values, [1, 2, 3]);
     }
 }

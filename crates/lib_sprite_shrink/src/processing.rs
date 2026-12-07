@@ -1,23 +1,17 @@
-//! Handles the in-memory processing and chunking of files.
+//! Chunk hashing and sizes, dictionary training, compression estimates,
+//! and planning reads within a file from its manifest.
 //!
-//! This module provides the core logic for taking raw file data,
-//! breaking it down into content-defined chunks, and generating the
-//! necessary metadata for deduplication and archival. It includes
-//! functions for chunking and hashing, as well as for rebuilding and
-//! verifying files from their chunks.
+//! Files are split into chunks by [`chunk_files`](crate::chunk_files).
 
 use std::{
     ffi::c_void,
     fmt::Debug,
     hash::Hash,
-    sync::Arc,
-    thread
 };
 
 use bitcode::Encode;
-use fastcdc::v2020::{AVERAGE_MAX, AVERAGE_MIN, Chunk, FastCDC, Normalization};
+use fastcdc::v2020::{AVERAGE_MAX, AVERAGE_MIN};
 use thiserror::Error;
-use sha2::{Digest,Sha512};
 use xxhash_rust::xxh3::{xxh3_64_with_seed, xxh3_128_with_seed};
 use zstd_sys::{self, ZDICT_params_t};
 
@@ -25,9 +19,7 @@ use crate::archive::{compress_chunks};
 use crate::lib_error_handling::{
     IsCancelled, SpriteShrinkError
 };
-use crate::lib_structs::{
-    FileData, FileManifestParent, ProcessedFileData, SeekMetadata, SSAChunkMeta
-};
+use crate::lib_structs::SeekMetadata;
 use crate::parsing::{CheckedManifest, SS_SEED};
 
 #[derive(Error, Debug)]
@@ -54,6 +46,13 @@ pub enum ProcessingError {
         max = MAX_WINDOW_SIZE
     )]
     InvalidWindowSize(u64),
+
+    #[error(
+        "Dictionary size {0} is more than this build supports (at most \
+         {max} bytes)",
+        max = MAX_DICTIONARY_SIZE
+    )]
+    InvalidDictionarySize(u64),
 
     #[error("File Verification failed: {0}")]
     VerificationError(String),
@@ -101,6 +100,33 @@ pub const MAX_CHUNK_LEN: usize = 16 * 1024 * 1024;
 /// to prevent an overflow in the zstd library.
 const MAX_SAMPLES_SIZE: u64 = 4 * 1024 * 1024 * 1024;
 
+/// The largest dictionary size, in bytes, that compressing accepts: 4 GiB,
+/// the most sample data training is given. A dictionary is built from the
+/// samples, so a larger size can't train a larger dictionary, and it would
+/// only reserve more memory. On a 32-bit target, the limit is also what
+/// fits in a `usize`.
+// Written out rather than as `MAX_SAMPLES_SIZE`, which cbindgen would copy
+// into the C header, where it isn't defined. One literal, not
+// `4 * 1024 * 1024 * 1024`: C would multiply that in `int` and overflow,
+// where a literal takes a type it fits in.
+pub const MAX_DICTIONARY_SIZE: u64 = 4_294_967_296;
+
+const _: () = assert!(MAX_DICTIONARY_SIZE == MAX_SAMPLES_SIZE);
+
+/// `dictionary_size` as a `usize`, the type zstd takes it in.
+///
+/// # Errors
+///
+/// `ProcessingError::InvalidDictionarySize` if it's more than
+/// [`MAX_DICTIONARY_SIZE`] or doesn't fit in a `usize`.
+pub(crate) fn dictionary_capacity(dictionary_size: u64) -> Result<usize, ProcessingError> {
+    if dictionary_size > MAX_DICTIONARY_SIZE {
+        return Err(ProcessingError::InvalidDictionarySize(dictionary_size));
+    }
+    usize::try_from(dictionary_size)
+        .map_err(|_too_large| ProcessingError::InvalidDictionarySize(dictionary_size))
+}
+
 pub trait Hashable:
     //Specifies what capabilities H must have.
     Copy + Clone + Debug + Eq + std::hash::Hash + serde::Serialize + Send + Sync +
@@ -124,51 +150,6 @@ impl Hashable for u128 {
     }
 }
 
-/// Processes a single file that has been loaded into memory.
-///
-/// This function takes a `FileData` struct, containing the file's name
-/// and its contents. It then performs content-defined chunking on the
-/// data and generates a SHA-512 verification hash. The results are
-/// bundled into a `ProcessedFileData` struct, ready for the next stage
-/// of archiving. Empty files are skipped.
-///
-/// # Arguments
-///
-/// * `file_data`: A `FileData` struct with the in-memory file data.
-/// * `window_size`: The target average chunk size in bytes, from
-///   [`MIN_WINDOW_SIZE`] to [`MAX_WINDOW_SIZE`].
-///
-/// # Returns
-///
-/// A `Result` which is:
-/// - `Ok(Some(ProcessedFileData))` on successful processing.
-/// - `Ok(None)` if the input file data is empty.
-///
-/// # Errors
-///
-/// Returns `ProcessingError::InvalidWindowSize` if `window_size` is outside
-/// the supported range, even when the file is empty.
-pub fn process_file_in_memory(
-    file_data: FileData,
-    window_size: u64,
-) -> Result<Option<ProcessedFileData>, SpriteShrinkError> {
-    let chunker_sizes = chunker_sizes(window_size)?;
-
-    if file_data.file_data.is_empty() {
-        return Ok(None);
-    }
-
-    let veri_hash = generate_sha_512(&file_data.file_data);
-    let chunks = chunk_data(&file_data, SS_SEED, chunker_sizes);
-
-    Ok(Some(ProcessedFileData {
-        file_name: file_data.file_name,
-        veri_hash,
-        chunks,
-        file_data: file_data.file_data,
-    }))
-}
-
 /// The minimum, average and maximum chunk sizes for `window_size`, as
 /// `FastCDC` takes them.
 ///
@@ -187,258 +168,6 @@ pub(crate) fn chunker_sizes(window_size: u64) -> Result<(u32, u32, u32), Process
     // At most 4 MiB, so four times it still fits in a u32.
     Ok((avg_size / 4, avg_size, avg_size * 4))
 }
-
-/// Generates a SHA-512 hash for a given data slice.
-///
-/// This function computes a cryptographic hash of the input data, which
-/// is used as a robust verification checksum. This allows the system to
-/// confirm that a file has been reconstructed correctly by comparing the
-/// hash of the rebuilt file with the original.
-///
-/// # Arguments
-///
-/// * `data`: A byte slice (`&[u8]`) of the data to be hashed.
-///
-/// # Returns
-///
-/// A 64 byte array representing the computed SHA-512 hash.
-fn generate_sha_512(data: &[u8]) -> [u8; 64]{
-    let mut hasher = Sha512::new();
-
-    hasher.update(data);
-
-    hasher.finalize().into()
-}
-
-/// Splits file data into content-defined chunks using FastCDC.
-///
-/// This function applies a content-defined chunking algorithm to a byte
-/// slice of file data. It identifies boundaries based on the content
-/// itself, which is effective for deduplication, as identical data
-/// segments will produce identical chunks.
-///
-/// # Arguments
-///
-/// * `file_data`: A reference to the `FileData` struct to be chunked.
-/// * `seed`: A `u64` value to initialize the chunking algorithm.
-/// * `(min_size, avg_size, max_size)`: The chunk size bounds, from
-///   [`chunker_sizes`].
-///
-/// The size bounds and normalization level match the CLI's `StreamCDC`
-/// chunker, so a file is cut at the same points whether it's chunked in
-/// memory or streamed. Level 0 produced smaller archives than level 1.
-///
-/// # Returns
-///
-/// A `Result` which is:
-/// - `Vec<Chunk>` containing all the identified data chunks.
-fn chunk_data(
-    file_data: &FileData,
-    seed: u64,
-    (min_size, avg_size, max_size): (u32, u32, u32),
-) -> Vec<Chunk> {
-    let chunker = FastCDC::with_level_and_seed(
-        &file_data.file_data,
-        min_size,
-        avg_size,
-        max_size,
-        Normalization::Level0, seed);
-
-    chunker.collect()
-}
-
-/// Creates a file manifest and a list of data chunks.
-///
-/// This function takes the results of the chunking process and generates
-/// two key outputs: a `FileManifestParent` struct, which contains all
-/// metadata needed to reconstruct the file, and a vector of tuples,
-/// where each tuple holds a unique chunk hash and its raw data.
-///
-/// # Arguments
-///
-/// * `file_name`: The name of the file being processed.
-/// * `file_data`: A byte slice of the complete, original file data.
-/// * `chunks`: A slice of `Chunk` structs that describe the file divisions.
-///
-/// # Returns
-///
-/// A tuple containing:
-/// - A `FileManifestParent` for the processed file.
-/// - A `Vec` where each element is a tuple of a chunk's hash and its data.
-pub fn create_file_manifest_and_chunks<H: Hashable>(
-    file_data: &[u8],
-    chunks: &[Chunk],
-) -> (FileManifestParent<H>, Vec<(H, Vec<u8>)>) {
-    let mut chunk_metadata = Vec::with_capacity(chunks.len());
-    let mut chunk_data_list = Vec::with_capacity(chunks.len());
-
-    for chunk in chunks {
-        let chunk_data_slice = &file_data[chunk.offset..chunk.offset +
-            chunk.length];
-        let data_hash = H::from_bytes_with_seed(chunk_data_slice);
-
-        //Add the chunk's data to our list for returning
-        chunk_data_list.push((data_hash, chunk_data_slice.to_vec()));
-
-        //Populate the metadata for the manifest
-        chunk_metadata.push(SSAChunkMeta {
-            hash: data_hash,
-            offset: chunk.offset as u64,
-            length: chunk.length as u32,
-        });
-    }
-
-    //Build file_manifest
-    let file_manifest = FileManifestParent {
-        chunk_count: chunks.len() as u64,
-        chunk_metadata,
-    };
-
-    (file_manifest, chunk_data_list)
-}
-
-/// Verifies the integrity of a single file.
-///
-/// This function requests each chunk of a file by fetching each of its
-/// data chunks in order, feeding each chunk to a sha-512 hasing algorithm,
-/// and then computing a final verification hash. To optimize performance,
-/// it uses a producer-consumer pattern:
-///
-/// 1.  **Producer Thread**: A dedicated fetcher thread reads chunk hashes and
-///     retrieves their corresponding data in batches using the provided
-///     `get_chunk_data` callback.
-/// 2.  **Consumer (Main) Thread**: The main thread receives these batches of
-///     chunk data and continuously updates a SHA-512 hasher.
-///
-/// This concurrent approach allows data fetching (I/O-bound) to happen in
-/// parallel with data hashing (CPU-bound), significantly speeding up the
-/// verification process.
-///
-/// # Arguments
-///
-/// * `fmp`: A reference to the `FileManifestParent` for the file.
-/// * `veri_hash`: The original SHA-512 hash of the file, used for the final
-///   integrity check.
-/// * `get_chunk_data`: A callback function that takes a slice of chunk hashes
-///   and each corresponding chunks byte data.
-/// * `progress_cb`: A callback function for reporting the amount of bytes
-///   processed back to the host application.
-///
-/// # Returns
-///
-/// A `Result` which is:
-/// - `Ok(())` if the file is successfully rebuilt and its computed hash
-///   matches the `veri_hash`.
-/// - `Err(SpriteShrinkError)` if the computed hash does not match, or if a
-///   thread panics during execution.
-///
-/// # Type Parameters
-///
-/// * `D`: The type of the `get_chunk_data` callback, which must be a closure
-///   that is `Send`, `Sync`, and has a `'static` lifetime.
-/// * `H`: The generic hash type, which must be `Eq`, `Hash`,
-///   `Clone`, `Send`, `Sync`, and have a `'static` lifetime.
-pub fn verify_single_file<D, E, H, P>(
-    title: String,
-    fmp: &FileManifestParent<H>,
-    veri_hash: &[u8; 64],
-    get_chunk_data: D,
-    mut progress_cb: P
-) -> Result<(), SpriteShrinkError>
-where
-    D: Fn(&[H]) -> Result<Vec<Vec<u8>>, E> + Send + Sync + 'static,
-    E: std::error::Error + IsCancelled + Send + Sync + 'static,
-    H: Eq + std::hash::Hash + Clone + Send + Sync + 'static,
-    P: FnMut(u64) + Sync + Send + 'static,
-{
-    /*A batch size of 64 provides a good balance between reducing the overhead
-    of the get_chunk_data callback and keeping memory usage low per
-    verification task.*/
-    const BATCH_SIZE: usize = 64;
-
-    //flume tx and rx channels, limited\bounded to 4 messages.
-    let (to_hash_tx, to_hash_rx) = flume::bounded(4);
-
-    /*Puts the list of all hashes for a file in an arc array.*/
-    let all_hashes: Arc<[H]> = fmp.chunk_metadata.iter().map(|meta|
-        meta.hash.clone()).collect();
-
-    /*Encapsulates the get_chunk_data callback to be safely used by multiple
-    threads.*/
-    let get_chunk_data_arc = Arc::new(get_chunk_data);
-
-    //Start the fetch handle so it can begin getting the first batch of data.
-    let fetch_handle = {
-        let hashes_clone = Arc::clone(&all_hashes);
-        thread::spawn(move || {
-            for batch in hashes_clone.chunks(BATCH_SIZE) {
-            match (get_chunk_data_arc)(batch) {
-                Ok(chunk_data_batch) => {
-                    /*If sending fails, the receiver has hung up, so we can
-                    stop.*/
-                    if to_hash_tx.send(Ok(chunk_data_batch)).is_err() {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    /*Check if the error from the callback indicates
-                    cancellation.*/
-                    if e.is_cancelled() {
-                        let _ = to_hash_tx.send(
-                            Err(SpriteShrinkError::Cancelled)
-                        );
-                    } else {
-                        //Otherwise, treat it as a generic external error.
-                        let _ = to_hash_tx.send(Err(
-                            SpriteShrinkError::External(Box::new(e))
-                        ));
-                    }
-                    break;
-                }
-            }
-        }
-        })
-    };
-
-    //Start the SHA-512 hasher
-    let mut hasher = Sha512::new();
-
-    /*Until all chunks have been fed to the hasher, while loop will receive
-    chunk data and feed it to the hasher.*/
-    while let Ok(result) = to_hash_rx.recv() {
-        match result {
-            //Process the batch of chunks received from the fetcher thread.
-            Ok(chunk_batch) => {
-                for chunk_data in chunk_batch {
-                    //Report progress before updating the hasher.
-                    progress_cb(chunk_data.len() as u64);
-                    //Update the hash.
-                    hasher.update(&chunk_data);
-                }
-            }
-            Err(e) => {
-                //If we receive an error, we stop processing and return it.
-                return Err(e);
-            }
-        }
-    }
-
-    //Finalize and store sha-512 hash
-    let calculated_hash: [u8; 64] = hasher.finalize().into();
-
-    //Clean up threads and propogate errors if needed.
-    fetch_handle.join().map_err(|_| ProcessingError::ThreadPanic(
-        "Chunk fetching thread panicked.".to_string()))?;
-
-    /*Compare the generated hash with the pregenerated hash and return OK if
-    they match.*/
-    if calculated_hash.as_slice() == veri_hash {
-        Ok(())
-    } else {
-        Err(ProcessingError::HashMismatchError(title).into())
-    }
-}
-
 
 /// Generates a Zstandard compression dictionary from sample data and optimizes
 /// the dictionary.
@@ -591,8 +320,7 @@ pub fn gen_zstd_opt_dict(
 ///
 /// * `sorted_hashes`: Every unique chunk hash, in the order to write the
 ///   chunks in.
-/// * `total_data_size`: The total combined size in bytes of all unique chunks.
-/// * `target_dictionary_size`: The size of the dictionary to be trained,
+/// * `total_data_size`: The total combined size in bytes of all unique chunks,
 ///   used to reserve space for the samples.
 /// * `get_chunk_data`: A callback function for retrieving chunks' data by
 ///   their hashes, called with up to 256 hashes at a time.
@@ -613,7 +341,6 @@ pub fn gen_zstd_opt_dict(
 pub fn build_train_samples<E, F, H>(
     sorted_hashes: &[H],
     total_data_size: u64,
-    target_dictionary_size: usize,
     get_chunk_data: &F,
 ) -> Result<(Vec<u8>, Vec<usize>), ProcessingError>
 where
@@ -624,7 +351,6 @@ where
     sample_chunks(
         sorted_hashes,
         total_data_size,
-        target_dictionary_size,
         MAX_SAMPLES_SIZE,
         get_chunk_data,
     )
@@ -637,7 +363,6 @@ where
 fn sample_chunks<E, F, H>(
     sorted_hashes: &[H],
     total_data_size: u64,
-    target_dictionary_size: usize,
     max_samples_size: u64,
     get_chunk_data: &F,
 ) -> Result<(Vec<u8>, Vec<usize>), ProcessingError>
@@ -650,12 +375,19 @@ where
     set, not only its start. Data that fits under the limit gets a step of
     1 and uses every chunk.*/
     let step = total_data_size.div_ceil(max_samples_size).max(1);
-    let step = usize::try_from(step).unwrap_or(usize::MAX);
 
-    //Reserve capacity to avoid reallocations.
+    /*Reserve what the selected chunks are expected to add up to: all of
+    them when they fit under the limit, otherwise about a step's share,
+    at most the limit. The buffer then doesn't grow by doubling, which
+    copies it and leaves up to half its capacity unused while zstd
+    trains. Only the bytes reach zstd, never the capacity, so this can't
+    change the dictionary. A size that doesn't fit in memory isn't
+    reserved; the samples couldn't fit either.*/
+    let expected = (total_data_size / step).min(max_samples_size);
     let mut samples_buffer: Vec<u8> = Vec::with_capacity(
-        target_dictionary_size
+        usize::try_from(expected).unwrap_or(0)
     );
+    let step = usize::try_from(step).unwrap_or(usize::MAX);
     let mut sample_sizes: Vec<usize> = Vec::with_capacity(
         sorted_hashes.len().div_ceil(step)
     );
@@ -740,7 +472,8 @@ where
 ///   chunks in.
 /// * `total_data_size`: The total combined size in bytes of all unique chunks.
 /// * `worker_count`: The number of threads to use for parallel compression.
-/// * `dictionary_size`: The target size for the temporary dictionary.
+/// * `dictionary_size`: The target size for the temporary dictionary, at
+///   most [`MAX_DICTIONARY_SIZE`].
 /// * `compression_level`: The Zstandard compression level to be used by the
 ///   worker threads, capped at 7. The estimate only has to rank window and
 ///   dictionary sizes, and level 7 picks much the same ones as higher levels
@@ -752,12 +485,13 @@ where
 ///
 /// A `Result` which is:
 /// - `Ok(usize)` containing the total estimated compressed size in bytes.
-/// - `Err(SpriteShrinkError)` if reading the chunks or compression fails.
-pub fn test_compression<E, F, H>(
+/// - `Err(SpriteShrinkError)` if reading the chunks or compression fails,
+///   or `ProcessingError::InvalidDictionarySize`.
+pub(crate) fn test_compression<E, F, H>(
     sorted_hashes: &[H],
     total_data_size: u64,
     worker_count: usize,
-    dictionary_size: usize,
+    dictionary_size: u64,
     compression_level: i32,
     get_chunk_data: F,
 ) -> Result<usize, SpriteShrinkError>
@@ -766,11 +500,12 @@ where
     F: Fn(&[H]) -> Result<Vec<Vec<u8>>, E> + Send + Sync + 'static,
     H: Copy + Debug + Eq + Encode + Hash + Send + Sync + 'static,
 {
+    let dictionary_size = dictionary_capacity(dictionary_size)?;
+
     //Prepare the samples for dictionary generation.
     let (samples_for_dict, sample_sizes) = build_train_samples(
         sorted_hashes,
         total_data_size,
-        dictionary_size,
         &get_chunk_data
     )?;
 
@@ -907,15 +642,14 @@ impl<H: Copy> CheckedManifest<H> {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::HashMap, fmt::Write, io::{self, Cursor}, sync::mpsc,
-    };
+    use std::{collections::HashMap, io};
 
-    use fastcdc::v2020::StreamCDC;
+    use fastcdc::v2020::{FastCDC, Normalization};
     use proptest::{prelude::*, sample::Index};
     use sprite_shrink_test_support::tiled_bytes;
 
     use super::*;
+    use crate::lib_structs::{FileManifestParent, SSAChunkMeta};
 
     /// Pseudo-random bytes from a fixed-seed xorshift generator.
     fn test_bytes(len: usize) -> Vec<u8> {
@@ -930,8 +664,8 @@ mod tests {
             .collect()
     }
 
-    // The CLI streams files through StreamCDC with these settings
-    // (`default.rs` and `optical.rs`). If they drift apart, the same file is
+    // Files are streamed through StreamCDC with these limits (`compress.rs`
+    // and the CLI's `optical.rs`). If they drift apart, the same file is
     // cut differently depending on which path compressed it.
     #[test]
     fn window_size_limits_are_fastcdc_s() {
@@ -946,61 +680,10 @@ mod tests {
     }
 
     #[test]
-    fn chunk_data_matches_cli_stream_chunker() {
-        let window_size: u64 = 4096;
-        let file_data = FileData {
-            file_name: "test.bin".to_string(),
-            file_data: test_bytes(1 << 20),
-        };
-
-        let sizes = chunker_sizes(window_size).unwrap();
-        let in_memory: Vec<(u64, usize)> =
-            chunk_data(&file_data, SS_SEED, sizes)
-                .iter()
-                .map(|c| (u64::try_from(c.offset).unwrap(), c.length))
-                .collect();
-
-        let streamed: Vec<(u64, usize)> = StreamCDC::with_level_and_seed(
-            Cursor::new(&file_data.file_data),
-            u32::try_from(window_size / 4).unwrap(),
-            u32::try_from(window_size).unwrap(),
-            u32::try_from(window_size * 4).unwrap(),
-            Normalization::Level0,
-            SS_SEED,
-        )
-        .map(|c| {
-            let c = c.unwrap();
-            (c.offset, c.length)
-        })
-        .collect();
-
-        assert!(in_memory.len() > 100, "too few chunks to compare");
-        assert_eq!(in_memory, streamed);
-    }
-
-    fn file(file_data: Vec<u8>) -> FileData {
-        FileData { file_name: "test.bin".to_string(), file_data }
-    }
-
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().fold(String::new(), |mut hex, byte| {
-            write!(hex, "{byte:02x}").unwrap();
-            hex
-        })
-    }
-
-    #[test]
     fn window_size_must_be_within_fastcdc_limits() {
         for window_size in [MIN_WINDOW_SIZE, 2048, MAX_WINDOW_SIZE] {
-            let processed = process_file_in_memory(
-                file(test_bytes(4096)),
-                window_size,
-            );
-            assert!(
-                matches!(processed, Ok(Some(_))),
-                "window size {window_size}: {:?}",
-                processed.err()
-            );
+            let sizes = chunker_sizes(window_size);
+            assert!(sizes.is_ok(), "window size {window_size}: {sizes:?}");
         }
 
         // 2^34 + 2048 used to be truncated to a 2048-byte window.
@@ -1013,20 +696,14 @@ mod tests {
             u64::MAX,
         ];
         for window_size in rejected {
-            for len in [4096, 0] {
-                let processed =
-                    process_file_in_memory(file(test_bytes(len)), window_size);
-                assert!(
-                    matches!(
-                        processed,
-                        Err(SpriteShrinkError::Processing(
-                            ProcessingError::InvalidWindowSize(size)
-                        )) if size == window_size
-                    ),
-                    "window size {window_size}, {len} bytes: {:?}",
-                    processed.map(|data| data.is_some())
-                );
-            }
+            let sizes = chunker_sizes(window_size);
+            assert!(
+                matches!(
+                    sizes,
+                    Err(ProcessingError::InvalidWindowSize(size)) if size == window_size
+                ),
+                "window size {window_size}: {sizes:?}"
+            );
         }
     }
 
@@ -1036,34 +713,6 @@ mod tests {
             ProcessingError::InvalidWindowSize(100).to_string(),
             "Window size 100 is outside the supported range of 256 to \
              4194304 bytes"
-        );
-    }
-
-    #[test]
-    fn empty_file_is_skipped() {
-        let processed = process_file_in_memory(file(Vec::new()), 2048);
-        assert!(
-            matches!(processed, Ok(None)),
-            "{:?}",
-            processed.map(|data| data.is_some())
-        );
-    }
-
-    #[test]
-    fn verification_hash_is_sha_512() {
-        // The FIPS 180-2 test vectors.
-        assert_eq!(
-            hex(&generate_sha_512(b"")),
-            "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce\
-             47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"
-        );
-
-        let processed =
-            process_file_in_memory(file(b"abc".to_vec()), 2048).unwrap();
-        assert_eq!(
-            hex(&processed.unwrap().veri_hash),
-            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
-             2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
         );
     }
 
@@ -1085,100 +734,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn chunk_boundaries_are_pinned() {
-        let processed =
-            process_file_in_memory(file(test_bytes(16 * 1024)), 1024)
-                .unwrap()
-                .unwrap();
-        let lengths: Vec<usize> =
-            processed.chunks.iter().map(|chunk| chunk.length).collect();
-
-        assert_eq!(
-            lengths,
-            [
-                464, 725, 1078, 886, 654, 2545, 1000, 1182, 1058, 2618, 1254,
-                333, 675, 318, 1594
-            ]
-        );
-    }
-
-    /// Checks that `processed`'s chunks tile the file in order, within the
-    /// window's size bounds, and that the manifest built from them hashes
-    /// and locates each chunk's bytes.
-    fn assert_chunks_tile_the_file<H: Hashable>(
-        processed: &ProcessedFileData,
-        window_size: u64,
-    ) -> Result<(), TestCaseError> {
-        let data = &processed.file_data;
-        let (min_size, _, max_size) = chunker_sizes(window_size)
-            .map_err(|err| TestCaseError::fail(err.to_string()))?;
-        // FastCDC tests two bytes per step from `min_size / 2 * 2`, so an
-        // odd minimum can give a chunk one byte shorter.
-        let min_size = min_size as usize / 2 * 2;
-        let max_size = max_size as usize;
-
-        let mut offset = 0;
-        for (index, chunk) in processed.chunks.iter().enumerate() {
-            prop_assert_eq!(chunk.offset, offset);
-            prop_assert!(chunk.length <= max_size, "{chunk:?}");
-            // Only the last chunk may end short, at the end of the file.
-            if index + 1 < processed.chunks.len() {
-                prop_assert!(chunk.length >= min_size, "{chunk:?}");
-            }
-            offset += chunk.length;
-        }
-        prop_assert_eq!(offset, data.len());
-
-        let (manifest, chunk_list) =
-            create_file_manifest_and_chunks::<H>(data, &processed.chunks);
-        prop_assert_eq!(manifest.chunk_count, processed.chunks.len() as u64);
-        prop_assert_eq!(manifest.chunk_metadata.len(), processed.chunks.len());
-        prop_assert_eq!(chunk_list.len(), processed.chunks.len());
-
-        let entries = processed
-            .chunks
-            .iter()
-            .zip(&manifest.chunk_metadata)
-            .zip(&chunk_list);
-        for ((chunk, meta), (hash, bytes)) in entries {
-            let expected = &data[chunk.offset..chunk.offset + chunk.length];
-            prop_assert_eq!(meta.offset, chunk.offset as u64);
-            prop_assert_eq!(meta.length as usize, chunk.length);
-            prop_assert_eq!(meta.hash, H::from_bytes_with_seed(expected));
-            prop_assert_eq!(*hash, meta.hash);
-            prop_assert_eq!(bytes.as_slice(), expected);
-        }
-        Ok(())
-    }
-
     type ChunkResult = Result<Vec<Vec<u8>>, SpriteShrinkError>;
-
-    /// A file chunked for verification: its manifest, its SHA-512 and the
-    /// bytes of each chunk by hash.
-    struct StoredFile {
-        manifest: FileManifestParent<u64>,
-        veri_hash: [u8; 64],
-        chunks: HashMap<u64, Vec<u8>>,
-    }
-
-    /// `test_bytes(len)`, chunked with the smallest window so it splits
-    /// into many chunks.
-    fn stored_file(len: usize) -> StoredFile {
-        let processed =
-            process_file_in_memory(file(test_bytes(len)), MIN_WINDOW_SIZE)
-                .unwrap()
-                .unwrap();
-        let (manifest, chunk_list) = create_file_manifest_and_chunks::<u64>(
-            &processed.file_data,
-            &processed.chunks,
-        );
-        StoredFile {
-            manifest,
-            veri_hash: processed.veri_hash,
-            chunks: chunk_list.into_iter().collect(),
-        }
-    }
 
     /// A chunk callback that reads each requested chunk from `chunks`.
     fn read_from(
@@ -1187,183 +743,6 @@ mod tests {
         move |hashes| {
             Ok(hashes.iter().map(|hash| chunks[hash].clone()).collect())
         }
-    }
-
-    /// Verifies `stored` as "rom.bin", reading its chunks through `read`.
-    fn verify_with<D>(
-        stored: &StoredFile,
-        read: D,
-    ) -> Result<(), SpriteShrinkError>
-    where
-        D: Fn(&[u64]) -> ChunkResult + Send + Sync + 'static,
-    {
-        verify_single_file(
-            "rom.bin".to_string(),
-            &stored.manifest,
-            &stored.veri_hash,
-            read,
-            |_| {},
-        )
-    }
-
-    fn is_hash_mismatch(result: &Result<(), SpriteShrinkError>) -> bool {
-        matches!(
-            result,
-            Err(SpriteShrinkError::Processing(
-                ProcessingError::HashMismatchError(title)
-            )) if title == "rom.bin"
-        )
-    }
-
-    #[test]
-    fn verify_accepts_the_original_chunks_and_reports_progress() {
-        let stored = stored_file(64 * 1024);
-        // More than two of the callback's 64-chunk batches.
-        assert!(stored.manifest.chunk_count > 128, "too few chunks");
-
-        let (requested_tx, requested_rx) = mpsc::channel();
-        let read = read_from(stored.chunks.clone());
-        let read = move |hashes: &[u64]| {
-            requested_tx.send(hashes.to_vec()).unwrap();
-            read(hashes)
-        };
-        let (progress_tx, progress_rx) = mpsc::channel();
-        verify_single_file(
-            "rom.bin".to_string(),
-            &stored.manifest,
-            &stored.veri_hash,
-            read,
-            move |bytes| progress_tx.send(bytes).unwrap(),
-        )
-        .unwrap();
-
-        // Every chunk is read once, in file order, and reported as it's
-        // hashed.
-        let requested: Vec<u64> = requested_rx.into_iter().flatten().collect();
-        let progress: Vec<u64> = progress_rx.into_iter().collect();
-        let metadata = &stored.manifest.chunk_metadata;
-        assert_eq!(
-            requested,
-            metadata.iter().map(|meta| meta.hash).collect::<Vec<_>>()
-        );
-        assert_eq!(
-            progress,
-            metadata
-                .iter()
-                .map(|meta| u64::from(meta.length))
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(progress.iter().sum::<u64>(), 64 * 1024);
-    }
-
-    #[test]
-    fn verify_reports_a_changed_byte_with_the_file_title() {
-        let stored = stored_file(16 * 1024);
-        let mut chunks = stored.chunks.clone();
-        let middle = stored.manifest.chunk_metadata
-            [stored.manifest.chunk_metadata.len() / 2]
-            .hash;
-        chunks.get_mut(&middle).unwrap()[0] ^= 1;
-
-        let result = verify_with(&stored, read_from(chunks));
-        assert!(is_hash_mismatch(&result), "{result:?}");
-        assert_eq!(
-            result.unwrap_err().to_string(),
-            "Verification failed for file: rom.bin"
-        );
-    }
-
-    // The callback returning the wrong number of chunks changes the bytes
-    // hashed, so it fails verification instead of hanging or panicking.
-    #[test]
-    fn verify_reports_missing_or_extra_chunk_data_as_a_mismatch() {
-        let stored = stored_file(16 * 1024);
-
-        let read = read_from(stored.chunks.clone());
-        let missing = move |hashes: &[u64]| {
-            read(hashes).map(|mut chunks| {
-                chunks.pop();
-                chunks
-            })
-        };
-        let result = verify_with(&stored, missing);
-        assert!(is_hash_mismatch(&result), "{result:?}");
-
-        let read = read_from(stored.chunks.clone());
-        let extra = move |hashes: &[u64]| {
-            read(hashes).map(|mut chunks| {
-                chunks.push(b"extra".to_vec());
-                chunks
-            })
-        };
-        let result = verify_with(&stored, extra);
-        assert!(is_hash_mismatch(&result), "{result:?}");
-    }
-
-    #[test]
-    fn verify_reports_cancellation_from_the_callback() {
-        let stored = stored_file(16 * 1024);
-
-        let result = verify_with(&stored, |_: &[u64]| -> ChunkResult {
-            Err(SpriteShrinkError::Cancelled)
-        });
-        assert!(
-            matches!(result, Err(SpriteShrinkError::Cancelled)),
-            "{result:?}"
-        );
-    }
-
-    #[test]
-    fn verify_wraps_other_callback_errors() {
-        let stored = stored_file(16 * 1024);
-
-        let result = verify_with(&stored, |_: &[u64]| -> ChunkResult {
-            Err(io::Error::other("disk read failed").into())
-        });
-        assert!(
-            matches!(result, Err(SpriteShrinkError::External(_))),
-            "{result:?}"
-        );
-        assert_eq!(
-            result.unwrap_err().to_string(),
-            "An external error occurred: disk read failed"
-        );
-    }
-
-    #[test]
-    fn verify_reports_a_panicking_callback() {
-        let stored = stored_file(16 * 1024);
-
-        let result = verify_with(&stored, |_: &[u64]| -> ChunkResult {
-            panic!("callback panicked on purpose")
-        });
-        assert!(
-            matches!(
-                result,
-                Err(SpriteShrinkError::Processing(
-                    ProcessingError::ThreadPanic(_)
-                ))
-            ),
-            "{result:?}"
-        );
-    }
-
-    #[test]
-    fn verify_compares_an_empty_manifest_with_the_hash_of_no_data() {
-        let empty = StoredFile {
-            manifest: manifest_of(&[]),
-            veri_hash: generate_sha_512(b""),
-            chunks: HashMap::new(),
-        };
-        let no_reads = |_: &[u64]| -> ChunkResult {
-            panic!("an empty manifest has no chunks to read")
-        };
-
-        verify_with(&empty, no_reads).unwrap();
-
-        let abc = StoredFile { veri_hash: generate_sha_512(b"abc"), ..empty };
-        let result = verify_with(&abc, no_reads);
-        assert!(is_hash_mismatch(&result), "{result:?}");
     }
 
     /// A manifest of contiguous chunks with the given lengths, each hashed
@@ -1473,23 +852,6 @@ mod tests {
     }
 
     proptest! {
-        #[test]
-        fn chunks_tile_the_file_and_hash_their_bytes(
-            seed in 1..=u64::MAX,
-            len in 1..=64 * 1024_usize,
-            window_size in MIN_WINDOW_SIZE..=8 * 1024,
-        ) {
-            let processed = process_file_in_memory(
-                file(tiled_bytes(seed, len)),
-                window_size,
-            )
-            .unwrap()
-            .unwrap();
-
-            assert_chunks_tile_the_file::<u64>(&processed, window_size)?;
-            assert_chunks_tile_the_file::<u128>(&processed, window_size)?;
-        }
-
         /// Joining the ranges `get_seek_chunks` returns reads exactly the
         /// requested bytes, and every range it returns is needed.
         #[test]
@@ -1541,7 +903,7 @@ mod tests {
         let mut hashes: Vec<u64> = chunks.keys().copied().collect();
         hashes.sort_unstable();
         let total = chunks.values().map(|c| c.len() as u64).sum();
-        sample_chunks(&hashes, total, 0, max_samples_size, &read_from(chunks))
+        sample_chunks(&hashes, total, max_samples_size, &read_from(chunks))
             .unwrap()
     }
 
@@ -1561,7 +923,7 @@ mod tests {
         let total = chunks.values().map(|c| c.len() as u64).sum();
 
         let (buffer, sizes) =
-            build_train_samples(&hashes, total, 4096, &read_from(chunks))
+            build_train_samples(&hashes, total, &read_from(chunks))
                 .unwrap();
 
         let all: Vec<u8> = (0..10).collect();
@@ -1600,7 +962,6 @@ mod tests {
             let result = build_train_samples(
                 &[1_u64, 2],
                 200,
-                4096,
                 &|_: &[u64]| -> ChunkResult { Ok(vec![vec![7; 100]; count]) },
             );
             let Err(ProcessingError::SampleGeneration(message)) = result
@@ -1621,7 +982,6 @@ mod tests {
         let cancelled = build_train_samples(
             &[1_u64],
             100,
-            4096,
             &|_: &[u64]| -> ChunkResult { Err(SpriteShrinkError::Cancelled) },
         );
         assert!(
@@ -1632,7 +992,6 @@ mod tests {
         let failed = build_train_samples(
             &[1_u64],
             100,
-            4096,
             &|_: &[u64]| -> ChunkResult {
                 Err(io::Error::other("disk read failed").into())
             },
@@ -1646,18 +1005,20 @@ mod tests {
     /// The unique chunks of a 256 KiB ROM-like file cut with a 1 KiB window:
     /// enough distinct data to train a dictionary on.
     fn rom_chunks() -> HashMap<u64, Vec<u8>> {
-        let processed = process_file_in_memory(
-            file(tiled_bytes(0x5EED_0007, 256 * 1024)),
-            1024,
+        let data = tiled_bytes(0x5EED_0007, 256 * 1024);
+        let (min_size, avg_size, max_size) = chunker_sizes(1024).unwrap();
+        FastCDC::with_level_and_seed(
+            &data,
+            min_size,
+            avg_size,
+            max_size,
+            Normalization::Level0,
+            SS_SEED,
         )
-        .unwrap()
-        .unwrap();
-        create_file_manifest_and_chunks::<u64>(
-            &processed.file_data,
-            &processed.chunks,
-        )
-        .1
-        .into_iter()
+        .map(|chunk| {
+            let bytes = data[chunk.offset..chunk.offset + chunk.length].to_vec();
+            (u64::from_bytes_with_seed(&bytes), bytes)
+        })
         .collect()
     }
 
@@ -1674,7 +1035,7 @@ mod tests {
     fn opt_dictionary_trains_on_enough_samples() {
         let (hashes, total, chunks) = rom_store();
         let (buffer, sizes) =
-            build_train_samples(&hashes, total, 4096, &read_from(chunks))
+            build_train_samples(&hashes, total, &read_from(chunks))
                 .unwrap();
 
         let dictionary =

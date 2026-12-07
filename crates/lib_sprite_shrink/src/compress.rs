@@ -13,7 +13,7 @@ use std::{
     io::{self, BufReader, Read},
     num::NonZeroUsize,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
@@ -31,8 +31,10 @@ use crate::{
         ChunkHasher, FileManifestParent, Progress, SerializedData,
         SSAChunkMeta, SSMCTocEntry,
     },
-    parsing::SS_SEED,
-    processing::{Hashable, ProcessingError, chunker_sizes, test_compression},
+    parsing::{SS_SEED, check_entry_name},
+    processing::{
+        Hashable, ProcessingError, chunker_sizes, test_compression,
+    },
     serialization::{build_ssmc_prefix, serialize_manifests},
 };
 
@@ -156,6 +158,41 @@ struct Shared<H, R, C> {
     read: R,
     cancelled: C,
     store: Store<H>,
+}
+
+/// The first error the chunk store raised while the compressor read from it.
+///
+/// The compressor passes an error from its read callback on as a message
+/// only. So the store gives it a stand-in and keeps the error, which the
+/// caller gets back as it was raised: an input that changed is
+/// `InputChanged`, not an external error.
+#[derive(Default)]
+struct StoreError(OnceLock<SpriteShrinkError>);
+
+impl StoreError {
+    /// Keeps `error` if it's the first, and returns the stand-in to give
+    /// the compressor. A cancellation is passed on as it is: the compressor
+    /// keeps that.
+    fn keep(&self, error: SpriteShrinkError) -> SpriteShrinkError {
+        if error.is_cancelled() {
+            return error;
+        }
+        // Only the first is kept; the compressor stops at it.
+        let _not_first = self.0.set(error);
+        SpriteShrinkError::External("the chunk store failed".into())
+    }
+
+    /// The store's error in place of `error`, the compressor's, if the store
+    /// raised one. Once the compressor has returned, `kept` is the only
+    /// handle left, so the error can be taken out.
+    fn restore(kept: Arc<Self>, error: SpriteShrinkError) -> SpriteShrinkError {
+        if error.is_cancelled() {
+            return error;
+        }
+        Arc::into_inner(kept)
+            .and_then(|kept| kept.0.into_inner())
+            .unwrap_or(error)
+    }
 }
 
 /// Files split into chunks by [`chunk_files`], ready to be checked and
@@ -605,6 +642,8 @@ where
 ///
 /// - `ProcessingError::InvalidWindowSize` for a window size outside
 ///   [`MIN_WINDOW_SIZE`] to [`MAX_WINDOW_SIZE`].
+/// - `ParsingError::InvalidEntryName` for a name that fails
+///   [`check_entry_name`], which readers would refuse.
 /// - `ProcessingError::DuplicateInputName` if two inputs have one name.
 /// - `SpriteShrinkError::External` for an error from `read`.
 /// - `SpriteShrinkError::Cancelled` if `cancelled` returns true, or `read`
@@ -612,6 +651,7 @@ where
 ///
 /// [`MIN_WINDOW_SIZE`]: crate::MIN_WINDOW_SIZE
 /// [`MAX_WINDOW_SIZE`]: crate::MAX_WINDOW_SIZE
+/// [`check_entry_name`]: crate::check_entry_name
 pub fn chunk_files<H, R, C, E, P>(
     inputs: Vec<InputFile>,
     read: R,
@@ -628,9 +668,15 @@ where
 {
     let sizes = chunker_sizes(options.window_size)?;
 
+    /*The names are checked before anything is read: the prefix is built
+    from them after compressing, and readers refuse a name that fails
+    check_entry_name.*/
     let mut names = HashSet::with_capacity(inputs.len());
-    if let Some(input) = inputs.iter().find(|input| !names.insert(&input.name)) {
-        return Err(ProcessingError::DuplicateInputName(input.name.clone()).into());
+    for input in &inputs {
+        check_entry_name(&input.name)?;
+        if !names.insert(&input.name) {
+            return Err(ProcessingError::DuplicateInputName(input.name.clone()).into());
+        }
     }
 
     let store = match options.storage {
@@ -695,36 +741,47 @@ where
         &self.serialized.archive_toc
     }
 
-    /// A read callback for the compressor, which owns what it uses.
+    /// A read callback for the compressor, which owns what it uses. Its
+    /// errors are kept in `kept`.
     fn chunk_fetcher(
-        &self,
+        shared: Arc<Shared<H, R, C>>,
+        kept: &Arc<StoreError>,
     ) -> impl Fn(&[H]) -> Result<Vec<Vec<u8>>, SpriteShrinkError> + Send + Sync + 'static
     {
-        let shared = Arc::clone(&self.shared);
-        move |hashes: &[H]| shared.get_chunks(hashes)
+        let kept = Arc::clone(kept);
+        move |hashes: &[H]| shared.get_chunks(hashes).map_err(|error| kept.keep(error))
     }
 
     /// Estimates the archive's size with a dictionary of `dictionary_size`
-    /// bytes, for tuning; see [`test_compression`](crate::test_compression).
+    /// bytes, for choosing a window or dictionary size: it trains a
+    /// dictionary and compresses every chunk on `worker_threads` threads at
+    /// `compression_level`, capped at 7, keeping only the sizes. Level 7
+    /// ranks sizes much as higher levels do, for less time.
     ///
     /// # Errors
     ///
-    /// As [`test_compression`](crate::test_compression), and
-    /// `ProcessingError::InputChanged` in [`ChunkStorage::Source`] mode.
+    /// - `ProcessingError::InvalidDictionarySize` if `dictionary_size` is
+    ///   more than [`MAX_DICTIONARY_SIZE`](crate::MAX_DICTIONARY_SIZE).
+    /// - `ProcessingError::SampleGeneration` or `ArchiveError` variants if
+    ///   sampling or compressing fails.
+    /// - `ProcessingError::InputChanged` in [`ChunkStorage::Source`] mode.
+    /// - `SpriteShrinkError::External` for an error from the read callback.
+    /// - `SpriteShrinkError::Cancelled` if the run was cancelled.
     pub fn test_compression(
         &self,
         compression_level: i32,
-        dictionary_size: usize,
+        dictionary_size: u64,
         worker_threads: usize,
     ) -> Result<usize, SpriteShrinkError> {
+        let kept = Arc::new(StoreError::default());
         test_compression(
             &self.serialized.sorted_hashes,
             self.unique_size,
             worker_threads,
             dictionary_size,
             compression_level,
-            self.chunk_fetcher(),
-        )
+            Self::chunk_fetcher(Arc::clone(&self.shared), &kept),
+        ).map_err(|error| StoreError::restore(kept, error))
     }
 
     /// Rebuilds every file from the stored chunks and checks it against the
@@ -785,9 +842,11 @@ where
     ///
     /// # Errors
     ///
-    /// - The compressor's errors, as [`ArchiveBuilder::build`]; an error
-    ///   from `write` or reading a chunk comes back as
-    ///   `ArchiveError::External` with its message.
+    /// - The compressor's errors, as [`ArchiveBuilder::build`], including
+    ///   `ProcessingError::InvalidDictionarySize`; an error from `write`
+    ///   comes back as `ArchiveError::External` with its message.
+    /// - `ProcessingError::InputChanged` in [`ChunkStorage::Source`] mode.
+    /// - `SpriteShrinkError::External` for an error from the read callback.
     /// - `SpriteShrinkError::Cancelled` if the run was cancelled or `write`
     ///   reports a cancellation.
     /// - [`build_ssmc_prefix`]'s errors.
@@ -806,7 +865,8 @@ where
         drop(file_hashes);
         /*The closure owns the only handle on the chunk store, so the store
         is freed when the build finishes, before the prefix is built.*/
-        let fetch = move |hashes: &[H]| shared.get_chunks(hashes);
+        let kept = Arc::new(StoreError::default());
+        let fetch = Self::chunk_fetcher(shared, &kept);
         let SerializedData {
             ser_file_manifest,
             archive_toc,
@@ -825,7 +885,8 @@ where
             .dictionary_size(options.dictionary_size)
             .optimize_dictionary(options.optimize_dictionary)
             .worker_threads(options.worker_threads);
-        let comp = builder.with_progress(progress).build()?;
+        let comp = builder.with_progress(progress).build()
+            .map_err(|error| StoreError::restore(kept, error))?;
 
         let prefix = build_ssmc_prefix(
             &archive_toc,
@@ -840,6 +901,9 @@ where
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+    use sprite_shrink_test_support::tiled_bytes;
+
     use super::*;
 
     /// `len` bytes that don't repeat, so they cut into many chunks.
@@ -857,41 +921,162 @@ mod tests {
         ChunkOptions { window_size: 1024, worker_threads: 2, storage }
     }
 
-    #[test]
-    fn an_input_that_changes_after_chunking_is_reported() {
+    /// A read callback, boxed so [`chunked_then_changed`] can name it.
+    type BoxedRead = Box<dyn Fn(usize, u64, &mut [u8]) -> Result<(), SpriteShrinkError> + Send + Sync>;
+
+    /// One input chunked from source, which then reads back different.
+    fn chunked_then_changed() -> ChunkedFiles<u64, BoxedRead, fn() -> bool> {
         let data = Arc::new(noise(64 * 1024));
         let changed = Arc::new(AtomicBool::new(false));
-        let read = {
-            let data = Arc::clone(&data);
+        let read: BoxedRead = {
             let changed = Arc::clone(&changed);
-            move |_: usize, offset: u64, buf: &mut [u8]| {
+            Box::new(move |_: usize, offset: u64, buf: &mut [u8]| {
                 let start = usize::try_from(offset).unwrap();
                 buf.copy_from_slice(&data[start..start + buf.len()]);
                 if changed.load(Ordering::Relaxed) {
                     buf[0] ^= 1;
                 }
-                Ok::<_, SpriteShrinkError>(())
-            }
+                Ok(())
+            })
         };
         let input = InputFile { name: "a.bin".to_string(), size: 64 * 1024 };
         let chunked = chunk_files::<u64, _, _, _, _>(
             vec![input],
             read,
-            || false,
+            (|| false) as fn() -> bool,
             options(ChunkStorage::Source),
             |_| {},
         ).unwrap();
-
         changed.store(true, Ordering::Relaxed);
-        let error = chunked.verify(1, |_| {}).unwrap_err();
+        chunked
+    }
+
+    fn assert_input_changed(error: &SpriteShrinkError) {
         assert!(
             matches!(
-                &error,
+                error,
                 SpriteShrinkError::Processing(ProcessingError::InputChanged(name))
                     if name == "a.bin"
             ),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn an_input_that_changes_after_chunking_is_reported() {
+        assert_input_changed(&chunked_then_changed().verify(1, |_| {}).unwrap_err());
+    }
+
+    /*The compressor passes on a read error as its message only, so this
+    checks the chunk store's own error gets back to the caller.*/
+    #[test]
+    #[cfg_attr(miri, ignore = "zstd is C code, which Miri can't run")]
+    fn an_input_that_changes_is_reported_when_compressing_too() {
+        let chunked = chunked_then_changed();
+        assert_input_changed(&chunked.test_compression(1, 1024, 1).unwrap_err());
+
+        let options = CompressOptions {
+            compression_level: 1,
+            dictionary_size: 1024,
+            optimize_dictionary: false,
+            worker_threads: 1,
+            hash_type: crate::HASH_TYPE_XXH3_64,
+        };
+        let write = |_: &[u8]| Ok::<_, SpriteShrinkError>(());
+        assert_input_changed(&chunked.compress(options, write, |_| {}).unwrap_err());
+    }
+
+    /// `data` chunked by `chunk_files` as one file, read back from source.
+    fn manifest_of<H: Hashable + Ord>(data: Vec<u8>, window_size: u64) -> FileManifestParent<H> {
+        let input = InputFile { name: "a.bin".to_string(), size: data.len() as u64 };
+        let read = move |_: usize, offset: u64, buf: &mut [u8]| {
+            let start = usize::try_from(offset).unwrap();
+            buf.copy_from_slice(&data[start..start + buf.len()]);
+            Ok::<_, SpriteShrinkError>(())
+        };
+        let options = ChunkOptions { window_size, worker_threads: 1, storage: ChunkStorage::Source };
+        let chunked = chunk_files::<H, _, _, _, _>(vec![input], read, || false, options, |_| {})
+            .unwrap();
+        chunked.serialized.ser_file_manifest.into_iter().next().unwrap()
+    }
+
+    /// Pseudo-random bytes from a fixed-seed xorshift generator.
+    fn test_bytes(len: usize) -> Vec<u8> {
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state.to_be_bytes()[0]
+            })
+            .collect()
+    }
+
+    // Archives store these cuts, and new data only deduplicates against an
+    // existing archive if it's cut the same way. A failure here after a
+    // dependency upgrade means FastCDC changed its output.
+    #[test]
+    fn chunk_boundaries_are_pinned() {
+        let manifest = manifest_of::<u64>(test_bytes(16 * 1024), 1024);
+        let lengths: Vec<u32> =
+            manifest.chunk_metadata.iter().map(|chunk| chunk.length).collect();
+
+        assert_eq!(
+            lengths,
+            [
+                464, 725, 1078, 886, 654, 2545, 1000, 1182, 1058, 2618, 1254,
+                333, 675, 318, 1594
+            ]
+        );
+    }
+
+    /// Checks that `manifest`'s chunks tile `data` in order, within the
+    /// window's size bounds, and that each hashes its bytes.
+    fn assert_chunks_tile_the_file<H: Hashable>(
+        data: &[u8],
+        manifest: &FileManifestParent<H>,
+        window_size: u64,
+    ) -> Result<(), TestCaseError> {
+        let (min_size, _, max_size) = chunker_sizes(window_size)
+            .map_err(|err| TestCaseError::fail(err.to_string()))?;
+        // FastCDC tests two bytes per step from `min_size / 2 * 2`, so an
+        // odd minimum can give a chunk one byte shorter.
+        let min_size = min_size / 2 * 2;
+
+        let chunks = &manifest.chunk_metadata;
+        prop_assert_eq!(manifest.chunk_count, chunks.len() as u64);
+        let mut offset = 0_u64;
+        for (index, chunk) in chunks.iter().enumerate() {
+            prop_assert_eq!(chunk.offset, offset);
+            prop_assert!(chunk.length <= max_size, "{chunk:?}");
+            // Only the last chunk may end short, at the end of the file.
+            if index + 1 < chunks.len() {
+                prop_assert!(chunk.length >= min_size, "{chunk:?}");
+            }
+            let start = usize::try_from(chunk.offset)
+                .map_err(|err| TestCaseError::fail(err.to_string()))?;
+            let bytes = &data[start..start + chunk.length as usize];
+            prop_assert_eq!(chunk.hash, H::from_bytes_with_seed(bytes));
+            offset += u64::from(chunk.length);
+        }
+        prop_assert_eq!(offset, data.len() as u64);
+        Ok(())
+    }
+
+    proptest! {
+        #[test]
+        fn chunks_tile_the_file_and_hash_their_bytes(
+            seed in 1..=u64::MAX,
+            len in 1..=64 * 1024_usize,
+            window_size in crate::MIN_WINDOW_SIZE..=8 * 1024,
+        ) {
+            let data = tiled_bytes(seed, len);
+            let manifest = manifest_of::<u64>(data.clone(), window_size);
+            assert_chunks_tile_the_file(&data, &manifest, window_size)?;
+            let manifest = manifest_of::<u128>(data.clone(), window_size);
+            assert_chunks_tile_the_file(&data, &manifest, window_size)?;
+        }
     }
 
     #[test]

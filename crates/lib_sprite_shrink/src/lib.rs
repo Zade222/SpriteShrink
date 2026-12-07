@@ -31,9 +31,9 @@ mod lib_structs;
 pub use lib_structs::{
     ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, SSMC_UID,
     ChunkHashState, ChunkHasher, ChunkLocation, ChunkMap, ChunkSet,
-    CompressionResult, FileData, FileHeader, FileManifestParent,
-    FileRegion, HashType, ParsedSSMC, ProcessedFileData, Progress,
-    SeekMetadata, SerializedData, SSAChunkMeta, SSMCFormatData,
+    CompressionResult, FileHeader, FileManifestParent,
+    FileRegion, HashType, ParsedSSMC, Progress,
+    SeekMetadata, SSAChunkMeta, SSMCFormatData,
     SSMCTocEntry
 };
 
@@ -47,13 +47,9 @@ pub use parsing::{
 
 mod processing;
 pub use processing::{
-    MAX_CHUNK_LEN, MAX_WINDOW_SIZE, MIN_WINDOW_SIZE,
+    MAX_CHUNK_LEN, MAX_DICTIONARY_SIZE, MAX_WINDOW_SIZE, MIN_WINDOW_SIZE,
     Hashable,
-    create_file_manifest_and_chunks, process_file_in_memory,
-    verify_single_file, test_compression};
+};
 
 mod serialization;
-pub use serialization::{
-    build_ssmc_prefix, chunk_layout_order, dashmap_values_to_vec,
-    serialize_uncompressed_data
-};
+pub use serialization::{build_ssmc_prefix, chunk_layout_order};

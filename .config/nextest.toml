@@ -15,8 +15,8 @@ filter = '''
         | test(=ffi_smoke::a_failing_or_cancelling_callback_stops_the_write_with_its_status)
     ))
     | (package(sprite_shrink) & (
-        test(=ffi_smoke::ffi_serialized_files_u64_match_rust_api)
-        | test(=ffi_smoke::ffi_serialized_files_u128_match_rust_api)
+        test(=ffi_smoke::files_are_chunked_and_verified_through_the_compressor)
+        | test(=ffi_smoke::a_failing_or_cancelling_callback_stops_the_compressor_with_its_status)
     ))
 '''
 priority = 10

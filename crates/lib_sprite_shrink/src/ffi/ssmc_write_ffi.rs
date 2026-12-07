@@ -14,12 +14,15 @@ use crate::{
     processing::Hashable,
 };
 
-/// Takes the next `length` bytes of the file being written, in order from
-/// its start. `data` is never null. An empty file gets no calls.
+/// Takes the next `length` bytes of the output, in order from its start:
+/// the file `ssmc_file_write` is extracting, or the compressed data
+/// `ssmc_compressor_compress` makes. `data` is never null. An empty file
+/// gets no calls.
 ///
 /// It returns `SS_CALLBACK_STATUS_OK` to go on, or another value to stop
-/// the write: `SS_CALLBACK_STATUS_CANCELLED` to cancel it, anything else
-/// for an error. It's called on the thread that called `ssmc_file_write`.
+/// the call: `SS_CALLBACK_STATUS_CANCELLED` to cancel it, anything else
+/// for an error. It's called on the thread that called the function it was
+/// given to.
 //
 // `Option` so a null pointer from C is a `None` to check, not undefined
 // behaviour; cbindgen writes it as a plain function pointer. It spells the

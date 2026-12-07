@@ -1,25 +1,20 @@
 //! Builds an SSMC archive with the public API and reads every file back,
 //! the way a host would.
 //!
-//! Writing goes through the same functions the CLI uses, so this covers the
-//! code that produces real archives, without touching the filesystem.
+//! Writing goes through `chunk_files`, as the CLI's default mode does, so
+//! this covers the code that produces real archives, without touching the
+//! filesystem.
 
-use std::{
-    collections::HashMap,
-    fmt::Display,
-    sync::{Arc, Mutex},
-};
+use std::{fmt::Display, sync::Arc};
 
 use bitcode::{Decode, Encode};
-use dashmap::DashMap;
 use serde::Deserialize;
 use sprite_shrink::{
-    HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128,MAX_CHUNK_LEN,
-    ArchiveBuilder, FileData, FileHeader, Hashable, ParsedSSMC, SSMCFormatData,
-    SpriteShrinkError,
-    build_ssmc_prefix, create_file_manifest_and_chunks, decompress_chunk,
-    parse_file_header, parse_format_data, parse_ssmc_prefix,
-    process_file_in_memory, serialize_uncompressed_data, verify_single_file,
+    HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_CHUNK_LEN,
+    ChunkOptions, ChunkStorage, CompressOptions, FileHeader, Hashable,
+    InputFile, ParsedSSMC, SSMCFormatData, SpriteShrinkError,
+    chunk_files, decompress_chunk, parse_file_header, parse_format_data,
+    parse_ssmc_prefix,
 };
 use proptest::{prelude::*, sample::Index};
 use sprite_shrink_test_support::{
@@ -47,73 +42,52 @@ impl<H> TestHash for H where
 {
 }
 
-/// A built archive and the SHA-512 of each file put into it.
-struct Built {
-    archive: Vec<u8>,
-    veri_hashes: HashMap<String, [u8; 64]>,
+/// A file to archive: its name and contents.
+#[derive(Clone, Debug)]
+struct FileData {
+    file_name: String,
+    file_data: Vec<u8>,
 }
 
-/// Builds the whole archive: the prefix from `build_ssmc_prefix`, then the
-/// compressed data the archive builder wrote.
-fn build_archive<H: TestHash>(files: &[FileData], hash_type: u8) -> Built {
-    let file_manifest = DashMap::new();
-    let mut store: HashMap<H, Vec<u8>> = HashMap::new();
-    let mut veri_hashes = HashMap::new();
-
-    for file in files {
-        let processed = process_file_in_memory(file.clone(), WINDOW_SIZE)
-            .unwrap()
-            .unwrap();
-        let (fmp, chunks) = create_file_manifest_and_chunks::<H>(
-            &processed.file_data,
-            &processed.chunks,
-        );
-        file_manifest.insert(processed.file_name.clone(), fmp);
-        veri_hashes.insert(processed.file_name, processed.veri_hash);
-        store.extend(chunks);
-    }
-
-    let total_size = store.values().map(|chunk| chunk.len() as u64).sum();
-    // The callbacks must be `'static`, so they share the store through an
-    // `Arc` rather than borrowing it.
-    let store = Arc::new(store);
-    let get_chunks = move |hashes: &[H]| {
-        Ok::<_, SpriteShrinkError>(
-            hashes.iter().map(|hash| store[hash].clone()).collect()
-        )
+/// Builds the whole archive with `chunk_files`, keeping the chunks as
+/// `storage` says, and checks every file rebuilds from them on the way: the
+/// prefix, then the compressed data.
+fn build_archive<H: TestHash>(files: &[FileData], hash_type: u8, storage: ChunkStorage) -> Vec<u8> {
+    let data: Arc<Vec<Vec<u8>>> = Arc::new(files.iter().map(|file| file.file_data.clone()).collect());
+    let inputs = files.iter()
+        .map(|file| InputFile { name: file.file_name.clone(), size: file.file_data.len() as u64 })
+        .collect();
+    let read = move |input: usize, offset: u64, buf: &mut [u8]| {
+        let start = usize::try_from(offset).unwrap();
+        buf.copy_from_slice(&data[input][start..start + buf.len()]);
+        Ok::<_, SpriteShrinkError>(())
     };
+    let options = ChunkOptions { window_size: WINDOW_SIZE, worker_threads: WORKER_COUNT, storage };
+    let chunked = chunk_files::<H, _, _, _, _>(inputs, read, || false, options, |_| {}).unwrap();
+    chunked.verify(WORKER_COUNT, |_| {}).unwrap();
 
-    let ser = serialize_uncompressed_data(&file_manifest);
-
-    // The write callback must be `'static` too, so the test keeps a second
-    // handle to the buffer to read it back after `build`.
-    let written = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&written);
-    let mut builder = ArchiveBuilder::new(
-        &ser.sorted_hashes,
-        total_size,
-        get_chunks,
-        move |data: &[u8]| {
-            sink.lock().unwrap().extend_from_slice(data);
-            Ok::<_, SpriteShrinkError>(())
-        },
-    );
-    builder
-        .compression_level(COMPRESSION_LEVEL)
-        .dictionary_size(DICTIONARY_SIZE)
-        .worker_threads(WORKER_COUNT);
-    let comp = builder.build().unwrap();
-
-    let mut archive = build_ssmc_prefix(
-        &ser.archive_toc,
-        &ser.ser_file_manifest,
-        &comp,
+    let mut stored = Vec::new();
+    let options = CompressOptions {
+        compression_level: COMPRESSION_LEVEL,
+        dictionary_size: DICTIONARY_SIZE,
+        optimize_dictionary: false,
+        worker_threads: WORKER_COUNT,
         hash_type,
-    )
-    .unwrap();
-    archive.extend_from_slice(&written.lock().unwrap());
+    };
+    let write = |bytes: &[u8]| {
+        stored.extend_from_slice(bytes);
+        Ok::<_, SpriteShrinkError>(())
+    };
+    let compressed = chunked.compress(options, write, |_| {}).unwrap();
+    let mut archive = compressed.prefix;
+    archive.extend_from_slice(&stored);
+    archive
+}
 
-    Built { archive, veri_hashes }
+/// How each hash type's archives keep their chunks while they're built, so
+/// the generated sets run through both.
+fn storage_for(hash_type: u8) -> ChunkStorage {
+    if hash_type == HASH_TYPE_XXH3_64 { ChunkStorage::Memory } else { ChunkStorage::Source }
 }
 
 /// An opened archive: its bytes and the metadata parsed from its prefix.
@@ -169,10 +143,8 @@ fn original<'a>(files: &'a [FileData], name: &str) -> &'a [u8] {
         .file_data
 }
 
-fn open<H: TestHash>(files: &[FileData], hash_type: u8) -> (Built, Reader<H>) {
-    let built = build_archive::<H>(files, hash_type);
-    let reader = Reader::open(built.archive.clone());
-    (built, reader)
+fn open<H: TestHash>(files: &[FileData], hash_type: u8) -> Reader<H> {
+    Reader::open(build_archive::<H>(files, hash_type, storage_for(hash_type)))
 }
 
 /// Checks that the header, TOC and manifests list `files`.
@@ -232,36 +204,6 @@ fn assert_files_extract<H: TestHash>(files: &[FileData], reader: &Reader<H>) {
             original(files, &entry.filename),
             &entry.filename,
         );
-    }
-}
-
-/// Runs `verify_single_file` on file `index`, reading its chunks from the
-/// archive, against `veri_hash`.
-fn verify<H: TestHash>(
-    reader: &Arc<Reader<H>>,
-    index: usize,
-    veri_hash: &[u8; 64],
-) -> Result<(), SpriteShrinkError> {
-    let source = Arc::clone(reader);
-    let get_chunks = move |hashes: &[H]| {
-        Ok::<_, SpriteShrinkError>(
-            hashes.iter().map(|hash| source.chunk(hash)).collect()
-        )
-    };
-    verify_single_file(
-        reader.parsed.toc[index].filename.clone(),
-        reader.parsed.manifests[index].manifest(),
-        veri_hash,
-        get_chunks,
-        |_| {},
-    )
-}
-
-/// Checks that every file in the archive passes verification against its
-/// own hash.
-fn assert_files_verify<H: TestHash>(built: &Built, reader: &Arc<Reader<H>>) {
-    for (index, entry) in reader.parsed.toc.iter().enumerate() {
-        verify(reader, index, &built.veri_hashes[&entry.filename]).unwrap();
     }
 }
 
@@ -363,7 +305,7 @@ fn small_sets() -> Vec<(&'static str, Vec<FileData>)> {
 
 fn assert_small_sets_round_trip<H: TestHash>(hash_type: u8) {
     for (label, files) in small_sets() {
-        let (built, reader) = open::<H>(&files, hash_type);
+        let reader = open::<H>(&files, hash_type);
         assert!(
             reader.parsed.dictionary.is_empty(),
             "{label}: a dictionary was trained"
@@ -373,7 +315,6 @@ fn assert_small_sets_round_trip<H: TestHash>(hash_type: u8) {
         assert_archive_lists_files(&files, &reader, hash_type);
         assert_files_extract(&files, &reader);
         assert_seeks_match(&files, &reader, SMALL_SET_SEEK_SEED);
-        assert_files_verify(&built, &Arc::new(reader));
     }
 }
 
@@ -500,11 +441,10 @@ fn set_spec() -> impl Strategy<Value = SetSpec> {
 /// Runs every round-trip check on the file set `spec` generates.
 fn assert_round_trips<H: TestHash>(spec: &SetSpec, hash_type: u8, seed: u64) {
     let files = spec.files();
-    let (built, reader) = open::<H>(&files, hash_type);
+    let reader = open::<H>(&files, hash_type);
     assert_archive_lists_files(&files, &reader, hash_type);
     assert_files_extract(&files, &reader);
     assert_seeks_match(&files, &reader, seed);
-    assert_files_verify(&built, &Arc::new(reader));
 }
 
 /// 64 cases by default: each one builds and reads a whole archive, and
