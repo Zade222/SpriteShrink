@@ -15,7 +15,6 @@ use std::{
     hash::Hash,
     io::{self, Read},
     marker::PhantomData,
-    os::raw::c_void,
     thread
 };
 
@@ -27,9 +26,6 @@ use serde::Serialize;
 
 
 use crate::{IsCancelled, SpriteShrinkError,
-    ffi::ffi_types::{
-    FFIProgress, FFIProgressType, FFIUserData
-    },
     lib_structs::{
         ChunkLocation, CompressionResult, Progress, SSAChunkMeta,
     }
@@ -38,7 +34,7 @@ use crate::{IsCancelled, SpriteShrinkError,
 use crate::processing::{
     MAX_CHUNK_LEN,
     Hashable, ProcessingError,
-    build_train_samples, gen_zstd_opt_dict,
+    build_train_samples, dictionary_capacity, gen_zstd_opt_dict,
 };
 
 #[derive(Error, Debug)]
@@ -96,20 +92,13 @@ pub enum ArchiveError {
     Cancelled,
 }
 
-unsafe impl Send for FFIUserData {}
-unsafe impl Sync for FFIUserData {}
-
-//C style progress callback function pointer
-type CProgressCallback = extern "C" fn(FFIProgress, *mut c_void);
-
 pub struct ArchiveBuilder<'a, E, H, R, W>
 where
     H: Clone,
 {
     //Required parameters
     /// The chunks to compress, in write order. Borrowed from the caller, or
-    /// owned when the caller had to build the list (the u128 FFI decodes it
-    /// from bytes).
+    /// moved in so it's freed with the builder.
     ///
     /// Only ever read. Calling `to_mut` or `into_owned` on a borrowed list
     /// copies every hash, 8 or 16 bytes per unique chunk, and keeps the copy
@@ -125,10 +114,23 @@ where
     worker_threads: usize,
     opt_dict: bool,
     progress_callback: Option<Box<dyn Fn(Progress) + Sync + Send>>,
-    c_progress_callback: Option<(CProgressCallback, FFIUserData)>,
 
     //Add this field
     _error_type: PhantomData<E>,
+}
+
+impl<E, H, R, W> Debug for ArchiveBuilder<'_, E, H, R, W>
+where
+    H: Clone,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ArchiveBuilder")
+            .field("chunks", &self.sorted_hashes.len())
+            .field("total_size", &self.total_size)
+            .field("compression_level", &self.compression_level)
+            .field("dictionary_size", &self.dictionary_size)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Creates the zstd compressor that chunks are compressed with.
@@ -983,7 +985,6 @@ where
             worker_threads: 0, //Use the available parallelism
             opt_dict: false,
             progress_callback: None,
-            c_progress_callback: None,
             _error_type: PhantomData,
         }
     }
@@ -1007,7 +1008,9 @@ where
         self
     }
 
-    /// Sets the target size for the compression dictionary in bytes.
+    /// Sets the target size for the compression dictionary in bytes, at most
+    /// [`MAX_DICTIONARY_SIZE`](crate::MAX_DICTIONARY_SIZE); `build` refuses
+    /// a larger one.
     ///
     /// The default value is `16384` (16 KiB).
     pub fn dictionary_size(&mut self, size: u64) -> &mut Self {
@@ -1041,19 +1044,6 @@ where
         self
     }
 
-    /// Sets a callback function for progress reporting when called via C.
-    pub fn with_c_progress(
-            &mut self,
-            callback: CProgressCallback,
-            user_data: *mut c_void
-        ) -> &mut Self {
-            self.c_progress_callback = Some((
-                callback,
-                FFIUserData(user_data)
-            ));
-            self
-    }
-
     /// Consumes the builder and returns the final archive as a byte vector.
     ///
     /// This function orchestrates the final stage of the archiving
@@ -1074,7 +1064,7 @@ where
     /// Flushing on drop isn't enough for a `BufWriter`, which ignores errors
     /// when it's dropped.
     ///
-    /// Progress is reported to both the Rust and the C progress callback:
+    /// Progress is reported to the progress callback:
     /// `GeneratingDictionary`, `DictionaryDone`, `Compressing`, then
     /// `ChunkCompressed` once per chunk as it's written, then `Finalizing`
     /// once every chunk is written.
@@ -1087,7 +1077,9 @@ where
     /// # Errors
     ///
     /// Returns a `SpriteShrinkError` if any step fails, such as reading
-    /// chunks for the dictionary samples, compression, or a callback.
+    /// chunks for the dictionary samples, compression, or a callback, and
+    /// `ProcessingError::InvalidDictionarySize` for a dictionary size over
+    /// [`MAX_DICTIONARY_SIZE`](crate::MAX_DICTIONARY_SIZE).
     /// `is_cancelled()` is true if a callback reported a cancellation.
     pub fn build(self) -> Result<CompressionResult, SpriteShrinkError> {
         //Destructure self into its fields
@@ -1101,45 +1093,19 @@ where
             worker_threads,
             opt_dict,
             progress_callback,
-            c_progress_callback,
             _error_type
         } = self;
 
         /*Borrowed or owned, the build only reads the hashes, so borrow them
         as a slice rather than taking ownership, which could copy them.*/
         let sorted_hashes: &[H] = &sorted_hashes;
+        let dictionary_size = dictionary_capacity(dictionary_size)?;
 
-        //Every report goes to both progress callbacks, if they're set.
         let report_progress = {
             let progress_callback = progress_callback.as_ref();
             move |progress: Progress| {
                 if let Some(callback) = progress_callback {
-                    callback(progress.clone());
-                }
-                if let Some((callback, user_data)) = c_progress_callback {
-                    let ffi_progress = match progress {
-                        Progress::GeneratingDictionary => FFIProgress {
-                            ty: FFIProgressType::GeneratingDictionary,
-                            total_chunks: 0
-                        },
-                        Progress::DictionaryDone => FFIProgress {
-                            ty: FFIProgressType::DictionaryDone,
-                            total_chunks: 0
-                        },
-                        Progress::Compressing {total_chunks} => FFIProgress {
-                            ty: FFIProgressType::Compressing,
-                            total_chunks
-                        },
-                        Progress::ChunkCompressed => FFIProgress {
-                            ty: FFIProgressType::ChunkCompressed,
-                            total_chunks: 0
-                        },
-                        Progress::Finalizing => FFIProgress {
-                            ty: FFIProgressType::Finalizing,
-                            total_chunks: 0
-                        },
-                    };
-                    callback(ffi_progress, user_data.0);
+                    callback(progress);
                 }
             }
         };
@@ -1150,7 +1116,6 @@ where
         let (samples_for_dict, sample_sizes) = build_train_samples(
             sorted_hashes,
             total_size,
-            dictionary_size as usize,
             &get_chunk_data
         )?;
 
@@ -1165,7 +1130,7 @@ where
             gen_zstd_opt_dict(
                 &samples_for_dict,
                 &sample_sizes,
-                dictionary_size as usize,
+                dictionary_size,
                 worker_threads,
                 compression_level
             ).ok()
@@ -1173,7 +1138,7 @@ where
             zstd::dict::from_continuous(
                 &samples_for_dict,
                 &sample_sizes,
-                dictionary_size as usize, //Dictionary size in bytes
+                dictionary_size, //Dictionary size in bytes
             ).ok()
         }.unwrap_or_default();
 
@@ -2488,14 +2453,12 @@ mod tests {
     }
 
     /// Builds `hashes` through `ArchiveBuilder` with 4 workers at level 19,
-    /// reading through `read`. `c_progress` also sets the C progress
-    /// callback, which records into `C_PROGRESS`.
+    /// reading through `read`.
     fn build_with(
         hashes: &[u64],
         total_size: u64,
         read: impl Fn(&[u64]) -> ReadResult,
         optimize: bool,
-        c_progress: bool,
     ) -> Built {
         let mut writes = Vec::new();
         // The progress callback must be 'static, so it can't borrow.
@@ -2520,9 +2483,6 @@ mod tests {
             .compression_level(19)
             .worker_threads(4)
             .optimize_dictionary(optimize);
-        if c_progress {
-            builder.with_c_progress(record_c_progress, c_progress_user_data());
-        }
         let result = builder.build();
 
         let progress = std::mem::take(&mut *progress.lock().unwrap());
@@ -2574,7 +2534,7 @@ mod tests {
     fn build_round_trips_every_chunk_through_the_chunk_index() {
         let (hashes, chunks, total_size) = builder_input(300);
         let built =
-            build_with(&hashes, total_size, read_from(chunks.clone()), false, false);
+            build_with(&hashes, total_size, read_from(chunks.clone()), false);
 
         assert_round_trips(&built, &chunks);
         // The input has enough distinct data to train on.
@@ -2585,7 +2545,7 @@ mod tests {
     fn an_optimized_dictionary_also_round_trips() {
         let (hashes, chunks, total_size) = builder_input(300);
         let built =
-            build_with(&hashes, total_size, read_from(chunks.clone()), true, false);
+            build_with(&hashes, total_size, read_from(chunks.clone()), true);
 
         assert_round_trips(&built, &chunks);
         assert_ne!(built.result.unwrap().dictionary.len(), 0);
@@ -2597,7 +2557,7 @@ mod tests {
         // flush.
         let (hashes, chunks, total_size) = builder_input(300);
         let built =
-            build_with(&hashes, total_size, read_from(chunks), false, false);
+            build_with(&hashes, total_size, read_from(chunks), false);
         built.result.unwrap();
 
         assert_eq!(built.writes.len(), hashes.len());
@@ -2608,7 +2568,7 @@ mod tests {
     fn progress_is_reported_in_order_with_one_report_per_chunk() {
         let (hashes, chunks, total_size) = builder_input(300);
         let built =
-            build_with(&hashes, total_size, read_from(chunks), false, false);
+            build_with(&hashes, total_size, read_from(chunks), false);
         built.result.unwrap();
 
         let mut expected = vec![
@@ -2619,55 +2579,6 @@ mod tests {
         expected.extend(std::iter::repeat_n("ChunkCompressed".to_owned(), 300));
         expected.push("Finalizing".to_owned());
         assert_eq!(built.progress, expected);
-    }
-
-    /// Reports to `record_c_progress`: each one's type as a number, its
-    /// `total_chunks` and the user data pointer it came with.
-    static C_PROGRESS: Mutex<Vec<(u8, u64, usize)>> = Mutex::new(Vec::new());
-
-    /// The address passed to the C progress callback as its user data. It's
-    /// only compared, never dereferenced.
-    static C_PROGRESS_MARKER: u8 = 0;
-
-    fn c_progress_user_data() -> *mut c_void {
-        (&raw const C_PROGRESS_MARKER).cast_mut().cast()
-    }
-
-    /// A C progress callback that records what it's given. It must not
-    /// panic, since a panic can't unwind out of an `extern "C"` function,
-    /// so a poisoned lock is recovered instead of unwrapped.
-    extern "C" fn record_c_progress(progress: FFIProgress, user_data: *mut c_void) {
-        C_PROGRESS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((progress.ty as u8, progress.total_chunks, user_data as usize));
-    }
-
-    #[test]
-    fn the_c_progress_callback_gets_every_report_too() {
-        // It used to get every report but ChunkCompressed, so C hosts
-        // couldn't show per-chunk progress.
-        let (hashes, chunks, total_size) = builder_input(300);
-        let built =
-            build_with(&hashes, total_size, read_from(chunks), false, true);
-        built.result.unwrap();
-
-        let user_data = c_progress_user_data() as usize;
-        let report = |ty: FFIProgressType, total_chunks| {
-            (ty as u8, total_chunks, user_data)
-        };
-        let mut expected = vec![
-            report(FFIProgressType::GeneratingDictionary, 0),
-            report(FFIProgressType::DictionaryDone, 0),
-            report(FFIProgressType::Compressing, 300),
-        ];
-        expected.extend(
-            (0..300).map(|_| report(FFIProgressType::ChunkCompressed, 0)),
-        );
-        expected.push(report(FFIProgressType::Finalizing, 0));
-        assert_eq!(*C_PROGRESS.lock().unwrap(), expected);
-        // The Rust callback still gets the same reports.
-        assert_eq!(built.progress.len(), expected.len());
     }
 
     #[test]
@@ -2690,7 +2601,6 @@ mod tests {
                     }
                     read(requested)
                 },
-                false,
                 false,
             );
             let error = built.result.unwrap_err();

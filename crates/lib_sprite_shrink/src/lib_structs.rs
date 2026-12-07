@@ -15,7 +15,6 @@ use bitcode::{
     Decode, Encode
 };
 use bytemuck::{Pod, Zeroable};
-use fastcdc::v2020::{Chunk};
 use serde::{Deserialize, Serialize};
 use zerocopy::{Immutable, IntoBytes, FromBytes};
 
@@ -374,23 +373,6 @@ impl FileHeader {
     }
 }
 
-/// Encapsulates the in-memory representation of a single file.
-///
-/// This struct holds a file's essential data once it has been read from
-/// disk. It contains the file's name and its entire contents as a byte
-/// vector. This allows the application to pass file data around in a
-/// simple, self-contained package for processing without further I/O.
-///
-/// # Fields
-///
-/// * `file_name`: A `String` that stores the base name of the file.
-/// * `file_data`: A `Vec<u8>` containing the complete binary contents.
-#[derive(Clone, Debug)]
-pub struct FileData{
-    pub file_name:  String,
-    pub file_data:  Vec<u8>
-}
-
 /// Describes the structure of a single file within the archive.
 ///
 /// This struct holds all metadata needed to reconstruct a file from its
@@ -489,30 +471,6 @@ pub struct ParsedSSMC<H> {
     /// is a position in the archive file, so a host can seek straight to
     /// it.
     pub chunk_index: ChunkMap<H, ChunkLocation>,
-}
-
-/// Holds the results of the initial file processing stage.
-///
-/// This struct is an intermediate container that bundles all critical
-/// information generated after a single file has been read and analyzed.
-/// It includes the file's name, its binary data, a list of its data
-/// chunks, and a verification hash. This data is then passed to the next
-/// stage of the compression pipeline.
-///
-/// # Fields
-///
-/// * `file_name`: The name of the processed file.
-/// * `veri_hash`: A SHA-512 hash of the original file's contents, used
-///   to ensure data integrity.
-/// * `chunks`: A vector of `Chunk` objects, where each object represents
-///   a distinct segment of the file's data.
-/// * `file_data`: A byte vector holding the entire file contents, used
-///   for chunk reconstruction and verification.
-pub struct ProcessedFileData {
-    pub file_name: String,
-    pub veri_hash: [u8; 64],
-    pub chunks: Vec<Chunk>,
-    pub file_data: Vec<u8>,
 }
 
 /// Represents the state of a long-running operation in the library.

@@ -29,12 +29,11 @@
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
-    collections::HashMap,
     ffi::c_void,
     hint::black_box,
     ptr,
     sync::{
-        Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -43,11 +42,10 @@ use criterion::{
     BenchmarkId, Criterion, Throughput,
     criterion_group, criterion_main
 };
-use dashmap::DashMap;
 use sprite_shrink::{
-    ArchiveBuilder, FileData, SpriteShrinkError,
-    build_ssmc_prefix, create_file_manifest_and_chunks, process_file_in_memory,
-    serialize_uncompressed_data,
+    HASH_TYPE_XXH3_64,
+    ChunkOptions, ChunkStorage, CompressOptions, InputFile, SpriteShrinkError,
+    chunk_files,
     ffi::{
         SsCallbackStatus, SsStatus, SsmcArchive, SsmcFileReader,
         ssmc_archive_free, ssmc_archive_open_memory, ssmc_archive_open_reader,
@@ -138,43 +136,39 @@ fn game_files() -> Vec<(String, Vec<u8>)> {
 /// The whole archive for `files`, built with the Rust API as the CLI
 /// builds one.
 fn build_archive(files: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let file_manifest = DashMap::new();
-    let mut store: HashMap<u64, Vec<u8>> = HashMap::new();
-    for (name, data) in files {
-        let processed = process_file_in_memory(
-            FileData { file_name: name.clone(), file_data: data.clone() },
-            WINDOW_SIZE,
-        )
-        .expect("the file chunks")
-        .expect("the file isn't empty");
-        let (manifest, chunks) =
-            create_file_manifest_and_chunks::<u64>(&processed.file_data, &processed.chunks);
-        file_manifest.insert(name.clone(), manifest);
-        store.extend(chunks);
-    }
-    let ser = serialize_uncompressed_data(&file_manifest);
-
-    let total_size = store.values().map(|chunk| chunk.len() as u64).sum();
-    let get_chunks = |hashes: &[u64]| {
-        hashes.iter()
-            .map(|hash| {
-                store.get(hash).cloned().ok_or_else(|| {
-                    SpriteShrinkError::External(format!("no chunk {hash} was stored").into())
-                })
-            })
-            .collect::<Result<_, _>>()
-    };
-    let written = Mutex::new(Vec::new());
-    let comp = ArchiveBuilder::new(&ser.sorted_hashes, total_size, get_chunks, |data: &[u8]| {
-        written.lock().expect("no writer panicked").extend_from_slice(data);
+    let data: Arc<Vec<Vec<u8>>> = Arc::new(files.iter().map(|(_, data)| data.clone()).collect());
+    let inputs = files.iter()
+        .map(|(name, data)| InputFile { name: name.clone(), size: data.len() as u64 })
+        .collect();
+    let read = move |input: usize, offset: u64, buf: &mut [u8]| {
+        let start = usize::try_from(offset).expect("offsets fit in memory");
+        let bytes = data.get(input)
+            .and_then(|file| file.get(start..start + buf.len()))
+            .ok_or_else(|| {
+                SpriteShrinkError::External(format!("no {} bytes at {offset} in input {input}", buf.len()).into())
+            })?;
+        buf.copy_from_slice(bytes);
         Ok::<_, SpriteShrinkError>(())
-    })
-    .build()
-    .expect("the archive builds");
+    };
+    let options = ChunkOptions { window_size: WINDOW_SIZE, worker_threads: 0, storage: ChunkStorage::Memory };
+    let chunked = chunk_files::<u64, _, _, _, _>(inputs, read, || false, options, |_| {})
+        .expect("the files chunk");
 
-    let mut archive =
-        build_ssmc_prefix(&ser.archive_toc, &ser.ser_file_manifest, &comp, 1).expect("the prefix builds");
-    archive.extend_from_slice(&written.into_inner().expect("no writer panicked"));
+    let mut stored = Vec::new();
+    let options = CompressOptions {
+        compression_level: 19,
+        dictionary_size: 16 * 1024,
+        optimize_dictionary: false,
+        worker_threads: 0,
+        hash_type: HASH_TYPE_XXH3_64,
+    };
+    let write = |bytes: &[u8]| {
+        stored.extend_from_slice(bytes);
+        Ok::<_, SpriteShrinkError>(())
+    };
+    let compressed = chunked.compress(options, write, |_| {}).expect("the archive builds");
+    let mut archive = compressed.prefix;
+    archive.extend_from_slice(&stored);
     archive
 }
 

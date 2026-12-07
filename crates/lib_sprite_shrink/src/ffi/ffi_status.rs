@@ -73,6 +73,10 @@ pub enum SsStatus {
     CompressionFailed = -19,
     /// The data compressed didn't verify against its source.
     VerificationFailed = -20,
+    /// The call came at the wrong stage: a compressor must be chunked
+    /// before it's tested, verified or compressed, and can't be chunked or
+    /// compressed again once it has compressed.
+    OutOfOrder = -21,
 }
 
 /// What a host callback returns.
@@ -130,16 +134,6 @@ impl From<FfiError> for SsStatus {
             FfiError::PastEnd { .. } | FfiError::MissingChunk(_) => SsStatus::DamagedData,
         }
     }
-}
-
-/// Reads a compression callback's return value as the library's error:
-/// any value other than `SS_CALLBACK_STATUS_OK` or
-/// `SS_CALLBACK_STATUS_CANCELLED` is an error.
-pub(crate) fn host_callback(code: i32) -> Result<(), SpriteShrinkError> {
-    FfiError::check(code).map_err(|err| match err {
-        FfiError::Cancelled => SpriteShrinkError::Cancelled,
-        err => ArchiveError::External(err.to_string()).into(),
-    })
 }
 
 // These matches list every variant instead of ending in `_`, so adding an
@@ -215,6 +209,7 @@ impl From<ProcessingError> for SsStatus {
             | ProcessingError::ThreadPanic(_) => SsStatus::InternalError,
             ProcessingError::SeekOutOfBounds(_) => SsStatus::ReadOutOfRange,
             ProcessingError::InvalidWindowSize(_) => SsStatus::InvalidWindowSize,
+            ProcessingError::InvalidDictionarySize(_) => SsStatus::InvalidArgument,
             ProcessingError::External(_) => SsStatus::CallbackError,
             ProcessingError::Cancelled => SsStatus::Cancelled,
         }
@@ -269,6 +264,7 @@ mod tests {
             (SsStatus::DictionaryFailed, -18),
             (SsStatus::CompressionFailed, -19),
             (SsStatus::VerificationFailed, -20),
+            (SsStatus::OutOfOrder, -21),
         ];
         for (status, expected) in statuses {
             assert_eq!(status as i32, expected, "{status:?}");
@@ -327,6 +323,7 @@ mod tests {
             (ProcessingError::ThreadPanic(String::new()).into(), SsStatus::InternalError),
             (ProcessingError::SeekOutOfBounds(String::new()).into(), SsStatus::ReadOutOfRange),
             (ProcessingError::InvalidWindowSize(0).into(), SsStatus::InvalidWindowSize),
+            (ProcessingError::InvalidDictionarySize(0).into(), SsStatus::InvalidArgument),
             (ProcessingError::External(String::new()).into(), SsStatus::CallbackError),
             (SerializationError::MissingChunk(String::new()).into(), SsStatus::InvalidArgument),
             (SerializationError::ArchiveTooLarge(String::new()).into(), SsStatus::ArchiveTooLarge),
@@ -367,21 +364,6 @@ mod tests {
         assert!(matches!(FfiError::check(-2), Err(FfiError::Cancelled)));
         for code in [-1, 1, 42, i32::MIN] {
             assert!(matches!(FfiError::check(code), Err(FfiError::Callback(c)) if c == code));
-        }
-    }
-
-    #[test]
-    fn callback_statuses_become_the_matching_errors() {
-        host_callback(SsCallbackStatus::Ok as i32).unwrap();
-        assert_eq!(
-            code(host_callback(SsCallbackStatus::Cancelled as i32).unwrap_err()),
-            SsStatus::Cancelled as i32
-        );
-        // Any other value is an error, not only SS_CALLBACK_STATUS_ERROR.
-        for value in [SsCallbackStatus::Error as i32, 1, -5, i32::MIN] {
-            let error = host_callback(value).unwrap_err();
-            assert!(!error.is_cancelled());
-            assert_eq!(code(error), SsStatus::CallbackError as i32);
         }
     }
 }

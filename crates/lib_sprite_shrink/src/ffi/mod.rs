@@ -9,26 +9,16 @@
 //! through a file reader (`ssmc_file_reader_open`), which borrows its
 //! archive: the archive must be freed after every reader of it.
 //!
-//! Compressing is done with the archive builder and the processing and
-//! serialization functions, which still come in `_u64` and `_u128` pairs.
+//! Files are compressed into an archive through an `SsmcCompressor`
+//! (`ssmc_compressor_new`), which reads them through a callback, splits
+//! them into chunks (`ssmc_compressor_chunk`), can check that every file
+//! rebuilds from them (`ssmc_compressor_verify`), and compresses them
+//! (`ssmc_compressor_compress`). Like the archive handle, it hides the
+//! hash width.
 //!
 //! Every function but the free functions returns an `SsStatus`. The status
 //! enums are shared with `sprite_shrink_cd`, whose header includes this
 //! one. Strings an archive owns stay valid until it's freed.
-
-pub mod archive_ffi;
-pub use archive_ffi::*;
-
-mod ffi_ownership;
-
-pub mod ffi_types;
-pub use ffi_types::*;
-
-pub mod processing_ffi;
-pub use processing_ffi::*;
-
-pub mod serialization_ffi;
-pub use serialization_ffi::*;
 
 mod ssmc_archive_ffi;
 pub use ssmc_archive_ffi::{
@@ -41,6 +31,17 @@ mod ssmc_reader_ffi;
 pub use ssmc_reader_ffi::{
     SsmcFileReader, ssmc_file_reader_free, ssmc_file_reader_open,
     ssmc_file_reader_read,
+};
+
+mod ssmc_compress_ffi;
+pub use ssmc_compress_ffi::{
+    SSMC_STORAGE_MEMORY, SSMC_STORAGE_SOURCE, SsmcChunkOptions,
+    SsmcCompressOptions, SsmcCompressed, SsmcCompressor, SsmcInput,
+    SsmcInputReadFn, SsmcProgress, SsmcProgressFn, SsmcStage,
+    ssmc_compressor_chunk, ssmc_compressor_compress, ssmc_compressor_free,
+    ssmc_compressor_new, ssmc_compressor_set_progress,
+    ssmc_compressor_test_compression, ssmc_compressor_unique_size,
+    ssmc_compressor_verify,
 };
 
 mod ssmc_write_ffi;

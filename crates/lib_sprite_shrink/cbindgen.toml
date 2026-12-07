@@ -22,3 +22,9 @@ header = """
 
 [fn]
 must_use = "SPRITE_SHRINK_MUST_USE"
+
+[export]
+# The callbacks return a plain int32_t, so C can return any value without
+# undefined behaviour, which leaves no function naming this enum: list it,
+# or its SS_CALLBACK_STATUS_ values never reach the header.
+include = ["SsCallbackStatus"]

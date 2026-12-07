@@ -158,11 +158,6 @@ where
 
     if args.auto_tune && args.dictionary.is_none() {
         dictionary_size = auto_tune_dict(args, |dictionary_size| {
-            let dictionary_size = usize::try_from(dictionary_size)
-                .map_err(|err| CliError::InternalError(format!(
-                    "Dictionary size {dictionary_size} doesn't fit in \
-                    memory: {err}"
-                )))?;
             Ok(chunked.test_compression(level, dictionary_size, threads)?)
         })?;
     }
