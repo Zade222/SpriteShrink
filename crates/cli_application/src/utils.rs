@@ -14,14 +14,13 @@ use crate::{
     error_handling::CliError
 };
 
-/// Determines whether the compression process should use an in-memory
-/// cache or a temporary file-based cache on disk.
+/// Determines whether compression should keep the unique chunks in memory,
+/// or keep only where each was found and read it again from the inputs.
 ///
 /// This function assesses the trade-off between performance and memory usage.
-/// Using an in-memory cache is significantly faster but requires enough
-/// available RAM to hold all unique chunk data. Using a file-based cache
-/// is slower due to disk I/O but supports processing datasets much larger
-/// than the available memory.
+/// Keeping chunks in memory is faster but requires enough available RAM to
+/// hold all unique chunk data. Reading them again from the inputs is slower
+/// but supports processing datasets much larger than the available memory.
 ///
 /// The decision is made based on a heuristic: it checks if 80% of the
 /// system's currently available memory is greater than the total size of the
@@ -36,9 +35,9 @@ use crate::{
 ///
 /// # Returns
 ///
-/// * `true` if there is likely sufficient memory to safely use an in-memory
-///   cache.
-/// * `false` if it is safer to use a temporary cache on disk to avoid
+/// * `true` if there is likely sufficient memory to keep the chunks in
+///   memory.
+/// * `false` if it is safer to read them again from the inputs to avoid
 ///   potential out-of-memory errors.
 pub fn process_in_memory_check (
     input_data_size: u64,
@@ -57,7 +56,7 @@ pub fn process_in_memory_check (
         debug!("Processing in memory.");
         true
     } else {
-        debug!("Processing via disk cache.");
+        debug!("Keeping chunks out of memory.");
         false
     }
 }

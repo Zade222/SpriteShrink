@@ -37,9 +37,9 @@ optimize_dictionary = false
 threads = 0
 
 # Enable (true) or disable (false) low memory mode. Keeps chunks out of
-# memory even if the application determines there is enough memory: the
-# default mode reads them again from the input files, optical mode keeps
-# them in a temporary file.
+# memory even if the application determines there is enough memory: they
+# are read again from the input files, which must not change until
+# compression finishes.
 # Default = false
 low_memory = false
 

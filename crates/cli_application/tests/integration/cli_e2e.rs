@@ -904,6 +904,19 @@ fn a_disc_in_two_files_is_extracted_joined_or_as_its_files() {
         "-i", input_dir.to_str().unwrap(),
         "-o", archive.to_str().unwrap(),
     ]);
+    /*With --low-memory the audio is read back from the second file, at
+    its own offsets, so the archive must come out the same.*/
+    let low_memory = tmp.path().join("low_memory.ssmd");
+    run_cli(&[
+        "--mode", "optical", "--low-memory",
+        "-i", input_dir.to_str().unwrap(),
+        "-o", low_memory.to_str().unwrap(),
+    ]);
+    assert_bytes_eq(
+        &fs::read(&low_memory).unwrap(),
+        &fs::read(&archive).unwrap(),
+        "two.ssmd with --low-memory",
+    );
 
     extract_first(&archive, &joined_dir);
     let joined = [data.clone(), audio.clone()].concat();

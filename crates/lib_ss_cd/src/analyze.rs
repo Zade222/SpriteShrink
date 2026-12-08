@@ -11,7 +11,7 @@ use crate::{
         SectorType
     },
     lib_error_handling::SpriteShrinkCDError,
-    cue_parser::parse_cue,
+    compress::parse_cue_sheet,
     reconstruction::rebuild_sector_simd,
 };
 
@@ -163,7 +163,7 @@ where
     );
 
     for (cue_path, cue_content) in cue_sheets {
-        let sheet = parse_cue(
+        let sheet = parse_cue_sheet(
             &cue_path.file_stem().unwrap().to_string_lossy(),
             cue_content
         )?;
@@ -198,40 +198,47 @@ pub fn resolve_file_sector_counts(
     cue_sheet: &CueSheet,
     provider: &impl FileSizeProvider,
 ) -> Result<Vec<u32>, SpriteShrinkCDError> {
-    let mut sector_counts = Vec::with_capacity(cue_sheet.files.len());
+    let sizes = cue_sheet.files
+        .iter()
+        .map(|file| {
+            provider.get_file_size_bytes(&file.name)
+                .map(|size| (file.name.as_str(), size))
+                .map_err(|e| AnalysisError::FileSizeError(file.name.clone(), e))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    file_sector_counts(sizes)
+}
+
+/// The number of sectors in each of a disc's files, from each file's name
+/// and size in bytes, in the CUE sheet's order.
+///
+/// # Errors
+///
+/// - `AnalysisError::MalformedBin` for a file that isn't a whole number of
+///   2352-byte sectors.
+/// - `AnalysisError::TooManySectors` if the files hold more than
+///   [`MAX_DISC_SECTORS`] together.
+pub(crate) fn file_sector_counts<'a>(
+    sizes: impl IntoIterator<Item = (&'a str, u64)>,
+) -> Result<Vec<u32>, SpriteShrinkCDError> {
+    let sizes = sizes.into_iter();
+    let mut sector_counts = Vec::with_capacity(sizes.size_hint().0);
     let mut total_sectors = 0_u64;
 
-    for file in &cue_sheet.files {
-        match provider.get_file_size_bytes(&file.name) {
-            Ok(size_in_bytes) => {
-                if size_in_bytes % 2352 == 0 {
-                    let sectors = size_in_bytes / 2352;
-                    total_sectors = total_sectors.saturating_add(sectors);
-                    if total_sectors > MAX_DISC_SECTORS {
-                        return Err(
-                            AnalysisError::TooManySectors(total_sectors).into()
-                        );
-                    }
-                    /*The cap is far below u32::MAX, so this always fits.*/
-                    let Ok(sectors) = u32::try_from(sectors) else {
-                        return Err(
-                            AnalysisError::TooManySectors(total_sectors).into()
-                        );
-                    };
-                    sector_counts.push(sectors);
-                } else {
-                    return Err(AnalysisError::MalformedBin(file.name.clone())
-                        .into()
-                    )
-                }
-            }
-            Err(e) => {
-                return Err(AnalysisError::FileSizeError(
-                    file.name.clone(),
-                    e,
-                ).into());
-            }
+    for (name, size_in_bytes) in sizes {
+        if !size_in_bytes.is_multiple_of(2352) {
+            return Err(AnalysisError::MalformedBin(name.to_string()).into());
         }
+        let sectors = size_in_bytes / 2352;
+        total_sectors = total_sectors.saturating_add(sectors);
+        if total_sectors > MAX_DISC_SECTORS {
+            return Err(AnalysisError::TooManySectors(total_sectors).into());
+        }
+        /*The cap is far below u32::MAX, so this always fits.*/
+        let Ok(sectors) = u32::try_from(sectors) else {
+            return Err(AnalysisError::TooManySectors(total_sectors).into());
+        };
+        sector_counts.push(sectors);
     }
     Ok(sector_counts)
 }
@@ -239,6 +246,7 @@ pub fn resolve_file_sector_counts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cue_parser::parse_cue;
 
     /// Every file is `sectors` sectors long.
     struct Sectors(u64);

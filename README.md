@@ -194,7 +194,7 @@ Here's a quick reference for the main arguments:
 |            | `--optimize-dictionary`| When finalizing the archive, optimize the dictionary for better compression. Can be **Very slow** depending on dictionary size. | `false`       |
 | `-t`       | `--threads`           | Sets max worker threads. Defaults to all available logical cores.                        | All cores     |
 |            | `--ignore-config`     | Forces application to not read its config and won't create one if it doesn't already exist. | `false`       |
-|            | `--low-memory`        | Keeps chunks out of memory, as happens anyway when the input doesn't fit. The default mode reads chunks again from the input files, which must not change until it finishes; optical mode keeps them in a temporary file. Can be slower. | `false`       |
+|            | `--low-memory`        | Keeps chunks out of memory, as happens anyway when the input doesn't fit. Chunks are read again from the input files, which must not change until compression finishes. Can be slower. | `false`       |
 | `-f`       | `--force`             | Replaces output files that already exist (the archive, or extracted files) and creates the output directory if it doesn't exist. | `false`       |
 | `-p`       | `--progress`          | Shows progress bars while compressing or extracting, unless `--quiet` is set.            | `false`       |
 |            | `--split-bins`        | Extracts each CD as the files it was compressed from, with their original names, instead of one BIN. GD-ROMs and discs with sessions are always extracted this way. | `false`       |

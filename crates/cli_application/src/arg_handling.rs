@@ -216,10 +216,9 @@ pub struct Args {
         long,
         help_heading = "Behavior and Output Control",
         default_value_t = false,
-        help = "Keeps chunks out of memory: the default mode reads \n\
-        them again from the input files, which must not change \n\
-        until it finishes; optical mode keeps them in a \n\
-        temporary file. Can be slower."
+        help = "Keeps chunks out of memory: they're read again \n\
+        from the input files, which must not change until \n\
+        compression finishes. Can be slower."
     )]
     pub low_memory: bool,
 
