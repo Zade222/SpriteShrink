@@ -19,6 +19,7 @@ use bitcode::Encode;
 use serde::Serialize;
 use sprite_shrink::{
     ChunkOptions, ChunkStorage, CompressOptions, HashType, Hashable, InputFile,
+    SpriteShrinkError,
     chunk_files,
 };
 use tempfile::tempfile_in;
@@ -189,7 +190,10 @@ where
             worker_threads: threads,
             hash_type: hash_type.id(),
         },
-        |chunk: &[u8]| writer.write_all(chunk).map_err(CliError::from),
+        /*An I/O error, not CliError's, which shows only "I/O Error": the
+        compressor passes a write error on as text, and this keeps the
+        cause, such as a full disk.*/
+        |chunk: &[u8]| writer.write_all(chunk).map_err(SpriteShrinkError::from),
         compression_progress.callback(),
     )?;
     compression_progress.finish();

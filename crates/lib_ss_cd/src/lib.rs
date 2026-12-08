@@ -6,9 +6,11 @@
 //! The library does no file I/O. The application opens, reads and writes
 //! files, and passes the library bytes, `Read + Seek` readers it opened
 //! (`MultiBinStream` joins those of a multi-file disc), size callbacks and
-//! read callbacks for stored data. Operating systems differ in how files
-//! are opened, locked and read, and a host such as an emulator may not read
-//! from files at all.
+//! read callbacks for stored data. To compress, it parses each CUE sheet
+//! with [`parse_cue_sheet`] and gives [`chunk_discs`] the size of each file
+//! the sheet names and one callback that reads them. Operating systems
+//! differ in how files are opened, locked and read, and a host such as an
+//! emulator may not read from files at all.
 //!
 //! C hosts extract discs through the [`ffi`] module, declared in the
 //! `sprite_shrink_cd.h` header the build writes next to the library.
@@ -28,6 +30,12 @@ pub use analyze::{
 /// Only for fuzz targets, which `cargo fuzz` builds with `--cfg fuzzing`.
 #[cfg(fuzzing)]
 pub use analyze::analyze_data_sector;
+
+mod compress;
+pub use compress::{
+    ChunkedDiscs, CompressError, DiscInput, DiscProgress, SplitBinsProblem,
+    SsmdProgress, chunk_discs, parse_cue_sheet, split_bins_problem
+};
 
 mod cue_gen;
 pub use cue_gen::{

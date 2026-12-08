@@ -8,31 +8,19 @@
 
 use std::{
     collections::BTreeMap,
-    fmt::Display,
-    fs::{self, File, OpenOptions, metadata, read_dir, remove_file},
-    hash::Hash,
-    io::{self, BufWriter, Read, Seek, SeekFrom, Write},
+    fs::{self, File, metadata, read_dir, remove_file},
+    io::{self, BufWriter, Seek, Write},
     path::{Path, PathBuf},
-    process::id,
     sync::{Arc, Mutex},
     time::SystemTime
 };
 
-use dashmap::DashMap;
-use sprite_shrink::ChunkMap;
 use directories::ProjectDirs;
 use tempfile::{Builder, NamedTempFile};
-use tracing::{
-    debug,
-    error,
-    warn
-};
+use tracing::warn;
 
 use crate::{
-    cli_types::{
-        APPIDENTIFIER, CacheBackend, CacheInfo, LocationData,
-        SpriteShrinkConfig
-    },
+    cli_types::{APPIDENTIFIER, SpriteShrinkConfig},
     error_handling::CliError
 };
 
@@ -825,184 +813,6 @@ fn remove_old_logs(
     Ok(())
 }
 
-/// The path optical mode's temporary chunk caches are named from, in the
-/// application's cache directory and named after the process ID, so
-/// several runs at once don't share files (e.g. `.../cache/12345.tmp`).
-/// The directory may not exist yet.
-pub fn get_cache_paths() -> CacheInfo {
-    let pid = id();
-
-    let cache_dir = ProjectDirs::from(
-        APPIDENTIFIER.qualifier,
-        APPIDENTIFIER.organization,
-        APPIDENTIFIER.application)
-    .unwrap()
-    .cache_dir()
-    .to_path_buf();
-
-    let cache_path = cache_dir
-        .join(format!("{pid}"))
-        .with_extension("tmp");
-
-    CacheInfo { cache_path }
-}
-
-
-pub struct TempCache<H: Hash + Eq> {
-    backend: Arc<Mutex<CacheBackend<H>>>,
-}
-
-impl<H: Copy + Display + Eq + Hash + Ord + Send + Sync + 'static> TempCache<H> {
-    pub fn new(file_path: PathBuf, use_in_memory: bool) -> io::Result<Self> {
-        let backend = if use_in_memory {
-
-            CacheBackend::InMemory{
-                map: Arc::new(DashMap::default()),
-                data_size: 0
-            }
-        } else {
-            File::create(&file_path)?;
-            CacheBackend::OnDisk {
-                file_path,
-                location_map: ChunkMap::default(),
-                current_offset: 0,
-            }
-        };
-
-        Ok(Self {
-            backend: Arc::new(Mutex::new(backend)),
-        })
-    }
-
-    pub fn insert_batch(&self, items: &[(H, Vec<u8>)]) -> Result<(), CliError> {
-        let mut backend_guard = self.backend.lock().unwrap();
-
-        match &mut *backend_guard {
-            CacheBackend::InMemory{map, data_size} => {
-                for (key, data) in items {
-                    if let dashmap::mapref::entry::Entry::Vacant(entry) = map.entry(*key) {
-                        entry.insert(data.to_vec());
-                        *data_size += data.len() as u64;
-                    }
-                }
-            }
-            CacheBackend::OnDisk {
-                file_path,
-                location_map,
-                current_offset
-            } => {
-                let mut tmp_file = OpenOptions::new()
-                    .append(true)
-                    .open(file_path)?;
-
-                for (key, data) in items {
-                    if !location_map.contains_key(key) {
-                        let data_len = data.len() as u32;
-
-                        tmp_file.write_all(data)?;
-
-                        location_map.insert(*key, LocationData {
-                            offset: *current_offset,
-                            length: data_len,
-                        });
-
-                        *current_offset += data_len as u64;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub fn get_chunks(
-        &self,
-        hashes: &[H],
-    ) -> Result<Vec<Vec<u8>>, CliError>{
-        let backend_guard = self.backend.lock().unwrap();
-
-        match &*backend_guard {
-            CacheBackend::InMemory{map, ..} => {
-                hashes
-                    .iter()
-                    .map(|hash| {
-                        map.get(hash)
-                            .map(|r| r.value().clone())
-                            .ok_or_else(|| CliError::KeyNotFound(format!(
-                                "Hash {} not found in data_store",
-                                hash
-                            )))
-                    })
-                    .collect()
-            }
-            CacheBackend::OnDisk{
-                file_path,
-                location_map,
-                ..
-            } => {
-                let mut tmp_file = File::open(file_path)?;
-                let mut ret_chunks: Vec<Vec<u8>> = Vec::with_capacity(
-                    hashes.len()
-                );
-
-                for hash in hashes{
-                    match location_map.get(hash){
-                        Some(location) => {
-                            let mut data_buffer: Vec<u8> =  vec![
-                                0;
-                                location.length as usize
-                            ];
-                            tmp_file.seek(SeekFrom::Start(location.offset))?;
-                            tmp_file.read_exact(&mut data_buffer)?;
-                            ret_chunks.push(data_buffer)
-                        }
-                        None => {
-                            return Err(CliError::KeyNotFound(
-                               format!("Hash {} not found in data_store", hash)
-                            ));
-                        }
-                    }
-                }
-                Ok(ret_chunks)
-            }
-        }
-    }
-
-    pub fn get_tot_data_size(&self) -> u64 {
-        let backend_guard = self.backend.lock().unwrap();
-
-        match &*backend_guard {
-            CacheBackend::InMemory{data_size, ..} => {
-                *data_size
-            }
-            CacheBackend::OnDisk {current_offset, ..} => {
-                *current_offset
-            }
-        }
-    }
-}
-
-
-impl <H: Hash + Eq> Drop for TempCache<H> {
-    fn drop(&mut self) {
-        let backend_guard = self.backend.lock().unwrap();
-
-        if let CacheBackend::OnDisk {file_path, .. } = &*backend_guard &&
-            file_path.exists()
-        {
-            if let Err(e) = remove_file(file_path) {
-                error!(
-                    "Failed to remove temporary file at {:?}: {}",
-                    file_path, e
-                );
-            } else {
-                debug!("Successfully removed temporary file: {:?}",
-                    file_path
-                );
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -1283,40 +1093,6 @@ mod tests {
         }
 
         remove_old_logs(&tmp.path().join("missing"), 7, now).unwrap();
-    }
-
-    /*Every test input is small enough for the in-memory cache, so only
-    this test runs the on-disk one large inputs use. Both backends get the
-    same steps and must give the same answers.*/
-    #[test]
-    fn both_cache_backends_keep_the_first_copy_of_each_chunk() {
-        let tmp = TempDir::new().unwrap();
-
-        for use_in_memory in [false, true] {
-            let path = tmp.path().join("cache.tmp");
-            let cache = TempCache::<u64>::new(path.clone(), use_in_memory)
-                .unwrap();
-
-            cache.insert_batch(&[(1, b"aaa".to_vec()), (2, b"bb".to_vec())])
-                .unwrap();
-            // Key 2 is already stored, so its new data is dropped.
-            cache.insert_batch(&[(2, b"XX".to_vec()), (3, b"c".to_vec())])
-                .unwrap();
-
-            assert_eq!(
-                cache.get_chunks(&[3, 1, 2]).unwrap(),
-                [b"c".to_vec(), b"aaa".to_vec(), b"bb".to_vec()],
-                "in memory: {use_in_memory}"
-            );
-            assert_eq!(cache.get_tot_data_size(), 6);
-            assert!(matches!(
-                cache.get_chunks(&[4]),
-                Err(CliError::KeyNotFound(_))
-            ));
-
-            drop(cache);
-            assert!(!path.exists(), "in memory: {use_in_memory}");
-        }
     }
 
     /// Many inputs are read through no more open files than the limit, so

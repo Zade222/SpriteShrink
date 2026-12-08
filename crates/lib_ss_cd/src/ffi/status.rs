@@ -87,6 +87,7 @@ impl From<SpriteShrinkCDError> for SsStatus {
             /*Only compression returns these, and the C layer doesn't
             compress yet.*/
             SpriteShrinkCDError::Analysis(_)
+            | SpriteShrinkCDError::Compress(_)
             | SpriteShrinkCDError::Mapper(_)
             | SpriteShrinkCDError::Parse(_) => SsStatus::InternalError,
         }

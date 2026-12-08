@@ -1,71 +1,9 @@
 //! Defines core data structures for the CLI application.
 //!
-//! This module centralizes the definitions of fundamental structs used across
-//! the application's lifecycle. These structures facilitate communication
-//! between threads and manage database interactions.
+//! This module holds the application's identifiers, which locate its
+//! configuration and log folders, and its saved settings.
 
-use std::{
-    hash::Hash,
-    path::PathBuf,
-    sync::Arc,
-};
-
-use dashmap::DashMap;
 use serde::{Serialize, Deserialize};
-
-use sprite_shrink::{ChunkHasher, ChunkMap, Hashable};
-use sprite_shrink_cd::{
-    ContentBlock, DataChunkLayout, DiscFile, RleSectorMap, SubHeaderEntry
-};
-
-
-pub enum CacheBackend<H: Hash + Eq> {
-    InMemory{
-        map: Arc<DashMap<H, Vec<u8>, ChunkHasher>>,
-        data_size: u64,
-    },
-    OnDisk {
-        file_path: PathBuf,
-        location_map: ChunkMap<H, LocationData>,
-        current_offset: u64,
-    },
-}
-
-
-pub struct CacheInfo {
-    pub cache_path: PathBuf,
-}
-
-#[derive(Debug)]
-pub enum CacheTarget {
-    Data,
-    Audio,
-}
-
-#[derive(Debug)]
-pub struct DiscCompleteData<H: Hashable> {
-    pub title: String,
-    pub files: Vec<DiscFile>,
-    pub lba_map: Vec<(u32, u32)>,
-    pub rle_sector_map: RleSectorMap,
-    pub audio_block_map: Vec<ContentBlock<H>>,
-    pub data_stream_layout: Vec<DataChunkLayout<H>>,
-    pub disc_exception_index: Vec<(u32, u32)>,
-    pub subheader_index: Vec<SubHeaderEntry>,
-    pub integrity_hash: u64,
-}
-
-pub struct LocationData{
-    pub offset: u64,
-    pub length: u32
-}
-
-#[derive(Debug)]
-pub struct OpticalChunkMessage<H: Hashable> {
-    pub cache_target: CacheTarget,
-    pub chunk_hash: H,
-    pub chunk_data: Vec<u8>,
-}
 
 /// Defines cross-platform identifiers for the application.
 ///
@@ -131,4 +69,3 @@ impl Default for SpriteShrinkConfig {
         }
     }
 }
-

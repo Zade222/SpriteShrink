@@ -90,6 +90,13 @@ pub enum CliError {
     CueRead(PathBuf, #[source] io::Error),
 
     #[error(
+        "Can't find the size of the disc file {path}: {err}",
+        path = .0.display(),
+        err = .1
+    )]
+    BinSize(PathBuf, #[source] io::Error),
+
+    #[error(
         "Can't read the playlist {path}: {err}",
         path = .0.display(),
         err = .1
@@ -158,12 +165,6 @@ pub enum CliError {
     #[error("Argument parsing error: {0}")]
     ArgumentParsing(#[from] clap::Error),
 
-    #[error("Key not found {0}")]
-    KeyNotFound(String),
-
-    #[error("File chunking error {0}")]
-    FileChunking(#[from] fastcdc::v2020::Error),
-
     #[error("Data integrity check failed: {0}. \
     The archive file may be corrupt.")]
     DataIntegrity(String),
@@ -182,9 +183,6 @@ pub enum CliError {
 
     #[error("Operation cancelled by user.")]
     Cancelled,
-
-    #[error("Flume channel send error: {0}")]
-    FlumeSendError(String),
 
     #[error("Invalid mode specified. {0}")]
     InvalidMode(String),

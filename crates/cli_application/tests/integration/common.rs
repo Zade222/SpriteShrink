@@ -7,8 +7,8 @@ use std::{
 
 /// The CLI binary, with its config, cache and data folders inside
 /// `target/`, so a test run never touches the user's own. Even with
-/// `--ignore-config` and `--disable-logging`, a run creates the cache
-/// folder and prunes old logs from the data folder.
+/// `--ignore-config` and `--disable-logging`, a run prunes old logs from
+/// the data folder.
 ///
 /// The `directories` crate reads these variables on Linux only. Elsewhere
 /// the CLI uses the account's usual folders.

@@ -157,6 +157,8 @@ fn disc_image() -> Vec<u8> {
     image
 }
 
+/// Both ways of keeping chunks and audio blocks give the baseline: in
+/// memory, and with `--low-memory`, read back from the disc file.
 #[test]
 fn optical_mode_archive_matches_baseline() {
     let tmp = TempDir::new().unwrap();
@@ -175,13 +177,17 @@ fn optical_mode_archive_matches_baseline() {
     fs::write(input_dir.join("disc.cue"), cue).unwrap();
 
     let archive = tmp.path().join("disc.ssmd");
-    run_cli(&[
-        "--mode", "optical",
-        "-i", input_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
-    ]);
+    for storage in [None, Some("--low-memory")] {
+        let mut args = vec![
+            "-f", "--mode", "optical",
+            "-i", input_dir.to_str().unwrap(),
+            "-o", archive.to_str().unwrap(),
+        ];
+        args.extend(storage);
+        run_cli(&args);
 
-    check_against_fixture(&archive, "disc.ssmd");
+        check_against_fixture(&archive, "disc.ssmd");
+    }
 
     run_cli(&[
         "-i", archive.to_str().unwrap(),

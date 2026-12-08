@@ -3,6 +3,7 @@ use thiserror::Error;
 
 use crate::{
     analyze::AnalysisError,
+    compress::CompressError,
     cue_parser::ParseError,
     ecc::EccError,
     flac::FlacError,
@@ -16,6 +17,9 @@ use crate::{
 pub enum SpriteShrinkCDError {
     #[error("An error occurred during CD bin analysis: {0}")]
     Analysis(#[from] AnalysisError),
+
+    #[error(transparent)]
+    Compress(#[from] CompressError),
 
     #[error("An decode error occurred: {0}")]
     Decode(#[from] DecodeError),
