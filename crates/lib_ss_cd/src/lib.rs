@@ -4,9 +4,8 @@
 //! rebuilds the original sectors on extraction.
 //!
 //! The library does no file I/O. The application opens, reads and writes
-//! files, and passes the library bytes, `Read + Seek` readers it opened
-//! (`MultiBinStream` joins those of a multi-file disc), size callbacks and
-//! read callbacks for stored data. To compress, it parses each CUE sheet
+//! files, and passes the library bytes, size callbacks and read callbacks
+//! for stored data. To compress, it parses each CUE sheet
 //! with [`parse_cue_sheet`] and gives [`chunk_discs`] the size of each file
 //! the sheet names and one callback that reads them. Operating systems
 //! differ in how files are opened, locked and read, and a host such as an
@@ -61,13 +60,12 @@ pub mod ffi;
 
 mod encode;
 pub use encode::{
-    SSMDPrefix, SsmdChunkOrder,
-    build_ssmd_prefix, ssmd_chunk_order
+    SSMDPrefix, build_ssmd_prefix
 };
 
 mod flac;
 pub use flac::{
-    compress_audio_block, compress_audio_blocks, decompress_flac_block
+    compress_audio_block, decompress_flac_block
 };
 
 mod lib_error_handling;
@@ -75,7 +73,8 @@ pub use lib_error_handling::SpriteShrinkCDError;
 
 mod lib_structs;
 pub use lib_structs::{
-    MAX_AUDIO_BLOCK_SECTORS, MAX_DISC_FILES, MAX_DISC_SECTORS, NO_COLLECTION, SSMD_UID,
+    MAX_AUDIO_BLOCK_SECTORS, MAX_DISC_FILES, MAX_DISC_SECTORS, NO_COLLECTION,
+    SSMD_UID,
     CueSheet, ContentBlock, DataChunkLayout, DiscArea, DiscFile, DiscIndex,
     DiscManifest, DiscTrack, TrackSession, TrackType,
     ExceptionInfo, ExceptionRegistry, ExceptionTable, ExceptionType,
@@ -99,7 +98,7 @@ pub use reconstruction::{
 
 mod stream;
 pub use stream::{
-    MultiBinStream, SectorRegionStream, UserDataStream
+    SectorRegionStream, UserDataStream
 };
 
 mod util;

@@ -13,6 +13,8 @@ filter = '''
         | test(=ffi_smoke::sectors_are_read_in_runs_and_out_of_order)
         | test(=ffi_smoke::the_stored_audio_block_holds_the_image)
         | test(=ffi_smoke::a_failing_or_cancelling_callback_stops_the_write_with_its_status)
+        | test(=ffi_smoke::discs_are_chunked_and_verified_through_the_compressor)
+        | test(=ffi_smoke::a_failing_or_cancelling_callback_stops_the_compressor_with_its_status)
     ))
     | (package(sprite_shrink) & (
         test(=ffi_smoke::files_are_chunked_and_verified_through_the_compressor)

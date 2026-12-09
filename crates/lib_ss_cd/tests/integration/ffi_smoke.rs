@@ -10,38 +10,51 @@
 //! each test in its own process, so it would be encoded once per test.
 
 use std::{
-    ffi::{CStr, c_char, c_void},
+    ffi::{CStr, CString, c_char, c_void},
+    fmt::Display,
     marker::PhantomData,
     ptr,
     sync::{
-        Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicI32, AtomicUsize, Ordering},
     },
 };
 
 use bitcode::Encode;
 use sprite_shrink::{
-    HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128,
-    ChunkLocation, CompressionResult, Hashable,
+    HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_DICTIONARY_SIZE,
+    ChunkLocation, ChunkOptions, ChunkStorage, CompressOptions,
+    CompressionResult, Hashable,
+    ffi::{
+        SS_STORAGE_MEMORY, SS_STORAGE_SOURCE,
+        SsChunkOptions, SsCompressOptions, SsCompressed, SsProgress, SsStage,
+    },
 };
 use sprite_shrink_cd::{
     NO_COLLECTION,
-    ContentBlock, DiscArea, DiscFile, DiscIndex, DiscManifest, DiscTrack,
-    RleSectorMap, SSMDPrefix, SSMDTocEntry, SectorType, TrackSession,
-    TrackType,
-    build_ssmd_prefix, compress_audio_block, decompress_flac_block,
+    ContentBlock, DiscArea, DiscFile, DiscIndex, DiscInput, DiscManifest,
+    DiscTrack, RleSectorMap, SSMDPrefix, SSMDTocEntry, SectorType,
+    SpriteShrinkCDError, TrackSession, TrackType,
+    build_ssmd_prefix, chunk_discs, compress_audio_block,
+    decompress_flac_block, parse_cue_sheet, rebuild_sector_bitwise,
     generate_cue_string,
     generate_split_cue_string,
     ffi::{
         SsmdArchive, SsCallbackStatus, SsmdDiscReader, SsStatus,
+        SsmdCompressor, SsmdDiscInput,
         ssmd_archive_disc_count, ssmd_archive_free, ssmd_archive_open_memory,
-        ssmd_archive_open_reader, ssmd_disc_collection, ssmd_disc_cue_sheet,
+        ssmd_archive_open_reader, ssmd_compressor_chunk,
+        ssmd_compressor_compress, ssmd_compressor_free, ssmd_compressor_new,
+        ssmd_compressor_set_progress, ssmd_compressor_unique_size,
+        ssmd_compressor_verify,
+        ssmd_disc_collection, ssmd_disc_cue_sheet,
         ssmd_disc_file_count, ssmd_disc_file_name, ssmd_disc_file_size,
         ssmd_disc_keeps_layout, ssmd_disc_name, ssmd_disc_reader_free,
         ssmd_disc_reader_open, ssmd_disc_reader_read, ssmd_disc_size,
         ssmd_disc_write, ssmd_string_free,
     },
 };
+use sprite_shrink_test_support::assert_bytes_eq;
 use xxhash_rust::xxh3::xxh3_64;
 
 const SECTOR: usize = 2352;
@@ -787,4 +800,633 @@ fn a_disc_with_data_is_written_and_read_whole() {
         let read = disc_reader.read(u32::try_from(index).unwrap(), 1).unwrap();
         assert!(read == sector, "sector {index} read back differently");
     }
+}
+
+// Compressing through the compressor
+
+/// The window and threads every compressor test chunks with.
+const WINDOW_SIZE: u64 = 512;
+const WORKER_COUNT: usize = 2;
+
+/// `len` bytes from a fixed-seed xorshift: they don't repeat, so data cuts
+/// into many chunks and audio doesn't shrink.
+fn noise(seed: u64, len: usize) -> Vec<u8> {
+    let mut state = seed | 1;
+    (0..len).map(|_| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state.to_le_bytes()[0]
+    }).collect()
+}
+
+/// `sectors` Mode 1 sectors, numbered from the start of a disc, whose user
+/// data is `seed`'s noise.
+fn mode1_sectors(seed: u64, sectors: u32) -> Vec<u8> {
+    let data = noise(seed, sectors as usize * 2048);
+    data.chunks(2048).zip(0..).flat_map(|(user_data, index)| {
+        // Real discs start at MSF 00:02:00, frame 150.
+        rebuild_sector_bitwise(user_data, &[0; 8], SectorType::Mode1, 150 + index, None)
+            .unwrap()
+    }).collect()
+}
+
+/// One disc as a host holds it: its name, CUE sheet and files.
+struct HostDisc {
+    name: CString,
+    cue_sheet: CString,
+    files: Vec<Vec<u8>>,
+}
+
+/// Two discs sharing their data: one in one file, the other split into a
+/// data file and an audio file.
+fn host_discs() -> Vec<HostDisc> {
+    let data = mode1_sectors(1, 6);
+    let one = [data.clone(), noise(2, 4 * SECTOR)].concat();
+    vec![
+        HostDisc {
+            name: c"One".into(),
+            cue_sheet: c"FILE \"one.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 00:00:06\n".into(),
+            files: vec![one],
+        },
+        HostDisc {
+            name: c"Two".into(),
+            cue_sheet: c"FILE \"two (data).bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\nFILE \"two (audio).bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n".into(),
+            files: vec![data, noise(3, 3 * SECTOR)],
+        },
+    ]
+}
+
+/// The host side of the size and read callbacks: the discs, the status to
+/// return from size or read call number `fail_*_at` (from 0) on, and the
+/// file names the size callback was given.
+struct Host {
+    discs: Vec<HostDisc>,
+    fail_size_at: Option<(usize, i32)>,
+    fail_read_at: Option<(usize, i32)>,
+    sizes: Mutex<Vec<String>>,
+    reads: AtomicUsize,
+}
+
+impl Host {
+    fn new(discs: Vec<HostDisc>) -> Self {
+        Self {
+            discs,
+            fail_size_at: None,
+            fail_read_at: None,
+            sizes: Mutex::new(Vec::new()),
+            reads: AtomicUsize::new(0),
+        }
+    }
+
+    /// The discs as `ssmd_compressor_new` takes them, pointing into
+    /// `self`.
+    fn c_discs(&self) -> Vec<SsmdDiscInput> {
+        self.discs.iter().map(|disc| SsmdDiscInput {
+            name: disc.name.as_ptr(),
+            cue_sheet: disc.cue_sheet.as_ptr(),
+            collection_id: 0,
+        }).collect()
+    }
+
+    fn file(&self, disc: usize, file: usize) -> Option<&Vec<u8>> {
+        self.discs.get(disc)?.files.get(file)
+    }
+
+    fn total_size(&self) -> u64 {
+        self.discs.iter().flat_map(|disc| &disc.files).map(|file| file.len() as u64).sum()
+    }
+}
+
+unsafe extern "C" fn file_size(
+    user_data: *mut c_void,
+    disc: usize,
+    file: usize,
+    name: *const c_char,
+    out_size: *mut u64,
+) -> i32 {
+    // SAFETY: these tests pass a `Host` that outlives the compressor.
+    let host = unsafe { &*user_data.cast::<Host>() };
+    // SAFETY: the library passes a nul-terminated name, valid for the call.
+    let name = unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned();
+    let mut sizes = host.sizes.lock().unwrap_or_else(PoisonError::into_inner);
+    sizes.push(name);
+    if let Some((at, status)) = host.fail_size_at
+        && sizes.len() > at
+    {
+        return status;
+    }
+    let Some(bytes) = host.file(disc, file) else {
+        return SsCallbackStatus::Error as i32;
+    };
+    // SAFETY: the library passes a `u64` to write to.
+    unsafe { out_size.write(bytes.len() as u64) };
+    SsCallbackStatus::Ok as i32
+}
+
+unsafe extern "C" fn read_file(
+    user_data: *mut c_void,
+    disc: usize,
+    file: usize,
+    offset: u64,
+    buffer: *mut u8,
+    length: usize,
+) -> i32 {
+    // SAFETY: these tests pass a `Host` that outlives the compressor, and
+    // only read it, from any thread.
+    let host = unsafe { &*user_data.cast::<Host>() };
+    let read = host.reads.fetch_add(1, Ordering::SeqCst);
+    if let Some((at, status)) = host.fail_read_at
+        && read >= at
+    {
+        return status;
+    }
+    let bytes = host.file(disc, file).and_then(|data| {
+        let start = usize::try_from(offset).ok()?;
+        data.get(start..start.checked_add(length)?)
+    });
+    let Some(bytes) = bytes else {
+        return SsCallbackStatus::Error as i32;
+    };
+    // SAFETY: the library passes a buffer of `length` writable bytes, and
+    // `bytes` is `length` bytes of the host's own.
+    unsafe { buffer.copy_from_nonoverlapping(bytes.as_ptr(), length) };
+    SsCallbackStatus::Ok as i32
+}
+
+/// The host side of a progress callback: every report, and the status to
+/// return from report number `stop_at` (from 0) on.
+#[derive(Default)]
+struct ProgressLog {
+    reports: Mutex<Vec<SsProgress>>,
+    stop_at: Option<(usize, i32)>,
+}
+
+unsafe extern "C" fn log_progress(user_data: *mut c_void, progress: *const SsProgress) -> i32 {
+    // SAFETY: these tests pass a `ProgressLog` that outlives the
+    // compressor; its lock makes it safe to use from any thread.
+    let log = unsafe { &*user_data.cast::<ProgressLog>() };
+    // SAFETY: the library passes a report that's valid for the call.
+    let report = unsafe { *progress };
+    // A panic can't unwind out of an `extern "C"` function, so a poisoned
+    // lock is recovered rather than unwrapped.
+    let mut reports = log.reports.lock().unwrap_or_else(PoisonError::into_inner);
+    reports.push(report);
+    match log.stop_at {
+        Some((at, status)) if reports.len() > at => status,
+        _ => SsCallbackStatus::Ok as i32,
+    }
+}
+
+/// Everything a compress call wrote, and how many calls wrote it.
+#[derive(Default)]
+struct Sink {
+    data: Vec<u8>,
+    writes: usize,
+}
+
+unsafe extern "C" fn collect(user_data: *mut c_void, data: *const u8, length: usize) -> i32 {
+    // SAFETY: these tests pass a `Sink` borrowed for the call, used on
+    // this thread only.
+    let sink = unsafe { &mut *user_data.cast::<Sink>() };
+    // SAFETY: the library passes `length` readable bytes.
+    sink.data.extend_from_slice(unsafe { std::slice::from_raw_parts(data, length) });
+    sink.writes += 1;
+    SsCallbackStatus::Ok as i32
+}
+
+/// A compressor, freed when dropped. It borrows its host and progress
+/// log, which its callbacks read.
+struct Compressor<'a> {
+    compressor: *mut SsmdCompressor,
+    _host: PhantomData<&'a ()>,
+}
+
+impl Drop for Compressor<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `compressor` came from `ssmd_compressor_new` and is freed
+        // once, here.
+        unsafe { ssmd_compressor_free(self.compressor) };
+    }
+}
+
+fn chunk_options(hash_type: u8, storage: u8) -> SsChunkOptions {
+    SsChunkOptions { hash_type, storage, window_size: WINDOW_SIZE, worker_count: WORKER_COUNT }
+}
+
+fn compress_options() -> SsCompressOptions {
+    SsCompressOptions {
+        compression_level: 3,
+        dictionary_size: 4096,
+        optimize_dictionary: false,
+        worker_count: WORKER_COUNT,
+    }
+}
+
+/// `ssmd_compressor_new` with `host`'s discs as `c_discs` gives them.
+fn new_compressor(host: &Host, c_discs: &[SsmdDiscInput]) -> Result<*mut SsmdCompressor, SsStatus> {
+    let mut compressor = ptr::null_mut();
+    // SAFETY: `c_discs` points into `host`, alive for the call; the
+    // callbacks are thread-safe with a `Host`, which the caller keeps
+    // alive as long as the compressor. `compressor` is a local.
+    let status = unsafe {
+        ssmd_compressor_new(
+            c_discs.as_ptr(),
+            c_discs.len(),
+            Some(file_size),
+            Some(read_file),
+            ptr::from_ref(host).cast_mut().cast(),
+            &raw mut compressor,
+        )
+    };
+    match status {
+        SsStatus::Ok => Ok(compressor),
+        status => Err(status),
+    }
+}
+
+impl<'a> Compressor<'a> {
+    fn new(host: &'a Host) -> Result<Self, SsStatus> {
+        new_compressor(host, &host.c_discs())
+            .map(|compressor| Self { compressor, _host: PhantomData })
+    }
+
+    fn log_progress_to(&mut self, log: &'a ProgressLog) {
+        // SAFETY: the compressor is live, and `log_progress` may be called
+        // from any thread with a `ProgressLog`, which outlives the
+        // compressor, which borrows it.
+        let status = unsafe {
+            ssmd_compressor_set_progress(
+                self.compressor,
+                Some(log_progress),
+                ptr::from_ref(log).cast_mut().cast(),
+            )
+        };
+        assert_eq!(status, SsStatus::Ok);
+    }
+
+    fn chunk(&mut self, options: SsChunkOptions) -> SsStatus {
+        // SAFETY: the compressor is live and used by this thread only.
+        unsafe { ssmd_compressor_chunk(self.compressor, options) }
+    }
+
+    fn unique_size(&self) -> Result<u64, SsStatus> {
+        let mut size = 0;
+        // SAFETY: the compressor is live and `size` is a local.
+        match unsafe { ssmd_compressor_unique_size(self.compressor, &raw mut size) } {
+            SsStatus::Ok => Ok(size),
+            status => Err(status),
+        }
+    }
+
+    fn verify(&mut self) -> SsStatus {
+        // SAFETY: the compressor is live and used by this thread only.
+        unsafe { ssmd_compressor_verify(self.compressor, WORKER_COUNT) }
+    }
+
+    /// The archive, the prefix and then everything written, compressed
+    /// with `options`.
+    fn compress_with(&mut self, options: SsCompressOptions) -> Result<Vec<u8>, SsStatus> {
+        self.compress_to(options, &mut Sink::default())
+    }
+
+    /// As `compress_with`, writing to `sink`.
+    fn compress_to(&mut self, options: SsCompressOptions, sink: &mut Sink) -> Result<Vec<u8>, SsStatus> {
+        let mut out = SsCompressed { prefix: ptr::null(), prefix_len: 0, dictionary_size: 0 };
+        // SAFETY: the compressor is live and used by this thread only,
+        // `collect` is called on this thread with `sink`, borrowed for the
+        // call, and `out` is a local.
+        let status = unsafe {
+            ssmd_compressor_compress(
+                self.compressor,
+                options,
+                Some(collect),
+                ptr::from_mut(sink).cast(),
+                &raw mut out,
+            )
+        };
+        if status != SsStatus::Ok {
+            return Err(status);
+        }
+        // SAFETY: the compressor owns `prefix_len` bytes at `prefix` until
+        // it's freed, which `self` keeps from happening during this borrow.
+        let mut archive = unsafe { std::slice::from_raw_parts(out.prefix, out.prefix_len) }.to_vec();
+        archive.extend_from_slice(&sink.data);
+        Ok(archive)
+    }
+}
+
+/// `host`'s discs compressed with the Rust API, in memory, with the
+/// settings the compressor tests use.
+fn rust_disc_archive<H>(host: &Host, hash_type: u8) -> Vec<u8>
+where
+    H: Hashable + Ord + Display + Encode,
+{
+    let files: Arc<Vec<Vec<Vec<u8>>>> = Arc::new(
+        host.discs.iter().map(|disc| disc.files.clone()).collect()
+    );
+    let discs = host.discs.iter().map(|disc| DiscInput {
+        sheet: parse_cue_sheet(
+            disc.name.to_str().unwrap(),
+            disc.cue_sheet.to_str().unwrap(),
+        ).unwrap(),
+        file_sizes: disc.files.iter().map(|file| file.len() as u64).collect(),
+        collection_id: 0,
+    }).collect();
+    let read = move |disc: usize, file: usize, offset: u64, buf: &mut [u8]| {
+        let start = usize::try_from(offset).unwrap();
+        buf.copy_from_slice(&files[disc][file][start..start + buf.len()]);
+        Ok::<_, SpriteShrinkCDError>(())
+    };
+    let options = ChunkOptions {
+        window_size: WINDOW_SIZE,
+        worker_threads: WORKER_COUNT,
+        storage: ChunkStorage::Memory,
+    };
+    let chunked = chunk_discs::<H, _, _, _, _>(discs, read, || false, options, |_| {}).unwrap();
+    let c_options = compress_options();
+    let options = CompressOptions {
+        compression_level: c_options.compression_level,
+        dictionary_size: c_options.dictionary_size,
+        optimize_dictionary: false,
+        worker_threads: WORKER_COUNT,
+        hash_type,
+    };
+    let mut stored = Vec::new();
+    let write = |bytes: &[u8]| {
+        stored.extend_from_slice(bytes);
+        Ok::<_, SpriteShrinkCDError>(())
+    };
+    let mut archive = chunked.compress(options, write, |_| {}).unwrap().prefix;
+    archive.extend(stored);
+    archive
+}
+
+const STORAGES: [u8; 2] = [SS_STORAGE_MEMORY, SS_STORAGE_SOURCE];
+
+#[test]
+#[cfg_attr(miri, ignore = "zstd is C code, which Miri can't run")]
+fn the_compressor_builds_the_archive_the_rust_api_builds() {
+    let host = Host::new(host_discs());
+    let expected = [
+        (HASH_TYPE_XXH3_64, rust_disc_archive::<u64>(&host, HASH_TYPE_XXH3_64)),
+        (HASH_TYPE_XXH3_128, rust_disc_archive::<u128>(&host, HASH_TYPE_XXH3_128)),
+    ];
+    for (hash_type, rust) in expected {
+        for storage in STORAGES {
+            let case = format!("hash type {hash_type}, storage {storage}");
+            let mut compressor = Compressor::new(&host).unwrap();
+            assert_eq!(compressor.chunk(chunk_options(hash_type, storage)), SsStatus::Ok, "{case}");
+            assert_eq!(compressor.verify(), SsStatus::Ok, "{case}");
+            let archive = compressor.compress_with(compress_options()).unwrap();
+            assert_bytes_eq(&archive, &rust, &case);
+
+            // Only freeing is left.
+            assert_eq!(compressor.chunk(chunk_options(hash_type, storage)), SsStatus::OutOfOrder);
+            assert_eq!(compressor.verify(), SsStatus::OutOfOrder);
+            assert_eq!(compressor.compress_with(compress_options()), Err(SsStatus::OutOfOrder));
+        }
+    }
+}
+
+/// The reports of one stage, checked to start at 0 of `total` and to
+/// count up to it.
+fn assert_stage_counts_up(reports: &[SsProgress], stage: SsStage, total: u64) {
+    let stage_reports: Vec<_> = reports.iter().filter(|report| report.stage == stage).collect();
+    assert_eq!(
+        stage_reports.first().map(|report| (report.done, report.total)),
+        Some((0, total)),
+        "{stage:?}"
+    );
+    assert!(stage_reports.windows(2).all(|pair| pair[0].done <= pair[1].done), "{stage:?}");
+    assert_eq!(stage_reports.last().map(|report| report.done), Some(total), "{stage:?}");
+}
+
+#[test]
+fn discs_are_chunked_and_verified_through_the_compressor() {
+    for hash_type in [HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128] {
+        for storage in STORAGES {
+            let case = format!("hash type {hash_type}, storage {storage}");
+            let host = Host::new(host_discs());
+            let total = host.total_size();
+            let log = ProgressLog::default();
+            let mut compressor = Compressor::new(&host).unwrap();
+            assert_eq!(
+                *host.sizes.lock().unwrap(),
+                ["one.bin", "two (data).bin", "two (audio).bin"],
+                "{case}"
+            );
+            compressor.log_progress_to(&log);
+
+            assert_eq!(compressor.chunk(chunk_options(hash_type, storage)), SsStatus::Ok, "{case}");
+            let unique = compressor.unique_size().unwrap();
+            // The two discs share their data.
+            assert!(unique > 0 && unique < total, "{case}: {unique} of {total}");
+            assert_eq!(compressor.verify(), SsStatus::Ok, "{case}");
+
+            let reports = log.reports.lock().unwrap().clone();
+            for stage in [SsStage::Classifying, SsStage::Chunking, SsStage::Verifying] {
+                assert_stage_counts_up(&reports, stage, total);
+            }
+        }
+    }
+}
+
+/// The total the first report of `stage` gives.
+fn stage_total(reports: &[SsProgress], stage: SsStage) -> u64 {
+    reports.iter().find(|report| report.stage == stage).map_or(0, |report| report.total)
+}
+
+/// Compressing reports the audio, then the dictionary, the chunks and the
+/// metadata. The compressors only check for a stop when they fetch, so the
+/// writes check too: a progress callback that cancels at the second data
+/// chunk's report stops the write after it, and no report follows.
+#[test]
+#[cfg_attr(miri, ignore = "zstd is C code, which Miri can't run")]
+fn compressing_reports_its_stages_and_stops_at_the_next_chunk() {
+    let host = Host::new(host_discs());
+    let memory = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY);
+
+    let log = ProgressLog::default();
+    let mut compressor = Compressor::new(&host).unwrap();
+    assert_eq!(compressor.chunk(memory), SsStatus::Ok);
+    compressor.log_progress_to(&log);
+    compressor.compress_with(compress_options()).unwrap();
+    let reports = log.reports.lock().unwrap().clone();
+    let stages: Vec<SsStage> = reports.iter().map(|report| report.stage).collect();
+    assert_eq!(stages.first(), Some(&SsStage::CompressingAudio), "{stages:?}");
+    assert!(stages.contains(&SsStage::TrainingDictionary), "{stages:?}");
+    assert_eq!(stages.last(), Some(&SsStage::Finalizing), "{stages:?}");
+    // Each disc's audio is one block, and the discs don't share it.
+    assert_eq!(stage_total(&reports, SsStage::CompressingAudio), 2);
+    assert_stage_counts_up(&reports, SsStage::CompressingAudio, 2);
+    let chunks = stage_total(&reports, SsStage::Compressing);
+    assert!(chunks > 1, "{chunks} chunks");
+    assert_stage_counts_up(&reports, SsStage::Compressing, chunks);
+
+    /*Reports 0 to 6: the audio's start and its two blocks, training the
+    dictionary, then 0, 1 and 2 chunks compressed. The data compressor
+    fetches the first chunk alone, to learn its size, and the rest together
+    after it's written, so a stop after the second chunk is past the last
+    fetch.*/
+    let cancelled = SsCallbackStatus::Cancelled as i32;
+    let log = ProgressLog { stop_at: Some((6, cancelled)), ..ProgressLog::default() };
+    let mut compressor = Compressor::new(&host).unwrap();
+    assert_eq!(compressor.chunk(memory), SsStatus::Ok);
+    compressor.log_progress_to(&log);
+    let mut sink = Sink::default();
+    assert_eq!(compressor.compress_to(compress_options(), &mut sink), Err(SsStatus::Cancelled));
+    // Two audio blocks and two chunks.
+    assert_eq!(sink.writes, 4);
+    let reports = log.reports.lock().unwrap().clone();
+    assert_eq!(reports.len(), 7, "{reports:?}");
+    assert_eq!((reports[6].stage, reports[6].done), (SsStage::Compressing, 2));
+}
+
+#[test]
+fn a_failing_or_cancelling_callback_stops_the_compressor_with_its_status() {
+    let source = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_SOURCE);
+    for (respond, expected) in [
+        (SsCallbackStatus::Cancelled as i32, SsStatus::Cancelled),
+        (7, SsStatus::CallbackError),
+    ] {
+        // The size callback, for the second file.
+        let host = Host { fail_size_at: Some((1, respond)), ..Host::new(host_discs()) };
+        assert_eq!(Compressor::new(&host).err(), Some(expected), "size {respond}");
+
+        // The read callback, while chunking: the compressor is left
+        // without chunks.
+        let host = Host { fail_read_at: Some((0, respond)), ..Host::new(host_discs()) };
+        let mut compressor = Compressor::new(&host).unwrap();
+        assert_eq!(compressor.chunk(source), expected, "chunking, read {respond}");
+        assert_eq!(compressor.verify(), SsStatus::OutOfOrder, "read {respond}");
+
+        // The read callback, while verifying from source: the chunks stay.
+        let host = Host::new(host_discs());
+        let mut compressor = Compressor::new(&host).unwrap();
+        assert_eq!(compressor.chunk(source), SsStatus::Ok);
+        let chunking_reads = host.reads.load(Ordering::SeqCst);
+        drop(compressor);
+        let host = Host { fail_read_at: Some((chunking_reads, respond)), ..Host::new(host_discs()) };
+        let mut compressor = Compressor::new(&host).unwrap();
+        assert_eq!(compressor.chunk(source), SsStatus::Ok);
+        assert_eq!(compressor.verify(), expected, "verifying, read {respond}");
+        assert!(compressor.unique_size().is_ok(), "read {respond}");
+
+        // The progress callback, in memory: at its first report, and once
+        // a disc has been read.
+        let host = Host::new(host_discs());
+        let memory = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY);
+        let logs = [0, 3].map(|at| ProgressLog { stop_at: Some((at, respond)), ..ProgressLog::default() });
+        let mut compressor = Compressor::new(&host).unwrap();
+        for (log, at) in logs.iter().zip([0, 3]) {
+            compressor.log_progress_to(log);
+            assert_eq!(compressor.chunk(memory), expected, "progress {respond} at {at}");
+            assert_eq!(compressor.verify(), SsStatus::OutOfOrder, "progress {respond} at {at}");
+        }
+    }
+}
+
+#[test]
+fn the_compressor_refuses_null_pointers_bad_discs_and_calls_out_of_order() {
+    let host = Host::new(host_discs());
+    let c_discs = host.c_discs();
+    let user_data: *mut c_void = ptr::from_ref(&host).cast_mut().cast();
+    let mut out = ptr::null_mut();
+    let new = |discs: *const SsmdDiscInput, count, size, read, out: *mut *mut SsmdCompressor| {
+        // SAFETY: each case passes `count` discs at `discs` or null, and a
+        // local or null for `out`; none of them succeeds.
+        unsafe { ssmd_compressor_new(discs, count, size, read, user_data, out) }
+    };
+    let (size, read) = (Some(file_size as _), Some(read_file as _));
+    for (status, case) in [
+        (new(ptr::null(), 1, size, read, &raw mut out), "null discs"),
+        (new(c_discs.as_ptr(), 2, size, read, ptr::null_mut()), "null out"),
+        (new(c_discs.as_ptr(), 2, None, read, &raw mut out), "null size"),
+        (new(c_discs.as_ptr(), 2, size, None, &raw mut out), "null read"),
+    ] {
+        assert_eq!(status, SsStatus::NullArgument, "{case}");
+    }
+
+    // Each case changes the second disc.
+    let not_utf8 = c"caf\xe9";
+    let bad_sheet = c"TRACK 01 AUDIO\n";
+    let cases = [
+        (SsmdDiscInput { name: ptr::null(), ..c_discs[1] }, SsStatus::NullArgument),
+        (SsmdDiscInput { cue_sheet: ptr::null(), ..c_discs[1] }, SsStatus::NullArgument),
+        (SsmdDiscInput { name: not_utf8.as_ptr(), ..c_discs[1] }, SsStatus::InvalidName),
+        (SsmdDiscInput { name: c"dir/two".as_ptr(), ..c_discs[1] }, SsStatus::InvalidName),
+        (SsmdDiscInput { name: c"ONE".as_ptr(), ..c_discs[1] }, SsStatus::InvalidName),
+        (SsmdDiscInput { cue_sheet: bad_sheet.as_ptr(), ..c_discs[1] }, SsStatus::InvalidCueSheet),
+    ];
+    for (disc, expected) in cases {
+        let discs = [c_discs[0], disc];
+        assert_eq!(new(discs.as_ptr(), 2, size, read, &raw mut out), expected, "{disc:?}");
+    }
+    assert!(out.is_null());
+
+    // A file that isn't a whole number of sectors.
+    let mut short = host_discs();
+    short[1].files[1].truncate(SECTOR + 100);
+    let short_host = Host::new(short);
+    assert_eq!(Compressor::new(&short_host).err(), Some(SsStatus::InvalidArgument));
+
+    let mut compressor = Compressor::new(&host).unwrap();
+    assert_eq!(compressor.unique_size(), Err(SsStatus::OutOfOrder));
+    assert_eq!(compressor.verify(), SsStatus::OutOfOrder);
+    assert_eq!(compressor.compress_with(compress_options()), Err(SsStatus::OutOfOrder));
+
+    // A refused option leaves the chunks already made.
+    let chunk = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY);
+    assert_eq!(compressor.chunk(chunk), SsStatus::Ok);
+    let bad_options = [
+        (SsChunkOptions { storage: 2, ..chunk }, SsStatus::InvalidArgument),
+        (SsChunkOptions { hash_type: 0, ..chunk }, SsStatus::UnsupportedHashType),
+        (SsChunkOptions { window_size: 1, ..chunk }, SsStatus::InvalidWindowSize),
+    ];
+    for (options, expected) in bad_options {
+        assert_eq!(compressor.chunk(options), expected, "{options:?}");
+        assert!(compressor.unique_size().is_ok(), "{options:?}");
+    }
+    // So does a dictionary size over the limit, which compressing checks
+    // before using the chunks up.
+    let too_large = SsCompressOptions { dictionary_size: MAX_DICTIONARY_SIZE + 1, ..compress_options() };
+    assert_eq!(compressor.compress_with(too_large), Err(SsStatus::InvalidArgument));
+    assert!(compressor.unique_size().is_ok(), "the dictionary size left the chunks");
+
+    let null = ptr::null_mut();
+    let mut size_out = 0_u64;
+    let mut compressed = SsCompressed { prefix: ptr::null(), prefix_len: 0, dictionary_size: 0 };
+    let handle = compressor.compressor;
+    let options = compress_options();
+    // Each call passes one null where a pointer is needed, which the
+    // library must refuse before using anything else.
+    let statuses = [
+        // SAFETY: a null compressor.
+        unsafe { ssmd_compressor_set_progress(null, None, ptr::null_mut()) },
+        // SAFETY: a null compressor.
+        unsafe { ssmd_compressor_chunk(null, chunk) },
+        // SAFETY: a null compressor; `size_out` is a local.
+        unsafe { ssmd_compressor_unique_size(null, &raw mut size_out) },
+        // SAFETY: a null `out_size`; the compressor is live.
+        unsafe { ssmd_compressor_unique_size(handle, ptr::null_mut()) },
+        // SAFETY: a null compressor.
+        unsafe { ssmd_compressor_verify(null, 1) },
+        // SAFETY: a null compressor, refused before `collect` is called;
+        // `compressed` is a local.
+        unsafe { ssmd_compressor_compress(null, options, Some(collect), ptr::null_mut(), &raw mut compressed) },
+        // SAFETY: a null `write`; the compressor is live and used by this
+        // thread only.
+        unsafe { ssmd_compressor_compress(handle, options, None, ptr::null_mut(), &raw mut compressed) },
+        // SAFETY: a null `out`, refused before `collect` is called; the
+        // compressor is live and used by this thread only.
+        unsafe { ssmd_compressor_compress(handle, options, Some(collect), ptr::null_mut(), ptr::null_mut()) },
+    ];
+    for (index, status) in statuses.into_iter().enumerate() {
+        assert_eq!(status, SsStatus::NullArgument, "call {index}");
+    }
+    assert!(compressor.unique_size().is_ok(), "the null calls left the chunks");
+
+    // SAFETY: freeing null does nothing.
+    unsafe { ssmd_compressor_free(ptr::null_mut()) };
 }

@@ -16,24 +16,18 @@ use crate::{
         chunk_files,
     },
     ffi::{
+        ffi_compress_types::{
+            SS_STORAGE_MEMORY, SS_STORAGE_SOURCE,
+            SsArchiveWriteFn, SsChunkOptions, SsCompressOptions, SsCompressed,
+            SsProgress, SsProgressFn, SsStage,
+        },
         ffi_status::{FfiError, SsCallbackStatus, SsStatus},
-        ssmc_write_ffi::SsmcWriteFn,
     },
     lib_error_handling::{IsCancelled, SpriteShrinkError},
     lib_structs::{HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, Progress},
     parsing::check_entry_name,
     processing::{chunker_sizes, dictionary_capacity},
 };
-
-/// `SsmcChunkOptions::storage`: keep every unique chunk in memory until
-/// it's compressed. The fastest, but needs memory for all of them.
-pub const SSMC_STORAGE_MEMORY: u8 = 0;
-
-/// `SsmcChunkOptions::storage`: keep only where each unique chunk was
-/// first found, about 30 bytes per chunk, and read it again through the
-/// input read callback when it's needed, checking its hash. Every input
-/// must stay readable and unchanged until compressing finishes.
-pub const SSMC_STORAGE_SOURCE: u8 = 1;
 
 /// Fills `buffer` with the `length` bytes of input `input` (numbered as
 /// `ssmc_compressor_new` was given them) starting `offset` bytes in.
@@ -66,26 +60,10 @@ type InputReadCallback = unsafe extern "C" fn(
     length: usize,
 ) -> i32;
 
-/// Takes a progress report. `progress` is valid only for the call.
-///
-/// It returns `SS_CALLBACK_STATUS_OK` to go on, or another value to stop
-/// the operation: `SS_CALLBACK_STATUS_CANCELLED` to cancel it, anything
-/// else for an error. The library stops at its next check, between
-/// chunks, and makes no more reports for that call.
-///
-/// Reports come from several threads, but never two at once, so it needn't
-/// be thread-safe, only callable from any thread.
-//
-// See `SsmcInputReadFn` for why this is an `Option`.
-pub type SsmcProgressFn = Option<unsafe extern "C" fn(
-    user_data: *mut c_void,
-    progress: *const SsmcProgress,
-) -> i32>;
-
-/// [`SsmcProgressFn`] once checked not to be null.
+/// [`SsProgressFn`](crate::ffi::SsProgressFn) once checked not to be null.
 type ProgressCallback = unsafe extern "C" fn(
     user_data: *mut c_void,
-    progress: *const SsmcProgress,
+    progress: *const SsProgress,
 ) -> i32;
 
 /// One file to compress.
@@ -99,89 +77,6 @@ type ProgressCallback = unsafe extern "C" fn(
 pub struct SsmcInput {
     pub name: *const c_char,
     pub size: u64,
-}
-
-/// Settings for `ssmc_compressor_chunk`.
-///
-/// * `hash_type`: `HASH_TYPE_XXH3_64` or `HASH_TYPE_XXH3_128`, the hash the
-///   chunks are found and stored by.
-/// * `storage`: `SSMC_STORAGE_MEMORY` or `SSMC_STORAGE_SOURCE`.
-/// * `window_size`: The average chunk size in bytes, from
-///   `MIN_WINDOW_SIZE` to `MAX_WINDOW_SIZE`.
-/// * `worker_count`: The most files chunked at once, 0 for one per core.
-//
-// `hash_type` and `storage` are integers, not enums: C lets any value be
-// stored in an enum, and a Rust enum holding a value it doesn't list is
-// undefined behaviour.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct SsmcChunkOptions {
-    pub hash_type: u8,
-    pub storage: u8,
-    pub window_size: u64,
-    pub worker_count: usize,
-}
-
-/// Settings for `ssmc_compressor_compress`.
-///
-/// * `compression_level`: The Zstandard level, 1 to 22.
-/// * `dictionary_size`: The largest dictionary to train, in bytes, at most
-///   `MAX_DICTIONARY_SIZE`.
-/// * `optimize_dictionary`: Train the dictionary with zstd's slower
-///   optimizing trainer.
-/// * `worker_count`: Threads compressing chunks, 0 for one per core.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct SsmcCompressOptions {
-    pub compression_level: i32,
-    pub dictionary_size: u64,
-    pub optimize_dictionary: bool,
-    pub worker_count: usize,
-}
-
-/// What the compressor is doing when it reports progress.
-///
-/// cbindgen:rename-all=QualifiedScreamingSnakeCase
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SsmcStage {
-    /// Splitting the inputs into chunks. `done` and `total` are bytes.
-    Chunking = 0,
-    /// Rebuilding each file from the chunks to check it. `done` and
-    /// `total` are bytes.
-    Verifying = 1,
-    /// Training the dictionary. `done` and `total` are 0.
-    TrainingDictionary = 2,
-    /// Compressing the chunks. `done` and `total` are chunks.
-    Compressing = 3,
-    /// Building the archive's metadata. `done` and `total` are 0.
-    Finalizing = 4,
-}
-
-/// A progress report: the stage, and how far through it the compressor
-/// is. `done` only goes up within a stage.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SsmcProgress {
-    pub stage: SsmcStage,
-    pub done: u64,
-    pub total: u64,
-}
-
-/// What `ssmc_compressor_compress` gives back.
-///
-/// * `prefix`, `prefix_len`: Every byte of the archive before the
-///   compressed data. The archive is the prefix followed by everything the
-///   write callback was given, in order. The bytes belong to the
-///   compressor and stay valid until it's freed.
-/// * `dictionary_size`: The trained dictionary's size in bytes, 0 when the
-///   input had too little distinct data to train one.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct SsmcCompressed {
-    pub prefix: *const u8,
-    pub prefix_len: usize,
-    pub dictionary_size: u64,
 }
 
 /// The host's input read callback and its user data.
@@ -222,18 +117,12 @@ struct HostProgress {
     user_data: *mut c_void,
 }
 
-// SAFETY: `ssmc_compressor_set_progress`'s contract makes `callback` safe
-// to call with `user_data` from any thread, one call at a time, until the
-// compressor is freed or the callback replaced. `Reporter` makes every call
-// under its lock.
+// SAFETY: moving `HostProgress` to another thread only lets `callback` be
+// called with `user_data` from there. `ssmc_compressor_set_progress`'s
+// contract makes that safe from any thread, until the compressor is freed
+// or the callback replaced. It's deliberately not `Sync`: `Reporter` keeps
+// it inside its lock, so only one thread at a time can reach `callback`.
 unsafe impl Send for HostProgress {}
-
-// SAFETY: sharing `HostProgress` lets several threads reach `callback`, but
-// it's only called through `Reporter`, which holds its lock for each call,
-// so calls never overlap. `ssmc_compressor_set_progress`'s contract makes
-// `callback` safe to call with `user_data` from any thread, one call at a
-// time, until the compressor is freed or the callback replaced.
-unsafe impl Sync for HostProgress {}
 
 /// Why a callback stopped the current call: 0 while nothing has, otherwise
 /// the code a progress callback returned. Shared with the `cancelled` check
@@ -256,40 +145,43 @@ impl Stop {
     }
 }
 
-/// Reports one call's progress to the host, one report at a time.
+/// Reports one call's progress to the host, one report at a time. The
+/// host's callback is kept inside the lock, so it can only be called with
+/// the lock held.
 struct Reporter {
-    host: Option<HostProgress>,
-    /// The latest report. Held while the host's callback runs.
-    state: Mutex<SsmcProgress>,
+    /// The callback and the latest report, or `None` without a callback.
+    /// Held while the host's callback runs.
+    host: Option<Mutex<(HostProgress, SsProgress)>>,
     stop: Arc<Stop>,
 }
 
 impl Reporter {
     fn new(host: Option<HostProgress>, stop: Arc<Stop>) -> Self {
-        let state = SsmcProgress { stage: SsmcStage::Chunking, done: 0, total: 0 };
-        Self { host, state: Mutex::new(state), stop }
+        let state = SsProgress { stage: SsStage::Chunking, done: 0, total: 0 };
+        Self { host: host.map(|host| Mutex::new((host, state))), stop }
     }
 
     /// Changes the report with `update` and sends it, unless the host has
     /// asked to stop.
-    fn send(&self, update: impl FnOnce(&mut SsmcProgress)) {
-        let Some(host) = self.host else {
+    fn send(&self, update: impl FnOnce(&mut SsProgress)) {
+        let Some(host) = &self.host else {
             return;
         };
         // A poisoned lock only means a report panicked, and the panic
         // aborts the process.
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = host.lock().unwrap_or_else(PoisonError::into_inner);
         /*Checked under the lock, so no report follows the one that asked
         to stop.*/
         if self.stop.status().is_some() {
             return;
         }
-        update(&mut state);
-        let report: *const SsmcProgress = &raw const *state;
+        let (host, state) = &mut *guard;
+        update(state);
+        let report: *const SsProgress = &raw const *state;
         // SAFETY: `report` points to the locked state, valid for the call.
         // `ssmc_compressor_set_progress`'s contract makes `callback` safe to
-        // call with `user_data` from this thread, and the lock held keeps
-        // it to one call at a time.
+        // call with `user_data` from this thread, one call at a time, and
+        // the lock held, the only way to reach `callback`, keeps it to that.
         let code = unsafe { (host.callback)(host.user_data, report) };
         if code != SsCallbackStatus::Ok as i32 {
             self.stop.set(code);
@@ -297,8 +189,8 @@ impl Reporter {
     }
 
     /// Starts `stage`, with `total` to do.
-    fn start(&self, stage: SsmcStage, total: u64) {
-        self.send(|state| *state = SsmcProgress { stage, done: 0, total });
+    fn start(&self, stage: SsStage, total: u64) {
+        self.send(|state| *state = SsProgress { stage, done: 0, total });
     }
 
     /// Adds `amount` to what's done.
@@ -309,14 +201,14 @@ impl Reporter {
     /// Passes on the compressor's report.
     fn compress_progress(&self, progress: &Progress) {
         match *progress {
-            Progress::GeneratingDictionary => self.start(SsmcStage::TrainingDictionary, 0),
+            Progress::GeneratingDictionary => self.start(SsStage::TrainingDictionary, 0),
             // The next report, Compressing, follows at once.
             Progress::DictionaryDone => {}
             Progress::Compressing { total_chunks } => {
-                self.start(SsmcStage::Compressing, total_chunks);
+                self.start(SsStage::Compressing, total_chunks);
             }
             Progress::ChunkCompressed => self.advance(1),
-            Progress::Finalizing => self.start(SsmcStage::Finalizing, 0),
+            Progress::Finalizing => self.start(SsStage::Finalizing, 0),
         }
     }
 }
@@ -402,13 +294,13 @@ impl SsmcCompressor {
         self.inputs.iter().map(|input| input.size).fold(0, u64::saturating_add)
     }
 
-    fn chunk(&mut self, options: SsmcChunkOptions) -> Result<(), SsStatus> {
+    fn chunk(&mut self, options: SsChunkOptions) -> Result<(), SsStatus> {
         if matches!(self.stage, Stage::Compressed { .. }) {
             return Err(SsStatus::OutOfOrder);
         }
         let storage = match options.storage {
-            SSMC_STORAGE_MEMORY => ChunkStorage::Memory,
-            SSMC_STORAGE_SOURCE => ChunkStorage::Source,
+            SS_STORAGE_MEMORY => ChunkStorage::Memory,
+            SS_STORAGE_SOURCE => ChunkStorage::Source,
             _ => return Err(SsStatus::InvalidArgument),
         };
         if ![HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128].contains(&options.hash_type) {
@@ -422,7 +314,7 @@ impl SsmcCompressor {
         self.stage = Stage::New;
 
         let reporter = self.reporter();
-        reporter.start(SsmcStage::Chunking, self.input_size());
+        reporter.start(SsStage::Chunking, self.input_size());
         self.stopped()?;
         let chunk_options = ChunkOptions {
             window_size: options.window_size,
@@ -460,7 +352,7 @@ impl SsmcCompressor {
     }
 
     fn test_compression(
-        &self,
+        &mut self,
         level: i32,
         dictionary_size: u64,
         workers: usize,
@@ -474,10 +366,10 @@ impl SsmcCompressor {
         self.finish(size)
     }
 
-    fn verify(&self, workers: usize) -> Result<(), SsStatus> {
+    fn verify(&mut self, workers: usize) -> Result<(), SsStatus> {
         let chunked = self.chunked()?;
         let reporter = self.reporter();
-        reporter.start(SsmcStage::Verifying, self.input_size());
+        reporter.start(SsStage::Verifying, self.input_size());
         self.stopped()?;
         let progress = |bytes| reporter.advance(bytes);
         let verified = match chunked {
@@ -489,9 +381,9 @@ impl SsmcCompressor {
 
     fn compress(
         &mut self,
-        options: SsmcCompressOptions,
+        options: SsCompressOptions,
         mut write: impl FnMut(&[u8]) -> Result<(), FfiError>,
-    ) -> Result<SsmcCompressed, SsStatus> {
+    ) -> Result<SsCompressed, SsStatus> {
         self.chunked()?;
         /*Checked here too, before the chunks are used up, so a refused
         size leaves them in place.*/
@@ -529,7 +421,7 @@ impl SsmcCompressor {
             }
         };
         let compressed = self.finish(compressed)?;
-        let result = SsmcCompressed {
+        let result = SsCompressed {
             prefix: compressed.prefix.as_ptr(),
             prefix_len: compressed.prefix.len(),
             dictionary_size: compressed.dictionary_size,
@@ -709,7 +601,7 @@ pub unsafe extern "C" fn ssmc_compressor_new(
 #[must_use]
 pub unsafe extern "C" fn ssmc_compressor_set_progress(
     compressor: *mut SsmcCompressor,
-    callback: SsmcProgressFn,
+    callback: SsProgressFn,
     user_data: *mut c_void,
 ) -> SsStatus {
     // SAFETY: the caller guarantees `compressor` is null or a live
@@ -756,7 +648,7 @@ pub unsafe extern "C" fn ssmc_compressor_set_progress(
 #[must_use]
 pub unsafe extern "C" fn ssmc_compressor_chunk(
     compressor: *mut SsmcCompressor,
-    options: SsmcChunkOptions,
+    options: SsChunkOptions,
 ) -> SsStatus {
     // SAFETY: the caller guarantees `compressor` is null or a live
     // compressor no other call is using.
@@ -820,7 +712,7 @@ pub unsafe extern "C" fn ssmc_compressor_unique_size(
 /// * `SS_STATUS_OUT_OF_ORDER` if the compressor isn't chunked.
 /// * `SS_STATUS_INVALID_ARGUMENT` if `dictionary_size` is more than
 ///   `MAX_DICTIONARY_SIZE`.
-/// * `SS_STATUS_VERIFICATION_FAILED` if, with `SSMC_STORAGE_SOURCE`, an
+/// * `SS_STATUS_VERIFICATION_FAILED` if, with `SS_STORAGE_SOURCE`, an
 ///   input reads back different.
 /// * `SS_STATUS_CANCELLED` or `SS_STATUS_CALLBACK_ERROR` if the read
 ///   callback returns that.
@@ -829,9 +721,9 @@ pub unsafe extern "C" fn ssmc_compressor_unique_size(
 ///
 /// # Safety
 ///
-/// `compressor` must be a live compressor, not being changed by another
-/// call, including one whose callback is making this call. `out_size` must
-/// be valid for writing one `size_t`.
+/// `compressor` must be a live compressor, not in use by another call,
+/// including one whose callback is making this call. `out_size` must be
+/// valid for writing one `size_t`.
 #[unsafe(no_mangle)]
 #[expect(
     clippy::double_must_use,
@@ -850,8 +742,8 @@ pub unsafe extern "C" fn ssmc_compressor_test_compression(
         return SsStatus::NullArgument;
     }
     // SAFETY: the caller guarantees `compressor` is null or a live
-    // compressor no other call is changing.
-    let compressor = match unsafe { compressor_ref(compressor) } {
+    // compressor no other call is using.
+    let compressor = match unsafe { compressor_mut(compressor) } {
         Ok(compressor) => compressor,
         Err(status) => return status,
     };
@@ -875,7 +767,7 @@ pub unsafe extern "C" fn ssmc_compressor_test_compression(
 /// * `SS_STATUS_NULL_ARGUMENT` if `compressor` is null.
 /// * `SS_STATUS_OUT_OF_ORDER` if the compressor isn't chunked.
 /// * `SS_STATUS_VERIFICATION_FAILED` if a file doesn't rebuild, or, with
-///   `SSMC_STORAGE_SOURCE`, an input reads back different.
+///   `SS_STORAGE_SOURCE`, an input reads back different.
 /// * `SS_STATUS_CANCELLED` or `SS_STATUS_CALLBACK_ERROR` if the read or
 ///   progress callback returns that.
 /// * `SS_STATUS_INTERNAL_ERROR` if a thread can't be started.
@@ -896,8 +788,8 @@ pub unsafe extern "C" fn ssmc_compressor_verify(
     worker_count: usize,
 ) -> SsStatus {
     // SAFETY: the caller guarantees `compressor` is null or a live
-    // compressor no other call is changing.
-    let compressor = match unsafe { compressor_ref(compressor) } {
+    // compressor no other call is using.
+    let compressor = match unsafe { compressor_mut(compressor) } {
         Ok(compressor) => compressor,
         Err(status) => return status,
     };
@@ -925,7 +817,7 @@ pub unsafe extern "C" fn ssmc_compressor_verify(
 /// * `SS_STATUS_OUT_OF_ORDER` if the compressor isn't chunked.
 /// * `SS_STATUS_INVALID_ARGUMENT` if `options.dictionary_size` is more than
 ///   `MAX_DICTIONARY_SIZE`.
-/// * `SS_STATUS_VERIFICATION_FAILED` if, with `SSMC_STORAGE_SOURCE`, an
+/// * `SS_STATUS_VERIFICATION_FAILED` if, with `SS_STORAGE_SOURCE`, an
 ///   input reads back different.
 /// * `SS_STATUS_CANCELLED` or `SS_STATUS_CALLBACK_ERROR` if `write`, the
 ///   read callback or the progress callback returns that.
@@ -940,7 +832,7 @@ pub unsafe extern "C" fn ssmc_compressor_verify(
 ///   including one whose callback is making this call.
 /// - `write` must be safe to call with `write_user_data` on the calling
 ///   thread, and must only read the `length` bytes it's given.
-/// - `out` must be valid for writing one `SsmcCompressed`.
+/// - `out` must be valid for writing one `SsCompressed`.
 #[unsafe(no_mangle)]
 #[expect(
     clippy::double_must_use,
@@ -950,10 +842,10 @@ pub unsafe extern "C" fn ssmc_compressor_verify(
 #[must_use]
 pub unsafe extern "C" fn ssmc_compressor_compress(
     compressor: *mut SsmcCompressor,
-    options: SsmcCompressOptions,
-    write: SsmcWriteFn,
+    options: SsCompressOptions,
+    write: SsArchiveWriteFn,
     write_user_data: *mut c_void,
-    out: *mut SsmcCompressed,
+    out: *mut SsCompressed,
 ) -> SsStatus {
     let Some(write) = write else {
         return SsStatus::NullArgument;
@@ -977,7 +869,7 @@ pub unsafe extern "C" fn ssmc_compressor_compress(
     };
     status(compressor.compress(options, write_data).map(|compressed| {
         // SAFETY: `out` is non-null (checked above), and the caller
-        // guarantees it's valid for writing one `SsmcCompressed`.
+        // guarantees it's valid for writing one `SsCompressed`.
         unsafe { out.write(compressed) };
     }))
 }

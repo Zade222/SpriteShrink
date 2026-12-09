@@ -7,6 +7,7 @@ use crate::{
     archive::{ArchiveError, decompress_chunks_with},
     lib_error_handling::SpriteShrinkError,
     ffi::{
+        ffi_compress_types::SsArchiveWriteFn,
         ssmc_archive_ffi::{Parsed, SsmcArchive, Source, archive_ref},
         ffi_status::{FfiError, SsStatus},
     },
@@ -14,26 +15,7 @@ use crate::{
     processing::Hashable,
 };
 
-/// Takes the next `length` bytes of the output, in order from its start:
-/// the file `ssmc_file_write` is extracting, or the compressed data
-/// `ssmc_compressor_compress` makes. `data` is never null. An empty file
-/// gets no calls.
-///
-/// It returns `SS_CALLBACK_STATUS_OK` to go on, or another value to stop
-/// the call: `SS_CALLBACK_STATUS_CANCELLED` to cancel it, anything else
-/// for an error. It's called on the thread that called the function it was
-/// given to.
-//
-// `Option` so a null pointer from C is a `None` to check, not undefined
-// behaviour; cbindgen writes it as a plain function pointer. It spells the
-// signature out, as cbindgen doesn't follow an alias inside `Option`.
-pub type SsmcWriteFn = Option<unsafe extern "C" fn(
-    user_data: *mut c_void,
-    data: *const u8,
-    length: usize,
-) -> i32>;
-
-/// [`SsmcWriteFn`] once checked not to be null.
+/// [`SsArchiveWriteFn`] once checked not to be null.
 type WriteCallback = unsafe extern "C" fn(
     user_data: *mut c_void,
     data: *const u8,
@@ -76,7 +58,7 @@ type WriteCallback = unsafe extern "C" fn(
 pub unsafe extern "C" fn ssmc_file_write(
     archive: *const SsmcArchive,
     file: usize,
-    write: SsmcWriteFn,
+    write: SsArchiveWriteFn,
     user_data: *mut c_void,
     worker_count: usize,
 ) -> SsStatus {

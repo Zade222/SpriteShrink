@@ -14,16 +14,17 @@ use std::{
 use bitcode::{Encode, encode};
 use sprite_shrink_test_support::assert_bytes_eq;
 use sprite_shrink::{
-    HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128,
+    HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_DICTIONARY_SIZE,
     ChunkLocation, ChunkOptions, ChunkStorage, CompressOptions,
     CompressionResult, FileHeader, FileManifestParent, Hashable, InputFile,
-    MAX_DICTIONARY_SIZE, SSAChunkMeta, SSMCFormatData, SSMCTocEntry, SpriteShrinkError,
+    SSAChunkMeta, SSMCFormatData, SSMCTocEntry, SpriteShrinkError,
     build_ssmc_prefix, chunk_files, chunk_layout_order, parse_file_header,
     parse_format_data,
     ffi::{
-        SSMC_STORAGE_MEMORY, SSMC_STORAGE_SOURCE, SsCallbackStatus, SsStatus,
-        SsmcArchive, SsmcChunkOptions, SsmcCompressOptions, SsmcCompressed,
-        SsmcCompressor, SsmcFileReader, SsmcInput, SsmcProgress, SsmcStage,
+        SS_STORAGE_MEMORY, SS_STORAGE_SOURCE,
+        SsCallbackStatus, SsStatus, SsmcArchive, SsChunkOptions,
+        SsCompressOptions, SsCompressed, SsmcCompressor, SsmcFileReader,
+        SsmcInput, SsProgress, SsStage,
         ssmc_archive_file_count, ssmc_archive_free, ssmc_archive_open_memory,
         ssmc_archive_open_reader, ssmc_compressor_chunk,
         ssmc_compressor_compress, ssmc_compressor_free, ssmc_compressor_new,
@@ -240,17 +241,17 @@ unsafe extern "C" fn read_input(
 /// return from report number `stop_at` (from 0) on.
 #[derive(Default)]
 struct ProgressLog {
-    reports: Mutex<Vec<SsmcProgress>>,
+    reports: Mutex<Vec<SsProgress>>,
     stop_at: Option<(usize, i32)>,
 }
 
 impl ProgressLog {
-    fn reports(&self) -> Vec<SsmcProgress> {
+    fn reports(&self) -> Vec<SsProgress> {
         self.reports.lock().unwrap().clone()
     }
 }
 
-unsafe extern "C" fn log_progress(user_data: *mut c_void, progress: *const SsmcProgress) -> i32 {
+unsafe extern "C" fn log_progress(user_data: *mut c_void, progress: *const SsProgress) -> i32 {
     // SAFETY: these tests pass a `ProgressLog` that outlives the
     // compressor; its lock makes it safe to use from any thread.
     let log = unsafe { &*user_data.cast::<ProgressLog>() };
@@ -281,12 +282,12 @@ impl Drop for Compressor<'_> {
     }
 }
 
-fn chunk_options(hash_type: u8, storage: u8) -> SsmcChunkOptions {
-    SsmcChunkOptions { hash_type, storage, window_size: WINDOW_SIZE, worker_count: WORKER_COUNT }
+fn chunk_options(hash_type: u8, storage: u8) -> SsChunkOptions {
+    SsChunkOptions { hash_type, storage, window_size: WINDOW_SIZE, worker_count: WORKER_COUNT }
 }
 
-fn compress_options() -> SsmcCompressOptions {
-    SsmcCompressOptions {
+fn compress_options() -> SsCompressOptions {
+    SsCompressOptions {
         compression_level: COMPRESSION_LEVEL,
         dictionary_size: DICTIONARY_SIZE,
         optimize_dictionary: false,
@@ -330,7 +331,7 @@ impl<'a> Compressor<'a> {
         assert_eq!(status, SsStatus::Ok);
     }
 
-    fn chunk(&mut self, options: SsmcChunkOptions) -> SsStatus {
+    fn chunk(&mut self, options: SsChunkOptions) -> SsStatus {
         // SAFETY: the compressor is live and used by this thread only.
         unsafe { ssmc_compressor_chunk(self.compressor, options) }
     }
@@ -382,8 +383,8 @@ impl<'a> Compressor<'a> {
 
     /// Compresses with `options`, writing to `sink`, and returns the
     /// prefix.
-    fn compress_to(&mut self, options: SsmcCompressOptions, sink: &mut Sink) -> Result<Vec<u8>, SsStatus> {
-        let mut out = SsmcCompressed { prefix: ptr::null(), prefix_len: 0, dictionary_size: 0 };
+    fn compress_to(&mut self, options: SsCompressOptions, sink: &mut Sink) -> Result<Vec<u8>, SsStatus> {
+        let mut out = SsCompressed { prefix: ptr::null(), prefix_len: 0, dictionary_size: 0 };
         // SAFETY: the compressor is live and used by this thread only,
         // `collect` is called on this thread with `sink`, borrowed for the
         // call, and `out` is a local.
@@ -411,7 +412,7 @@ impl<'a> Compressor<'a> {
 fn c_archive(files: &[(String, Vec<u8>)], hash_type: u8, storage: u8) -> Vec<u8> {
     let inputs = Inputs::new(files);
     let mut compressor = Compressor::new(&inputs).unwrap();
-    let trial = SsmcChunkOptions { window_size: 4 * WINDOW_SIZE, ..chunk_options(hash_type, storage) };
+    let trial = SsChunkOptions { window_size: 4 * WINDOW_SIZE, ..chunk_options(hash_type, storage) };
     assert_eq!(compressor.chunk(trial), SsStatus::Ok);
     assert!(compressor.test_compression().unwrap() > 0);
     assert_eq!(compressor.chunk(chunk_options(hash_type, storage)), SsStatus::Ok);
@@ -459,7 +460,7 @@ where
     archive
 }
 
-const STORAGES: [u8; 2] = [SSMC_STORAGE_MEMORY, SSMC_STORAGE_SOURCE];
+const STORAGES: [u8; 2] = [SS_STORAGE_MEMORY, SS_STORAGE_SOURCE];
 
 #[test]
 #[cfg_attr(miri, ignore = "zstd is C code, which Miri can't run")]
@@ -485,10 +486,10 @@ fn the_compressor_builds_the_archive_the_rust_api_builds() {
 fn a_compressor_that_has_compressed_only_frees() {
     let inputs = Inputs::new(&small_files());
     let mut compressor = Compressor::new(&inputs).unwrap();
-    assert_eq!(compressor.chunk(chunk_options(HASH_TYPE_XXH3_64, SSMC_STORAGE_MEMORY)), SsStatus::Ok);
+    assert_eq!(compressor.chunk(chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY)), SsStatus::Ok);
     compressor.compress().unwrap();
 
-    let chunk = chunk_options(HASH_TYPE_XXH3_64, SSMC_STORAGE_MEMORY);
+    let chunk = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY);
     assert_eq!(compressor.chunk(chunk), SsStatus::OutOfOrder);
     assert_eq!(compressor.compress(), Err(SsStatus::OutOfOrder));
     assert_eq!(compressor.verify(), SsStatus::OutOfOrder);
@@ -496,7 +497,7 @@ fn a_compressor_that_has_compressed_only_frees() {
 
 /// The reports of one stage, checked to start at 0 of `total` and to
 /// count up to it.
-fn assert_stage_counts_up(reports: &[SsmcProgress], stage: SsmcStage, total: u64) {
+fn assert_stage_counts_up(reports: &[SsProgress], stage: SsStage, total: u64) {
     let stage_reports: Vec<_> = reports.iter().filter(|report| report.stage == stage).collect();
     assert_eq!(
         stage_reports.first().map(|report| (report.done, report.total)),
@@ -526,11 +527,11 @@ fn files_are_chunked_and_verified_through_the_compressor() {
             assert_eq!(compressor.verify(), SsStatus::Ok, "{case}");
 
             let reports = log.reports();
-            assert_stage_counts_up(&reports, SsmcStage::Chunking, total);
-            assert_stage_counts_up(&reports, SsmcStage::Verifying, total);
+            assert_stage_counts_up(&reports, SsStage::Chunking, total);
+            assert_stage_counts_up(&reports, SsStage::Verifying, total);
             assert!(
                 reports.iter().all(|report| {
-                    matches!(report.stage, SsmcStage::Chunking | SsmcStage::Verifying)
+                    matches!(report.stage, SsStage::Chunking | SsStage::Verifying)
                 }),
                 "{case}"
             );
@@ -541,7 +542,7 @@ fn files_are_chunked_and_verified_through_the_compressor() {
 #[test]
 fn a_failing_or_cancelling_callback_stops_the_compressor_with_its_status() {
     let files = small_files();
-    let chunk = chunk_options(HASH_TYPE_XXH3_64, SSMC_STORAGE_SOURCE);
+    let chunk = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_SOURCE);
     for (respond, expected) in [
         (SsCallbackStatus::Cancelled as i32, SsStatus::Cancelled),
         (7, SsStatus::CallbackError),
@@ -572,7 +573,7 @@ fn a_failing_or_cancelling_callback_stops_the_compressor_with_its_status() {
         let at_start = ProgressLog { stop_at: Some((0, respond)), ..ProgressLog::default() };
         let at_end = ProgressLog { stop_at: Some((1, respond)), ..ProgressLog::default() };
         let mut compressor = Compressor::new(&inputs).unwrap();
-        let memory = chunk_options(HASH_TYPE_XXH3_64, SSMC_STORAGE_MEMORY);
+        let memory = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY);
         for log in [&at_start, &at_end] {
             compressor.log_progress_to(log);
             assert_eq!(compressor.chunk(memory), expected, "progress {respond}");
@@ -595,7 +596,7 @@ fn a_progress_callback_stops_compressing_at_the_next_chunk() {
     let cancelled = SsCallbackStatus::Cancelled as i32;
     let log = ProgressLog { stop_at: Some((3, cancelled)), ..ProgressLog::default() };
     let mut compressor = Compressor::new(&inputs).unwrap();
-    let chunk = chunk_options(HASH_TYPE_XXH3_64, SSMC_STORAGE_MEMORY);
+    let chunk = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY);
     assert_eq!(compressor.chunk(chunk), SsStatus::Ok);
     compressor.log_progress_to(&log);
 
@@ -605,7 +606,7 @@ fn a_progress_callback_stops_compressing_at_the_next_chunk() {
     let reports = log.reports();
     assert_eq!(reports.len(), 4, "{reports:?}");
     let last = reports[3];
-    assert_eq!((last.stage, last.done), (SsmcStage::Compressing, 2));
+    assert_eq!((last.stage, last.done), (SsStage::Compressing, 2));
     assert!(last.total > 3, "{last:?}");
 }
 
@@ -649,12 +650,12 @@ fn the_compressor_refuses_null_pointers_bad_options_and_calls_out_of_order() {
     assert_eq!(compressor.compress(), Err(SsStatus::OutOfOrder));
 
     // A refused option leaves the chunks already made.
-    let chunk = chunk_options(HASH_TYPE_XXH3_64, SSMC_STORAGE_MEMORY);
+    let chunk = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY);
     assert_eq!(compressor.chunk(chunk), SsStatus::Ok);
     let bad_options = [
-        (SsmcChunkOptions { storage: 2, ..chunk }, SsStatus::InvalidArgument),
-        (SsmcChunkOptions { hash_type: 0, ..chunk }, SsStatus::UnsupportedHashType),
-        (SsmcChunkOptions { window_size: 1, ..chunk }, SsStatus::InvalidWindowSize),
+        (SsChunkOptions { storage: 2, ..chunk }, SsStatus::InvalidArgument),
+        (SsChunkOptions { hash_type: 0, ..chunk }, SsStatus::UnsupportedHashType),
+        (SsChunkOptions { window_size: 1, ..chunk }, SsStatus::InvalidWindowSize),
     ];
     for (options, expected) in bad_options {
         assert_eq!(compressor.chunk(options), expected, "{options:?}");
@@ -664,7 +665,7 @@ fn the_compressor_refuses_null_pointers_bad_options_and_calls_out_of_order() {
     // before using the chunks up.
     let too_large = MAX_DICTIONARY_SIZE + 1;
     assert_eq!(compressor.test_compression_with(too_large), Err(SsStatus::InvalidArgument));
-    let options = SsmcCompressOptions { dictionary_size: too_large, ..compress_options() };
+    let options = SsCompressOptions { dictionary_size: too_large, ..compress_options() };
     let mut sink = Sink::new(SsCallbackStatus::Ok as i32);
     assert_eq!(compressor.compress_to(options, &mut sink), Err(SsStatus::InvalidArgument));
     assert!(compressor.unique_size().is_ok(), "dictionary size {too_large}");
@@ -672,7 +673,7 @@ fn the_compressor_refuses_null_pointers_bad_options_and_calls_out_of_order() {
     let null = ptr::null_mut();
     let mut size = 0_u64;
     let mut estimate = 0_usize;
-    let mut compressed = SsmcCompressed { prefix: ptr::null(), prefix_len: 0, dictionary_size: 0 };
+    let mut compressed = SsCompressed { prefix: ptr::null(), prefix_len: 0, dictionary_size: 0 };
     let handle = compressor.compressor;
     let options = compress_options();
     // Each call passes one null where a pointer is needed, which the
@@ -732,7 +733,7 @@ fn ffi_extract(archive: &[u8]) -> Result<Vec<(String, Vec<u8>)>, SsStatus> {
 
 fn assert_round_trip_extracts_original_files(hash_type: u8) {
     let mut files = round_trip_files();
-    let archive = c_archive(&files, hash_type, SSMC_STORAGE_MEMORY);
+    let archive = c_archive(&files, hash_type, SS_STORAGE_MEMORY);
 
     // The table of contents is sorted by name.
     files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -774,7 +775,7 @@ fn assert_round_trip_extracts_original_files(hash_type: u8) {
 /// extracts it each time.
 fn assert_damaged_chunks_are_never_extracted(hash_type: u8) {
     let mut files = round_trip_files();
-    let archive = c_archive(&files, hash_type, SSMC_STORAGE_MEMORY);
+    let archive = c_archive(&files, hash_type, SS_STORAGE_MEMORY);
     files.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut damaged_count = 0;
@@ -1248,7 +1249,7 @@ fn a_null_archive_reader_out_pointer_or_buffer_is_refused() {
 #[cfg_attr(miri, ignore = "zstd is C code, which Miri can't run")]
 fn a_failing_or_cancelling_callback_stops_a_write_with_its_status() {
     let files = round_trip_files();
-    let archive = c_archive(&files, HASH_TYPE_XXH3_64, SSMC_STORAGE_MEMORY);
+    let archive = c_archive(&files, HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY);
     let opening = {
         let host = ArchiveBytes::new(archive.clone());
         drop(Opened::from_reader(&host).unwrap());

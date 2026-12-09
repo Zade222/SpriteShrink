@@ -17,57 +17,6 @@ pub enum StreamError {
     Io(#[from] io::Error),
 }*/
 
-/// One `Read` and `Seek` stream over the parts of a disc image split
-/// across several BIN files (a multi-track CUE/BIN set), read as if they
-/// were joined end to end.
-///
-/// The application opens the parts and passes them in, in the order the
-/// CUE sheet lists them; this type does no file I/O of its own. Each read
-/// and seek goes to the part that holds the stream's position.
-#[derive(Debug)]
-pub struct MultiBinStream<R> {
-    parts: Vec<R>,
-    /// Where each part ends in the joined stream.
-    part_ends: Vec<u64>,
-    virtual_pos: u64,
-    total_len: u64,
-}
-
-impl<R: Read + Seek> MultiBinStream<R> {
-    /// Joins `parts`, ordered from the first part of the disc to the last.
-    ///
-    /// Each part's length is found by seeking it to its end, so it can't
-    /// disagree with what the part holds.
-    ///
-    /// # Errors
-    ///
-    /// Any error from seeking a part, or `InvalidInput` if the parts are
-    /// longer than `u64::MAX` bytes together.
-    pub fn new(mut parts: Vec<R>) -> io::Result<Self> {
-        let mut part_ends = Vec::with_capacity(parts.len());
-        let mut total_len: u64 = 0;
-
-        for part in &mut parts {
-            let part_len = part.seek(SeekFrom::End(0))?;
-            total_len = total_len.checked_add(part_len).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "the parts are longer than u64::MAX bytes together",
-                )
-            })?;
-            part_ends.push(total_len);
-        }
-
-        Ok(Self {
-            parts,
-            part_ends,
-            virtual_pos: 0,
-            total_len,
-        })
-    }
-}
-
-
 /// Works out the position a `seek` to `pos` lands on, for a stream that is
 /// `len` bytes long and at `current`.
 ///
@@ -88,74 +37,13 @@ fn resolve_seek(pos: SeekFrom, current: u64, len: u64) -> io::Result<u64> {
     ))
 }
 
-impl<R: Read + Seek> Seek for MultiBinStream<R> {
-    /// Moves the stream's position. The parts aren't touched until the next
-    /// `read`, which seeks the part that holds the position.
-    ///
-    /// Seeking past the end is allowed, and a `read` there returns 0.
-    ///
-    /// # Errors
-    ///
-    /// `InvalidInput` if the position would be before the start or past
-    /// `u64::MAX`. The position is unchanged.
-    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        self.virtual_pos = resolve_seek(pos, self.virtual_pos, self.total_len)?;
-        Ok(self.virtual_pos)
-    }
-}
-
-impl<R: Read + Seek> Read for MultiBinStream<R> {
-    /// Reads from the part that holds the current position. A read stops at
-    /// the end of that part, so it can return fewer bytes than `buf` holds
-    /// before the end of the stream; the next read continues in the next
-    /// part.
-    ///
-    /// # Errors
-    ///
-    /// Any error from seeking or reading the part.
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.virtual_pos >= self.total_len {
-            return Ok(0);
-        }
-
-        // The first part that ends after the position holds it. Empty parts
-        // end where the one before them does, so they're never picked.
-        let Some(part_idx) = self
-            .part_ends
-            .iter()
-            .position(|&end| self.virtual_pos < end)
-        else {
-            // The last end is `total_len`, and the position is before it,
-            // so some part holds it.
-            return Err(io::Error::other("no part holds the stream position"));
-        };
-
-        let base_offset = part_idx
-            .checked_sub(1)
-            .and_then(|prev| self.part_ends.get(prev))
-            .copied()
-            .unwrap_or(0);
-
-        let relative_offset = self.virtual_pos - base_offset;
-        let Some(part) = self.parts.get_mut(part_idx) else {
-            // There's one end per part, so the index is in range.
-            return Err(io::Error::other("no part holds the stream position"));
-        };
-        part.seek(SeekFrom::Start(relative_offset))?;
-
-        let bytes_read = part.read(buf)?;
-        self.virtual_pos += bytes_read as u64;
-
-        Ok(bytes_read)
-    }
-}
 /*
 /// A stream adapter that provides `Read` and `Seek` access to a specific range
 /// of sectors within an underlying source.
 ///
 /// This struct allows treating a contiguous block of sectors from a larger
-/// `Read + Seek` source (like a `File` or `MultiBinStream`) as if it were
-/// a standalone stream. It operates on 2352-byte sectors, which is the standard
+/// `Read + Seek` source (like a `File`, or a disc read through a callback)
+/// as if it were a standalone stream. It operates on 2352-byte sectors, which is the standard
 /// size for CD-ROM raw sectors.
 ///
 /// It manages an internal buffer to read sectors one by one from the source
@@ -173,8 +61,8 @@ pub struct SectorRegionStream<'a, R: Read + Seek> {
 /// of sectors within an underlying source.
 ///
 /// This struct allows treating a contiguous block of sectors from a larger
-/// `Read + Seek` source (like a `File` or `MultiBinStream`) as if it were
-/// a standalone stream. It operates on 2352-byte sectors, which is the standard
+/// `Read + Seek` source (like a `File`, or a disc read through a callback)
+/// as if it were a standalone stream. It operates on 2352-byte sectors, which is the standard
 /// size for CD-ROM raw sectors.
 ///
 /// It manages an internal buffer to read sectors one by one from the source
@@ -200,7 +88,7 @@ impl<'a, R: Read + Seek> SectorRegionStream<'a, R> {
     /// # Arguments
     ///
     /// * `source`: A mutable reference to the underlying `Read + Seek` source
-    ///   (e.g., `File` or `MultiBinStream`).
+    ///   (e.g., a `File`).
     /// * `start_absolute_sector`: The 0-based absolute sector index in the
     ///   `source` where this region begins.
     /// * `sector_count`: The total number of sectors included in this region.
@@ -543,162 +431,6 @@ mod tests {
         out
     }
 
-    // ---- MultiBinStream ----
-
-    /// Parts of the given lengths, which needn't be multiples of a
-    /// sector, and their bytes joined.
-    struct Bins {
-        parts: Vec<Cursor<Vec<u8>>>,
-        joined: Vec<u8>,
-    }
-
-    fn bins(lengths: &[usize]) -> Bins {
-        let mut parts = Vec::new();
-        let mut joined = Vec::new();
-        for (i, &len) in lengths.iter().enumerate() {
-            let bytes = pattern(len, i as u8 * 0x40);
-            joined.extend_from_slice(&bytes);
-            parts.push(Cursor::new(bytes));
-        }
-        Bins { parts, joined }
-    }
-
-    const LENGTHS: [usize; 3] = [3 * SECTOR + 100, SECTOR - 1, 2 * SECTOR + 7];
-
-    #[test]
-    fn multi_bin_reads_the_files_joined_together() {
-        let bins = bins(&LENGTHS);
-        for buf_size in BUFFER_SIZES {
-            let mut stream = MultiBinStream::new(bins.parts.clone()).unwrap();
-            assert_eq!(
-                read_with(&mut stream, buf_size),
-                bins.joined,
-                "buffer size {buf_size}"
-            );
-        }
-    }
-
-    #[test]
-    fn multi_bin_skips_an_empty_file() {
-        let bins = bins(&[SECTOR + 5, 0, 300]);
-        let mut stream = MultiBinStream::new(bins.parts).unwrap();
-        assert_eq!(read_with(&mut stream, 4096), bins.joined);
-    }
-
-    #[test]
-    fn multi_bin_with_no_files_is_empty() {
-        let mut stream = MultiBinStream::<Cursor<Vec<u8>>>::new(Vec::new())
-            .unwrap();
-        assert_eq!(stream.seek(SeekFrom::End(0)).unwrap(), 0);
-        assert_eq!(read_with(&mut stream, 16), b"");
-    }
-
-    #[test]
-    fn multi_bin_seeks_across_file_boundaries() {
-        let bins = bins(&LENGTHS);
-        let joined = &bins.joined;
-        let first_end = LENGTHS[0] as u64;
-        let second_end = first_end + LENGTHS[1] as u64;
-        let mut stream = MultiBinStream::new(bins.parts.clone()).unwrap();
-
-        // From the start, ending in the second file.
-        assert_eq!(stream.seek(SeekFrom::Start(first_end - 10)).unwrap(),
-            first_end - 10);
-        assert_eq!(read_len(&mut stream, 20),
-            joined[first_end as usize - 10..first_end as usize + 10]);
-
-        // Forward from there, past the whole second file.
-        let pos = stream.seek(SeekFrom::Current(LENGTHS[1] as i64)).unwrap();
-        assert_eq!(pos, second_end + 10);
-        assert_eq!(read_len(&mut stream, 5),
-            joined[pos as usize..pos as usize + 5]);
-
-        // Backward from there, into the first file.
-        let pos = stream.seek(SeekFrom::Current(-(LENGTHS[1] as i64) - 100))
-            .unwrap();
-        assert_eq!(pos, first_end - 85);
-        assert_eq!(read_len(&mut stream, 200),
-            joined[pos as usize..pos as usize + 200]);
-
-        // From the end, starting in the second file.
-        let back = LENGTHS[2] as i64 + 3;
-        let pos = stream.seek(SeekFrom::End(-back)).unwrap();
-        assert_eq!(pos, second_end - 3);
-        assert_eq!(read_with(&mut stream, 64), joined[pos as usize..]);
-    }
-
-    #[test]
-    fn multi_bin_reads_nothing_past_the_end() {
-        let bins = bins(&LENGTHS);
-        let len = bins.joined.len() as u64;
-        let mut stream = MultiBinStream::new(bins.parts.clone()).unwrap();
-
-        assert_eq!(stream.seek(SeekFrom::End(0)).unwrap(), len);
-        assert_eq!(stream.read(&mut [0; 8]).unwrap(), 0);
-
-        // Seeking past the end is allowed, and a read there returns 0.
-        assert_eq!(stream.seek(SeekFrom::Start(len + 1000)).unwrap(),
-            len + 1000);
-        assert_eq!(stream.read(&mut [0; 8]).unwrap(), 0);
-
-        // The stream still reads after coming back.
-        stream.seek(SeekFrom::Start(1)).unwrap();
-        assert_eq!(read_len(&mut stream, 3), bins.joined[1..4]);
-    }
-
-    #[test]
-    fn multi_bin_rejects_a_seek_before_the_start() {
-        let bins = bins(&LENGTHS);
-        let mut stream = MultiBinStream::new(bins.parts.clone()).unwrap();
-        stream.seek(SeekFrom::Start(10)).unwrap();
-
-        let err = stream.seek(SeekFrom::Current(-11)).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-        let err = stream.seek(SeekFrom::End(-(bins.joined.len() as i64) - 1))
-            .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-
-        // A failed seek leaves the position where it was.
-        assert_eq!(stream.stream_position().unwrap(), 10);
-    }
-
-    #[test]
-    fn multi_bin_seeks_anywhere_up_to_u64_max() {
-        let bins = bins(&LENGTHS);
-        let len = bins.joined.len() as u64;
-        let mut stream = MultiBinStream::new(bins.parts.clone()).unwrap();
-
-        assert_eq!(stream.seek(SeekFrom::End(i64::MAX)).unwrap(),
-            len + i64::MAX as u64);
-        assert_eq!(stream.read(&mut [0; 8]).unwrap(), 0);
-
-        assert_eq!(stream.seek(SeekFrom::Start(u64::MAX)).unwrap(), u64::MAX);
-        let err = stream.seek(SeekFrom::Current(1)).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-        assert_eq!(stream.stream_position().unwrap(), u64::MAX);
-    }
-
-    /// A part whose length can't be found: every seek fails.
-    struct Unseekable;
-
-    impl Read for Unseekable {
-        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-            Ok(0)
-        }
-    }
-
-    impl Seek for Unseekable {
-        fn seek(&mut self, _pos: SeekFrom) -> io::Result<u64> {
-            Err(io::Error::other("can't seek"))
-        }
-    }
-
-    #[test]
-    fn multi_bin_fails_for_a_part_it_cant_measure() {
-        let err = MultiBinStream::new(vec![Unseekable]).err().unwrap();
-        assert_eq!(err.to_string(), "can't seek");
-    }
-
     // ---- SectorRegionStream ----
 
     /// A source of `sectors` sectors, each with different bytes.
@@ -877,28 +609,5 @@ mod tests {
         let mut out = Vec::new();
         let err = stream.read_to_end(&mut out).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
-    }
-
-    #[test]
-    fn user_data_through_a_region_of_split_files() {
-        // As compression reads a data run: a region of the joined files,
-        // filtered to user data.
-        let map = SectorMap {
-            sectors: vec![SectorType::Mode2Form1; 4],
-        };
-        let bins = bins(&[2 * SECTOR + 1000, 3 * SECTOR - 1000]);
-        let mut joined = MultiBinStream::new(bins.parts.clone()).unwrap();
-        let mut region = SectorRegionStream::new(&mut joined, 1, 4);
-        let raw_region = &bins.joined[SECTOR..5 * SECTOR];
-        let expected = reference_user_data(raw_region, &map);
-        for buf_size in BUFFER_SIZES {
-            region.seek(SeekFrom::Start(0)).unwrap();
-            let mut stream = UserDataStream::new(&mut region, &map);
-            assert_eq!(
-                read_with(&mut stream, buf_size),
-                expected,
-                "buffer size {buf_size}"
-            );
-        }
     }
 }

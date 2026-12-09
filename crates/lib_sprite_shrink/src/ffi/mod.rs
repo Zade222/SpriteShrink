@@ -14,7 +14,8 @@
 //! them into chunks (`ssmc_compressor_chunk`), can check that every file
 //! rebuilds from them (`ssmc_compressor_verify`), and compresses them
 //! (`ssmc_compressor_compress`). Like the archive handle, it hides the
-//! hash width.
+//! hash width. Its option, progress and result types are shared with
+//! `sprite_shrink_cd`'s disc compressor.
 //!
 //! Every function but the free functions returns an `SsStatus`. The status
 //! enums are shared with `sprite_shrink_cd`, whose header includes this
@@ -33,11 +34,15 @@ pub use ssmc_reader_ffi::{
     ssmc_file_reader_read,
 };
 
+mod ffi_compress_types;
+pub use ffi_compress_types::{
+    SS_STORAGE_MEMORY, SS_STORAGE_SOURCE, SsArchiveWriteFn, SsChunkOptions,
+    SsCompressOptions, SsCompressed, SsProgress, SsProgressFn, SsStage,
+};
+
 mod ssmc_compress_ffi;
 pub use ssmc_compress_ffi::{
-    SSMC_STORAGE_MEMORY, SSMC_STORAGE_SOURCE, SsmcChunkOptions,
-    SsmcCompressOptions, SsmcCompressed, SsmcCompressor, SsmcInput,
-    SsmcInputReadFn, SsmcProgress, SsmcProgressFn, SsmcStage,
+    SsmcCompressor, SsmcInput, SsmcInputReadFn,
     ssmc_compressor_chunk, ssmc_compressor_compress, ssmc_compressor_free,
     ssmc_compressor_new, ssmc_compressor_set_progress,
     ssmc_compressor_test_compression, ssmc_compressor_unique_size,
@@ -45,7 +50,7 @@ pub use ssmc_compress_ffi::{
 };
 
 mod ssmc_write_ffi;
-pub use ssmc_write_ffi::{SsmcWriteFn, ssmc_file_write};
+pub use ssmc_write_ffi::ssmc_file_write;
 
 mod ffi_status;
 pub use ffi_status::{SsCallbackStatus, SsStatus};
