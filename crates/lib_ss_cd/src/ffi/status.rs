@@ -5,13 +5,16 @@
 use std::{error::Error as StdError, io};
 
 use sprite_shrink::{
-    SpriteShrinkError,
+    IsCancelled, SpriteShrinkError,
     ffi::{SsCallbackStatus, SsStatus},
 };
 use thiserror::Error;
 
 use crate::{
+    analyze::AnalysisError,
+    compress::CompressError,
     lib_error_handling::SpriteShrinkCDError,
+    mapper::MapperError,
     reconstruction::ReconstructionError,
     util::UtilError,
 };
@@ -61,6 +64,14 @@ impl FfiError {
     }
 }
 
+/// A host callback that returned `SS_CALLBACK_STATUS_CANCELLED` cancels
+/// the run; no other variant does.
+impl IsCancelled for FfiError {
+    fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled)
+    }
+}
+
 impl From<FfiError> for SsStatus {
     fn from(err: FfiError) -> Self {
         err.status()
@@ -84,12 +95,52 @@ impl From<SpriteShrinkCDError> for SsStatus {
                 UtilError::WorkerStopped => SsStatus::InternalError,
             },
             SpriteShrinkCDError::Ecc(e) => match e {},
-            /*Only compression returns these, and the C layer doesn't
-            compress yet.*/
-            SpriteShrinkCDError::Analysis(_)
-            | SpriteShrinkCDError::Compress(_)
-            | SpriteShrinkCDError::Mapper(_)
-            | SpriteShrinkCDError::Parse(_) => SsStatus::InternalError,
+            SpriteShrinkCDError::Compress(e) => e.into(),
+            SpriteShrinkCDError::Parse(_) => SsStatus::InvalidCueSheet,
+            SpriteShrinkCDError::Mapper(e) => e.into(),
+            SpriteShrinkCDError::Analysis(e) => match e {
+                AnalysisError::MalformedBin(_)
+                | AnalysisError::TooManySectors(_) => SsStatus::InvalidArgument,
+                AnalysisError::SliceConversion(_)
+                | AnalysisError::FileSizeError(..) => SsStatus::InternalError,
+            },
+        }
+    }
+}
+
+impl From<CompressError> for SsStatus {
+    fn from(err: CompressError) -> Self {
+        match err {
+            CompressError::InvalidWindowSize(_) => SsStatus::InvalidWindowSize,
+            CompressError::InvalidDictionarySize(_)
+            | CompressError::FileCountMismatch { .. } => SsStatus::InvalidArgument,
+            CompressError::DuplicateDiscName(_)
+            | CompressError::UnusableFileNames { .. } => SsStatus::InvalidName,
+            CompressError::InputChanged(_)
+            | CompressError::DiscDoesNotRebuild { .. } => SsStatus::VerificationFailed,
+            CompressError::WorkerPanicked
+            | CompressError::Internal(_) => SsStatus::InternalError,
+        }
+    }
+}
+
+/// A sheet that doesn't fit its disc's files is a bad CUE sheet, and more
+/// subheaders or exceptions than the format can number is too large an
+/// archive; the rest are the library's own bookkeeping. A failed read of the disc
+/// comes back as the read callback's error, not as `ProviderIo`.
+impl From<MapperError> for SsStatus {
+    fn from(err: MapperError) -> Self {
+        match err {
+            MapperError::MissingIndex01(_)
+            | MapperError::EmptyCueSheet => SsStatus::InvalidCueSheet,
+            MapperError::FileCountMismatch(..) => SsStatus::InvalidArgument,
+            /*The discs hold more different subheaders or exceptions than
+            the format can number.*/
+            MapperError::TooManyExceptions
+            | MapperError::TooManySubheaders => SsStatus::ArchiveTooLarge,
+            MapperError::ProviderIo(_)
+            | MapperError::UnregisteredException(_)
+            | MapperError::UnregisteredSubheader(_) => SsStatus::InternalError,
         }
     }
 }
@@ -218,6 +269,16 @@ mod tests {
                 ReconstructionError::ThreadPanic(String::new()).into(),
                 SsStatus::InternalError,
             ),
+            // Compressing discs.
+            (CompressError::InputChanged(String::new()).into(), SsStatus::VerificationFailed),
+            (CompressError::DuplicateDiscName(String::new()).into(), SsStatus::InvalidName),
+            (
+                crate::parse_cue_sheet("disc", "TRACK 01 AUDIO\n").unwrap_err(),
+                SsStatus::InvalidCueSheet,
+            ),
+            (MapperError::MissingIndex01(1).into(), SsStatus::InvalidCueSheet),
+            (MapperError::TooManySubheaders.into(), SsStatus::ArchiveTooLarge),
+            (AnalysisError::MalformedBin(String::new()).into(), SsStatus::InvalidArgument),
         ];
 
         for (error, expected) in cases {

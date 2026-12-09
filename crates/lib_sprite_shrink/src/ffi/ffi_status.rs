@@ -77,6 +77,9 @@ pub enum SsStatus {
     /// before it's tested, verified or compressed, and can't be chunked or
     /// compressed again once it has compressed.
     OutOfOrder = -21,
+    /// A disc's CUE sheet can't be parsed, or doesn't fit the disc's
+    /// files: a track with no `INDEX 01`, or more files than a disc holds.
+    InvalidCueSheet = -22,
 }
 
 /// What a host callback returns.
@@ -265,6 +268,7 @@ mod tests {
             (SsStatus::CompressionFailed, -19),
             (SsStatus::VerificationFailed, -20),
             (SsStatus::OutOfOrder, -21),
+            (SsStatus::InvalidCueSheet, -22),
         ];
         for (status, expected) in statuses {
             assert_eq!(status as i32, expected, "{status:?}");

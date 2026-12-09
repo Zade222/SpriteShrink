@@ -144,9 +144,9 @@ where
 /// * `audio`: Every audio block hash, once each. Pass it to
 ///   [`compress_audio_blocks`].
 ///
-/// [`compress_audio_blocks`]: crate::compress_audio_blocks
+/// [`compress_audio_blocks`]: crate::flac::compress_audio_blocks
 #[derive(Debug, Default, Eq, PartialEq)]
-pub struct SsmdChunkOrder<H> {
+pub(crate) struct SsmdChunkOrder<H> {
     pub data: Vec<H>,
     pub audio: Vec<H>,
 }
@@ -166,7 +166,7 @@ pub struct SsmdChunkOrder<H> {
 /// * `disc_manifests`: One manifest per disc, in table of contents order,
 ///   which breaks ties.
 #[must_use]
-pub fn ssmd_chunk_order<H>(disc_manifests: &[DiscManifest<H>]) -> SsmdChunkOrder<H>
+pub(crate) fn ssmd_chunk_order<H>(disc_manifests: &[DiscManifest<H>]) -> SsmdChunkOrder<H>
 where
     H: Copy + Eq + std::hash::Hash,
 {

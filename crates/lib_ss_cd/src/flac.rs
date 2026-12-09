@@ -150,7 +150,7 @@ pub fn decompress_flac_block(
 /// - `SpriteShrinkError::Archive` for any other callback error, a read
 ///   callback that returns a different number of blocks than it was asked
 ///   for, or a block FLAC can't compress (the `FlacError` message is kept).
-pub fn compress_audio_blocks<E, H, R, W>(
+pub(crate) fn compress_audio_blocks<E, H, R, W>(
     audio_block_hashes: &[H],
     get_audio_blocks_cb: R,
     com_block_write_cb: W,

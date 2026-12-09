@@ -62,7 +62,8 @@ pub enum CompressError {
         ({MIN_WINDOW_SIZE} to {MAX_WINDOW_SIZE} bytes)")]
     InvalidWindowSize(u64),
 
-    /// The dictionary size is more than [`MAX_DICTIONARY_SIZE`].
+    /// The dictionary size is more than [`MAX_DICTIONARY_SIZE`], or than a
+    /// 32-bit target can address.
     #[error("Dictionary size {0} is more than this build supports \
         (at most {MAX_DICTIONARY_SIZE} bytes)")]
     InvalidDictionarySize(u64),
@@ -845,8 +846,16 @@ where
     }
 }
 
+/// Whether the compressor can train a dictionary of `size` bytes: at most
+/// [`MAX_DICTIONARY_SIZE`], and small enough to address in memory, which on
+/// a 32-bit target `MAX_DICTIONARY_SIZE` itself isn't. `ArchiveBuilder`
+/// checks both too, but only after the audio is compressed.
+pub(crate) fn dictionary_size_fits(size: u64) -> bool {
+    size <= MAX_DICTIONARY_SIZE && usize::try_from(size).is_ok()
+}
+
 /// The number of sectors in each of `input`'s files.
-fn sector_counts(input: &DiscInput) -> Result<Vec<u32>, SpriteShrinkCDError> {
+pub(crate) fn sector_counts(input: &DiscInput) -> Result<Vec<u32>, SpriteShrinkCDError> {
     let files = &input.sheet.files;
     if input.file_sizes.len() != files.len() {
         return Err(CompressError::FileCountMismatch {
@@ -1082,7 +1091,7 @@ impl<S: Read> SectorDataProvider for HashingSectorReader<'_, S> {
 /// [`check_entry_name`] as `<name>.bin`, no two may be the same ignoring
 /// case, and a disc only extracted as its original files must have files
 /// that can be written back.
-fn check_disc_names(discs: &[DiscInput]) -> Result<(), SpriteShrinkCDError> {
+pub(crate) fn check_disc_names(discs: &[DiscInput]) -> Result<(), SpriteShrinkCDError> {
     let mut names = HashSet::with_capacity(discs.len());
     for disc in discs {
         let name = &disc.sheet.source_filename;
@@ -1374,13 +1383,13 @@ where
     /// everything `write` was given.
     ///
     /// Each disc's chunks and blocks are stored in the order the disc uses
-    /// them ([`ssmd_chunk_order`]), so extracting a disc reads the archive
-    /// mostly forward.
+    /// them, so extracting a disc reads the archive mostly forward.
     ///
     /// # Errors
     ///
     /// - `CompressError::InvalidDictionarySize` if the dictionary size is
-    ///   more than [`MAX_DICTIONARY_SIZE`], before anything is compressed.
+    ///   more than [`MAX_DICTIONARY_SIZE`], or than a 32-bit target can
+    ///   address, before anything is compressed.
     /// - The compressors' errors; an error from `write` comes back with its
     ///   message only.
     /// - `CompressError::InputChanged` in [`ChunkStorage::Source`] mode.
@@ -1398,7 +1407,7 @@ where
         WE: Error + IsCancelled + Send + Sync + 'static,
         P: Fn(SsmdProgress) + Send + Sync + 'static,
     {
-        if options.dictionary_size > MAX_DICTIONARY_SIZE {
+        if !dictionary_size_fits(options.dictionary_size) {
             return Err(CompressError::InvalidDictionarySize(options.dictionary_size).into());
         }
         let Self {
