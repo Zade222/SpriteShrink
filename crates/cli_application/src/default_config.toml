@@ -24,13 +24,17 @@ auto_tune = false
 # Default = 15 seconds
 autotune_timeout = 15
 
-# Enable (true) or disable (false) whether to optimize the zstd compression
-# dictionary when it is generated. Be sure to disable when processing large
-# amounts of data (e.g. If a single ROM exceeds approximately 64 megabytes,
-# set to false) as this step can take a significant amount of time for
-# negligible gain for large amounts of data.
-# Default = false
-optimize_dictionary = false
+# How the zstd compression dictionary is trained:
+# "fast": on a sample of the data sized to the dictionary (128 bytes of
+#   sample per dictionary byte, at least 16 MiB). Quick, and uses little
+#   memory.
+# "full": on all of the data, up to 4 GiB. Slower, and holds a copy of it
+#   in memory; with dictionaries of 128 KiB or more it can be about 0.1%
+#   smaller.
+# "optimize": zstd's optimizing trainer on the same sample as "fast". The
+#   smallest archives, about eight times slower than "fast".
+# Default = "fast"
+dictionary_training = "fast"
 
 # Sets the maximum number of worker threads to use.
 # 0 means use all available cores.

@@ -13,7 +13,7 @@ use sprite_shrink::{
     HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_WINDOW_SIZE, MIN_WINDOW_SIZE,
     ChunkOptions, ChunkStorage, CompressOptions, IsCancelled, Progress,
     ffi::{
-        SS_STORAGE_MEMORY, SS_STORAGE_SOURCE,
+        SS_STORAGE_MEMORY, SS_STORAGE_SOURCE, decode_dictionary_training,
         SsArchiveWriteFn, SsCallbackStatus, SsChunkOptions, SsCompressOptions,
         SsCompressed, SsProgress, SsProgressFn, SsStage, SsStatus,
     },
@@ -465,10 +465,11 @@ impl SsmdCompressor {
     ) -> Result<SsCompressed, SsStatus> {
         self.chunked()?;
         /*Checked here too, before the chunks are used up, so a refused
-        size leaves them in place.*/
+        size or level leaves them in place.*/
         if !dictionary_size_fits(options.dictionary_size) {
             return Err(SsStatus::InvalidArgument);
         }
+        let dictionary_training = decode_dictionary_training(options.dictionary_training)?;
         /*Compressing consumes the chunks, so the stage goes back to New
         unless it succeeds.*/
         let Stage::Chunked(chunked) = std::mem::replace(&mut self.stage, Stage::New) else {
@@ -489,7 +490,7 @@ impl SsmdCompressor {
         let compress_options = |hash_type| CompressOptions {
             compression_level: options.compression_level,
             dictionary_size: options.dictionary_size,
-            optimize_dictionary: options.optimize_dictionary,
+            dictionary_training,
             worker_threads: options.worker_count,
             hash_type,
         };
@@ -892,7 +893,8 @@ pub unsafe extern "C" fn ssmd_compressor_verify(
 /// * `SS_STATUS_NULL_ARGUMENT` if `compressor`, `write` or `out` is null.
 /// * `SS_STATUS_OUT_OF_ORDER` if the compressor isn't chunked.
 /// * `SS_STATUS_INVALID_ARGUMENT` if `options.dictionary_size` is more than
-///   `MAX_DICTIONARY_SIZE`.
+///   `MAX_DICTIONARY_SIZE`, or `options.dictionary_training` isn't an
+///   `SS_DICTIONARY_*` value.
 /// * `SS_STATUS_VERIFICATION_FAILED` if, with `SS_STORAGE_SOURCE`, a file
 ///   reads back different.
 /// * `SS_STATUS_CANCELLED` or `SS_STATUS_CALLBACK_ERROR` if `write`, the

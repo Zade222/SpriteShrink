@@ -13,7 +13,7 @@ use std::{
     io::{self, BufReader, Read},
     num::NonZeroUsize,
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
@@ -33,7 +33,9 @@ use crate::{
     },
     parsing::{SS_SEED, check_entry_name},
     processing::{
-        Hashable, ProcessingError, chunker_sizes, test_compression,
+        DictionaryTraining, Hashable, ProcessingError,
+        build_train_samples, chunker_sizes, dictionary_capacity,
+        test_compression,
     },
     serialization::{build_ssmc_prefix, serialize_manifests},
 };
@@ -89,8 +91,8 @@ pub struct ChunkOptions {
 ///
 /// * `compression_level`: The Zstandard level, 1 to 22.
 /// * `dictionary_size`: The largest dictionary to train, in bytes.
-/// * `optimize_dictionary`: Train the dictionary with zstd's slower
-///   optimizing trainer.
+/// * `dictionary_training`: How the dictionary is trained: on how much of
+///   the unique data, and with which zstd trainer.
 /// * `worker_threads`: Threads compressing chunks. `0` uses the available
 ///   parallelism.
 /// * `hash_type`: The archive header's hash type, [`HASH_TYPE_XXH3_64`] or
@@ -103,7 +105,7 @@ pub struct ChunkOptions {
 pub struct CompressOptions {
     pub compression_level: i32,
     pub dictionary_size: u64,
-    pub optimize_dictionary: bool,
+    pub dictionary_training: DictionaryTraining,
     pub worker_threads: usize,
     pub hash_type: u8,
 }
@@ -203,7 +205,15 @@ pub struct ChunkedFiles<H, R, C> {
     /// The SHA-512 of each file, in table of contents order.
     file_hashes: Vec<[u8; 64]>,
     unique_size: u64,
+    /// The samples the last [`ChunkedFiles::test_compression`] trained on,
+    /// with the sample limit they were taken at. Trials whose dictionary
+    /// sizes give the same limit reuse them instead of reading the chunks
+    /// again. Only one is kept.
+    trial_samples: Mutex<Option<(u64, Arc<TrainingSamples>)>>,
 }
+
+/// Training samples joined into one buffer, and the size of each.
+type TrainingSamples = (Vec<u8>, Vec<usize>);
 
 impl<H, R, C> std::fmt::Debug for ChunkedFiles<H, R, C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -719,6 +729,7 @@ where
         serialized,
         file_hashes,
         unique_size: unique_size.into_inner(),
+        trial_samples: Mutex::new(None),
     })
 }
 
@@ -758,6 +769,15 @@ where
     /// `compression_level`, capped at 7, keeping only the sizes. Level 7
     /// ranks sizes much as higher levels do, for less time.
     ///
+    /// The dictionary is trained with zstd's default trainer on the sample
+    /// [`DictionaryTraining::Fast`] takes, whatever level the archive will
+    /// be built with: the estimates only rank sizes, and training on all
+    /// the data took longer than auto-tune's time limit per trial on large
+    /// inputs. The sample is kept until [`ChunkedFiles::compress`] or a
+    /// trial that needs a different one, and reused by trials whose
+    /// dictionary sizes give the same sample limit: every size up to
+    /// 128 KiB takes the same 16 MiB.
+    ///
     /// # Errors
     ///
     /// - `ProcessingError::InvalidDictionarySize` if `dictionary_size` is
@@ -773,15 +793,56 @@ where
         dictionary_size: u64,
         worker_threads: usize,
     ) -> Result<usize, SpriteShrinkError> {
+        dictionary_capacity(dictionary_size)?;
         let kept = Arc::new(StoreError::default());
-        test_compression(
+        let fetch = Self::chunk_fetcher(Arc::clone(&self.shared), &kept);
+        let estimate = match self.trial_samples(dictionary_size, &fetch) {
+            Ok(samples) => test_compression(
+                &self.serialized.sorted_hashes,
+                worker_threads,
+                dictionary_size,
+                &samples.0,
+                &samples.1,
+                compression_level,
+                fetch,
+            ),
+            Err(error) => {
+                /*`restore` needs `kept`'s only handle, and the fetcher
+                holds another.*/
+                drop(fetch);
+                Err(error)
+            }
+        };
+        estimate.map_err(|error| StoreError::restore(kept, error))
+    }
+
+    /// The samples a trial with a dictionary of `dictionary_size` bytes
+    /// trains on: the kept ones if they were taken at the same limit,
+    /// otherwise new ones read through `fetch`, which are kept instead.
+    fn trial_samples(
+        &self,
+        dictionary_size: u64,
+        fetch: &(impl Fn(&[H]) -> Result<Vec<Vec<u8>>, SpriteShrinkError> + ?Sized),
+    ) -> Result<Arc<TrainingSamples>, SpriteShrinkError> {
+        let limit = DictionaryTraining::Fast.sample_limit(dictionary_size);
+        /*A panic while the lock was held left either the old samples or
+        none, both usable.*/
+        let mut kept = self.trial_samples.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((kept_limit, samples)) = kept.as_ref()
+            && *kept_limit == limit
+        {
+            return Ok(Arc::clone(samples));
+        }
+        /*Dropped before the next are read, so two are never held.*/
+        *kept = None;
+        let samples = Arc::new(build_train_samples(
             &self.serialized.sorted_hashes,
             self.unique_size,
-            worker_threads,
-            dictionary_size,
-            compression_level,
-            Self::chunk_fetcher(Arc::clone(&self.shared), &kept),
-        ).map_err(|error| StoreError::restore(kept, error))
+            limit,
+            fetch,
+        )?);
+        *kept = Some((limit, Arc::clone(&samples)));
+        Ok(samples)
     }
 
     /// Rebuilds every file from the stored chunks and checks it against the
@@ -861,8 +922,15 @@ where
         WE: Error + IsCancelled + Send + Sync + 'static,
         P: Fn(Progress) + Send + Sync + 'static,
     {
-        let Self { shared, serialized, file_hashes, unique_size } = self;
+        let Self {
+            shared,
+            serialized,
+            file_hashes,
+            unique_size,
+            trial_samples
+        } = self;
         drop(file_hashes);
+        drop(trial_samples);
         /*The closure owns the only handle on the chunk store, so the store
         is freed when the build finishes, before the prefix is built.*/
         let kept = Arc::new(StoreError::default());
@@ -883,7 +951,7 @@ where
         );
         builder.compression_level(options.compression_level)
             .dictionary_size(options.dictionary_size)
-            .optimize_dictionary(options.optimize_dictionary)
+            .dictionary_training(options.dictionary_training)
             .worker_threads(options.worker_threads);
         let comp = builder.with_progress(progress).build()
             .map_err(|error| StoreError::restore(kept, error))?;
@@ -978,12 +1046,51 @@ mod tests {
         let options = CompressOptions {
             compression_level: 1,
             dictionary_size: 1024,
-            optimize_dictionary: false,
+            dictionary_training: DictionaryTraining::Fast,
             worker_threads: 1,
             hash_type: crate::HASH_TYPE_XXH3_64,
         };
         let write = |_: &[u8]| Ok::<_, SpriteShrinkError>(());
         assert_input_changed(&chunked.compress(options, write, |_| {}).unwrap_err());
+    }
+
+    /// Trials with dictionary sizes that take the same sample reuse it
+    /// instead of reading the chunks again; one that needs another sample
+    /// reads it.
+    #[test]
+    #[cfg_attr(miri, ignore = "zstd is C code, which Miri can't run")]
+    fn trials_with_the_same_sample_read_it_once() {
+        let data = Arc::new(noise(64 * 1024));
+        let bytes_read = Arc::new(AtomicU64::new(0));
+        let read = {
+            let bytes_read = Arc::clone(&bytes_read);
+            move |_: usize, offset: u64, buf: &mut [u8]| {
+                let start = usize::try_from(offset).unwrap();
+                buf.copy_from_slice(&data[start..start + buf.len()]);
+                bytes_read.fetch_add(buf.len() as u64, Ordering::Relaxed);
+                Ok::<_, SpriteShrinkError>(())
+            }
+        };
+        let input = InputFile { name: "a.bin".to_string(), size: 64 * 1024 };
+        let chunked = chunk_files::<u64, _, _, _, _>(
+            vec![input],
+            read,
+            || false,
+            options(ChunkStorage::Source),
+            |_| {},
+        ).unwrap();
+        let trial = |dictionary_size| {
+            bytes_read.store(0, Ordering::Relaxed);
+            chunked.test_compression(1, dictionary_size, 1).unwrap();
+            bytes_read.load(Ordering::Relaxed)
+        };
+
+        // The sample is every chunk here, so a trial that reads it reads
+        // the data twice, once to sample and once to compress.
+        let first = trial(8 * 1024);
+        assert_eq!(first, 2 * 64 * 1024);
+        assert_eq!(trial(128 * 1024), 64 * 1024, "16 MiB sample reused");
+        assert_eq!(trial(256 * 1024), first, "32 MiB sample read");
     }
 
     /// `data` chunked by `chunk_files` as one file, read back from source.

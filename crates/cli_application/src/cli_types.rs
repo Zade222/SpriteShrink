@@ -3,7 +3,9 @@
 //! This module holds the application's identifiers, which locate its
 //! configuration and log folders, and its saved settings.
 
+use clap::ValueEnum;
 use serde::{Serialize, Deserialize};
+use sprite_shrink::DictionaryTraining;
 
 /// Defines cross-platform identifiers for the application.
 ///
@@ -26,6 +28,32 @@ pub static APPIDENTIFIER: ProjectIdentifier =  ProjectIdentifier {
     config_name: "SpriteShrink-config"
 };
 
+/// How the compression dictionary is trained: `--dictionary-training`, and
+/// `dictionary_training` in the config file. Each maps to the
+/// [`DictionaryTraining`] level of the same name.
+//
+// The levels are described in the option's help text, not in doc comments
+// here: clap shows doc comments on values only in its long help layout,
+// which would change how every option in `--help` is shown.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum TrainingLevel {
+    #[default]
+    Fast,
+    Full,
+    Optimize,
+}
+
+impl From<TrainingLevel> for DictionaryTraining {
+    fn from(level: TrainingLevel) -> Self {
+        match level {
+            TrainingLevel::Fast => Self::Fast,
+            TrainingLevel::Full => Self::Full,
+            TrainingLevel::Optimize => Self::Optimize,
+        }
+    }
+}
+
 /// Represents the user-configurable settings for the SpriteShrink application.
 ///
 /// This struct is automatically serialized to and deserialized from a TOML
@@ -41,7 +69,7 @@ pub struct SpriteShrinkConfig {
     pub hash_bit_length: u32,
     pub auto_tune: bool,
     pub autotune_timeout: u64,
-    pub optimize_dictionary: bool,
+    pub dictionary_training: TrainingLevel,
     pub threads: usize,
     pub low_memory: bool,
     pub json_output: bool,
@@ -60,7 +88,7 @@ impl Default for SpriteShrinkConfig {
             hash_bit_length: 64,
             auto_tune: false,
             autotune_timeout: 15,
-            optimize_dictionary: false,
+            dictionary_training: TrainingLevel::Fast,
             threads: 0,
             low_memory: false,
             log_retention_days: 7,

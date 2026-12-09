@@ -1466,7 +1466,7 @@ where
         let mut builder = ArchiveBuilder::new(data_order, data_size, fetch, &mut write_out);
         builder.compression_level(options.compression_level)
             .dictionary_size(options.dictionary_size)
-            .optimize_dictionary(options.optimize_dictionary)
+            .dictionary_training(options.dictionary_training)
             .worker_threads(options.worker_threads);
         let data_progress = Arc::clone(&progress);
         let comp = builder
@@ -1495,7 +1495,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use sprite_shrink::HASH_TYPE_XXH3_64;
+    use sprite_shrink::{DictionaryTraining, HASH_TYPE_XXH3_64};
 
     use super::*;
     use crate::reconstruction::rebuild_sector_bitwise;
@@ -1597,7 +1597,7 @@ mod tests {
         let options = CompressOptions {
             compression_level: 1,
             dictionary_size: 4096,
-            optimize_dictionary: false,
+            dictionary_training: DictionaryTraining::Fast,
             worker_threads: 2,
             hash_type: HASH_TYPE_XXH3_64,
         };

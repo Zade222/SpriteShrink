@@ -287,7 +287,7 @@ SpriteShrink offers several options to fine-tune the compression process. For mo
 
 *   `--auto-tune`: This is a powerful feature that automatically tests different chunking and dictionary sizes to find the optimal settings for your specific dataset. It can be slow but often yields the best compression ratio. Use this when file size is your absolute priority.
 
-*   `--optimize-dictionary`: This flag makes the dictionary training process much more thorough. It can be **very slow** and **unstable** with large input data sets, but further improves the compression ratio. It is best used in combination with `--auto-tune`.
+*   `--dictionary-training <fast|full|optimize>`: Chooses how the compression dictionary is trained. `fast` (the default) trains on a sample of your data spread across all of it, 128 bytes per dictionary byte and at least 16 MiB; it's quick and its memory doesn't grow with the input. `optimize` runs Zstandard's slower optimizing trainer on the same sample for the smallest archives (about 0.5% smaller on a three-disc set, about eight times slower than `fast`); it needs several times the sample's size in memory, which grows with `-d`. `full` trains on all of the unique data, up to 4 GiB, and holds a copy of it in memory; it only helps with large dictionaries (128 KB or more), by about 0.1%. Auto-tune's trials always train on the `fast` sample, whatever level you choose, since they only compare sizes; the archive itself is trained with your level.
 
 *   `--low-memory`: If you are running SpriteShrink on a machine with limited RAM (e.g., a Raspberry Pi), this flag keeps chunks out of memory. SpriteShrink then keeps only where each chunk was found and reads it again from the input files (in optical mode, the BIN files) when it's needed, so the input files must stay in place and unchanged until compression finishes; a file that changes stops the run with an error naming it. SpriteShrink does this by itself when the input won't fit in memory. It can be slower, but keeps the system from running out of memory.
 
@@ -352,13 +352,17 @@ auto_tune = false
 # Default = 15 seconds
 autotune_timeout = 15
 
-# Enable (true) or disable (false) whether to optimize the zstd compression
-# dictionary when it is generated. Be sure to disable when processing large
-# amounts of data (e.g. If a single ROM exceeds approximately 64 megabytes,
-# set to false) as this step can take a significant amount of time for
-# negligible gain for large amounts of data.
-# Default = false
-optimize_dictionary = false
+# How the zstd compression dictionary is trained:
+# "fast": on a sample of the data sized to the dictionary (128 bytes of
+#   sample per dictionary byte, at least 16 MiB). Quick, and uses little
+#   memory.
+# "full": on all of the data, up to 4 GiB. Slower, and holds a copy of it
+#   in memory; with dictionaries of 128 KiB or more it can be about 0.1%
+#   smaller.
+# "optimize": zstd's optimizing trainer on the same sample as "fast". The
+#   smallest archives, about eight times slower than "fast".
+# Default = "fast"
+dictionary_training = "fast"
 
 # Sets the maximum number of worker threads to use.
 # 0 means use all available cores.

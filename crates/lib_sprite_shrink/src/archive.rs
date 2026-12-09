@@ -34,6 +34,7 @@ use crate::{IsCancelled, SpriteShrinkError,
 use crate::processing::{
     MAX_CHUNK_LEN,
     Hashable, ProcessingError,
+    DictionaryTraining,
     build_train_samples, dictionary_capacity, gen_zstd_opt_dict,
 };
 
@@ -112,7 +113,7 @@ where
     compression_level: i32,
     dictionary_size: u64,
     worker_threads: usize,
-    opt_dict: bool,
+    dictionary_training: DictionaryTraining,
     progress_callback: Option<Box<dyn Fn(Progress) + Sync + Send>>,
 
     //Add this field
@@ -129,6 +130,7 @@ where
             .field("total_size", &self.total_size)
             .field("compression_level", &self.compression_level)
             .field("dictionary_size", &self.dictionary_size)
+            .field("dictionary_training", &self.dictionary_training)
             .finish_non_exhaustive()
     }
 }
@@ -983,7 +985,7 @@ where
             compression_level: 19,
             dictionary_size: 16 * 1024,
             worker_threads: 0, //Use the available parallelism
-            opt_dict: false,
+            dictionary_training: DictionaryTraining::Fast,
             progress_callback: None,
             _error_type: PhantomData,
         }
@@ -1026,12 +1028,12 @@ where
         self
     }
 
-    /// Enables dictionary optimization.
+    /// Sets how the dictionary is trained: on how much of the data, and
+    /// with which zstd trainer.
     ///
-    /// This can improve compression but is significantly slower.
-    /// The default is `false`.
-    pub fn optimize_dictionary(&mut self, optimize: bool) -> &mut Self {
-        self.opt_dict = optimize;
+    /// The default is [`DictionaryTraining::Fast`].
+    pub fn dictionary_training(&mut self, training: DictionaryTraining) -> &mut Self {
+        self.dictionary_training = training;
         self
     }
 
@@ -1091,7 +1093,7 @@ where
             compression_level,
             dictionary_size,
             worker_threads,
-            opt_dict,
+            dictionary_training,
             progress_callback,
             _error_type
         } = self;
@@ -1099,6 +1101,7 @@ where
         /*Borrowed or owned, the build only reads the hashes, so borrow them
         as a slice rather than taking ownership, which could copy them.*/
         let sorted_hashes: &[H] = &sorted_hashes;
+        let sample_limit = dictionary_training.sample_limit(dictionary_size);
         let dictionary_size = dictionary_capacity(dictionary_size)?;
 
         let report_progress = {
@@ -1116,6 +1119,7 @@ where
         let (samples_for_dict, sample_sizes) = build_train_samples(
             sorted_hashes,
             total_size,
+            sample_limit,
             &get_chunk_data
         )?;
 
@@ -1126,7 +1130,7 @@ where
         than it saves, so the archive is built without one instead. An
         empty dictionary is stored with length 0, and zstd treats it as no
         dictionary when compressing and decompressing.*/
-        let dictionary = if opt_dict {
+        let dictionary = if dictionary_training == DictionaryTraining::Optimize {
             gen_zstd_opt_dict(
                 &samples_for_dict,
                 &sample_sizes,
@@ -2458,7 +2462,7 @@ mod tests {
         hashes: &[u64],
         total_size: u64,
         read: impl Fn(&[u64]) -> ReadResult,
-        optimize: bool,
+        training: DictionaryTraining,
     ) -> Built {
         let mut writes = Vec::new();
         // The progress callback must be 'static, so it can't borrow.
@@ -2482,7 +2486,7 @@ mod tests {
         builder
             .compression_level(19)
             .worker_threads(4)
-            .optimize_dictionary(optimize);
+            .dictionary_training(training);
         let result = builder.build();
 
         let progress = std::mem::take(&mut *progress.lock().unwrap());
@@ -2534,7 +2538,7 @@ mod tests {
     fn build_round_trips_every_chunk_through_the_chunk_index() {
         let (hashes, chunks, total_size) = builder_input(300);
         let built =
-            build_with(&hashes, total_size, read_from(chunks.clone()), false);
+            build_with(&hashes, total_size, read_from(chunks.clone()), DictionaryTraining::Fast);
 
         assert_round_trips(&built, &chunks);
         // The input has enough distinct data to train on.
@@ -2545,7 +2549,7 @@ mod tests {
     fn an_optimized_dictionary_also_round_trips() {
         let (hashes, chunks, total_size) = builder_input(300);
         let built =
-            build_with(&hashes, total_size, read_from(chunks.clone()), true);
+            build_with(&hashes, total_size, read_from(chunks.clone()), DictionaryTraining::Optimize);
 
         assert_round_trips(&built, &chunks);
         assert_ne!(built.result.unwrap().dictionary.len(), 0);
@@ -2557,7 +2561,7 @@ mod tests {
         // flush.
         let (hashes, chunks, total_size) = builder_input(300);
         let built =
-            build_with(&hashes, total_size, read_from(chunks), false);
+            build_with(&hashes, total_size, read_from(chunks), DictionaryTraining::Fast);
         built.result.unwrap();
 
         assert_eq!(built.writes.len(), hashes.len());
@@ -2568,7 +2572,7 @@ mod tests {
     fn progress_is_reported_in_order_with_one_report_per_chunk() {
         let (hashes, chunks, total_size) = builder_input(300);
         let built =
-            build_with(&hashes, total_size, read_from(chunks), false);
+            build_with(&hashes, total_size, read_from(chunks), DictionaryTraining::Fast);
         built.result.unwrap();
 
         let mut expected = vec![
@@ -2601,7 +2605,7 @@ mod tests {
                     }
                     read(requested)
                 },
-                false,
+                DictionaryTraining::Fast,
             );
             let error = built.result.unwrap_err();
             assert!(error.is_cancelled(), "{phase}: {error:?}");

@@ -234,7 +234,7 @@ where
         CompressOptions {
             compression_level: level,
             dictionary_size,
-            optimize_dictionary: args.optimize_dictionary,
+            dictionary_training: args.dictionary_training.into(),
             worker_threads: threads,
             hash_type: hash_type.id(),
         },

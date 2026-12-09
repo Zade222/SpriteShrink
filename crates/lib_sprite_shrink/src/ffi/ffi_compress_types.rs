@@ -3,6 +3,8 @@
 
 use std::ffi::c_void;
 
+use crate::{ffi::ffi_status::SsStatus, processing::DictionaryTraining};
+
 /// `SsChunkOptions::storage`: keep every unique chunk in memory until
 /// it's compressed. The fastest, but needs memory for all of them.
 pub const SS_STORAGE_MEMORY: u8 = 0;
@@ -12,6 +14,38 @@ pub const SS_STORAGE_MEMORY: u8 = 0;
 /// input read callback when it's needed, checking its hash. Every input
 /// must stay readable and unchanged until compressing finishes.
 pub const SS_STORAGE_SOURCE: u8 = 1;
+
+/// `SsCompressOptions::dictionary_training`: zstd's default trainer on a
+/// sample of the unique data spread over all of it, 128 bytes per
+/// dictionary byte and at least 16 MiB. Fast, and the sample's memory
+/// stays small whatever the input's size.
+pub const SS_DICTIONARY_FAST: u8 = 0;
+
+/// `SsCompressOptions::dictionary_training`: zstd's slower optimizing
+/// trainer on the same sample as `SS_DICTIONARY_FAST`. Gives the smallest
+/// archives, and needs several times the sample's size in memory.
+pub const SS_DICTIONARY_OPTIMIZE: u8 = 1;
+
+/// `SsCompressOptions::dictionary_training`: zstd's default trainer on
+/// every unique chunk, up to 4 GiB. Holds a copy of the unique data while
+/// training; with a dictionary of 128 KiB or more it can be slightly
+/// smaller than `SS_DICTIONARY_FAST`.
+pub const SS_DICTIONARY_FULL: u8 = 2;
+
+/// The training level an `SS_DICTIONARY_*` value names, for both
+/// compressors' C layers. A Rust function, not part of the C interface.
+///
+/// # Errors
+///
+/// `SsStatus::InvalidArgument` for any other value.
+pub fn decode_dictionary_training(value: u8) -> Result<DictionaryTraining, SsStatus> {
+    match value {
+        SS_DICTIONARY_FAST => Ok(DictionaryTraining::Fast),
+        SS_DICTIONARY_OPTIMIZE => Ok(DictionaryTraining::Optimize),
+        SS_DICTIONARY_FULL => Ok(DictionaryTraining::Full),
+        _ => Err(SsStatus::InvalidArgument),
+    }
+}
 
 /// Settings for chunking (`ssmc_compressor_chunk`,
 /// `ssmd_compressor_chunk`).
@@ -42,15 +76,18 @@ pub struct SsChunkOptions {
 /// * `compression_level`: The Zstandard level, 1 to 22.
 /// * `dictionary_size`: The largest dictionary to train, in bytes, at most
 ///   `MAX_DICTIONARY_SIZE`.
-/// * `optimize_dictionary`: Train the dictionary with zstd's slower
-///   optimizing trainer.
+/// * `dictionary_training`: `SS_DICTIONARY_FAST`, `SS_DICTIONARY_OPTIMIZE`
+///   or `SS_DICTIONARY_FULL`.
 /// * `worker_count`: Threads compressing, 0 for one per core.
+//
+// `dictionary_training` is an integer for the same reason as
+// `SsChunkOptions::storage`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct SsCompressOptions {
     pub compression_level: i32,
     pub dictionary_size: u64,
-    pub optimize_dictionary: bool,
+    pub dictionary_training: u8,
     pub worker_count: usize,
 }
 
@@ -146,3 +183,19 @@ pub type SsArchiveWriteFn = Option<unsafe extern "C" fn(
     data: *const u8,
     length: usize,
 ) -> i32>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_dictionary_constant_names_its_level() {
+        assert_eq!(decode_dictionary_training(SS_DICTIONARY_FAST), Ok(DictionaryTraining::Fast));
+        assert_eq!(
+            decode_dictionary_training(SS_DICTIONARY_OPTIMIZE),
+            Ok(DictionaryTraining::Optimize)
+        );
+        assert_eq!(decode_dictionary_training(SS_DICTIONARY_FULL), Ok(DictionaryTraining::Full));
+        assert_eq!(decode_dictionary_training(3), Err(SsStatus::InvalidArgument));
+    }
+}
