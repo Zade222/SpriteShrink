@@ -36,8 +36,11 @@ pub use ssmc_reader_ffi::{
 
 mod ffi_compress_types;
 pub use ffi_compress_types::{
-    SS_STORAGE_MEMORY, SS_STORAGE_SOURCE, SsArchiveWriteFn, SsChunkOptions,
-    SsCompressOptions, SsCompressed, SsProgress, SsProgressFn, SsStage,
+    SS_DICTIONARY_FAST, SS_DICTIONARY_FULL, SS_DICTIONARY_OPTIMIZE,
+    SS_STORAGE_MEMORY, SS_STORAGE_SOURCE,
+    SsArchiveWriteFn, SsChunkOptions, SsCompressOptions, SsCompressed,
+    SsProgress, SsProgressFn, SsStage,
+    decode_dictionary_training,
 };
 
 mod ssmc_compress_ffi;

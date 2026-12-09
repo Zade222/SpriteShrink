@@ -113,6 +113,52 @@ pub const MAX_DICTIONARY_SIZE: u64 = 4_294_967_296;
 
 const _: () = assert!(MAX_DICTIONARY_SIZE == MAX_SAMPLES_SIZE);
 
+/// The fewest sample bytes [`DictionaryTraining::Fast`] and
+/// [`DictionaryTraining::Optimize`] train on, unless there's less unique
+/// data than this, when all of it is used.
+const MIN_SAMPLE_BUDGET: u64 = 16 * 1024 * 1024;
+
+/// Sample bytes per dictionary byte for [`DictionaryTraining::Fast`] and
+/// [`DictionaryTraining::Optimize`]. zstd fails to train a dictionary from
+/// much less than this: 16 MiB of samples for a 1 MiB dictionary fails.
+const SAMPLES_PER_DICTIONARY_BYTE: u64 = 128;
+
+/// How the compression dictionary is trained: how much of the unique data
+/// the trainer is given, and which zstd trainer runs.
+///
+/// Measured on a set of three CDs with 1 GiB of unique data and the
+/// default 16 KiB dictionary: `Fast` trained in 0.5 s, `Full` in 33 s, for
+/// archives within 0.05% of each other; `Optimize` took 32 s and made the
+/// archive 0.5% smaller. With a 128 KiB or larger dictionary
+/// `Full` was about 0.1% smaller than `Fast`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DictionaryTraining {
+    /// zstd's default trainer on a sample of the unique data spread over
+    /// all of it: 128 bytes per dictionary byte, at least 16 MiB. Memory
+    /// for the samples stays small whatever the input's size.
+    #[default]
+    Fast,
+    /// zstd's default trainer on every unique chunk, up to 4 GiB. Holds a
+    /// copy of the unique data while training.
+    Full,
+    /// zstd's slower optimizing trainer (COVER) on the same sample as
+    /// `Fast`. It needs several times the sample's size in memory.
+    Optimize,
+}
+
+impl DictionaryTraining {
+    /// The most sample bytes this level trains a dictionary of
+    /// `dictionary_size` bytes on.
+    pub(crate) fn sample_limit(self, dictionary_size: u64) -> u64 {
+        match self {
+            Self::Full => MAX_SAMPLES_SIZE,
+            Self::Fast | Self::Optimize => dictionary_size
+                .saturating_mul(SAMPLES_PER_DICTIONARY_BYTE)
+                .clamp(MIN_SAMPLE_BUDGET, MAX_SAMPLES_SIZE),
+        }
+    }
+}
+
 /// `dictionary_size` as a `usize`, the type zstd takes it in.
 ///
 /// # Errors
@@ -292,44 +338,34 @@ pub fn gen_zstd_opt_dict(
     Ok(dict_buffer)
 }
 
-/// Prepares a vector of data samples for Zstandard dictionary training.
+/// Selects the chunks a dictionary is trained on and joins them into one
+/// buffer, as zstd's trainers take them.
 ///
-/// The zstd compression algorithm can achieve better compression ratios if
-/// it's "trained" on a dictionary built from data similar to what it will
-/// compress. This function selects an optimal set of data chunks to be used
-/// as this training data.
-///
-/// To ensure the dictionary training process is does not cause an overflow,
-/// zstd requires a sample data size of no more than 4 GB. This function
-/// implements two strategies:
-///
-/// 1.  If the total size of all unique chunks (`total_data_size`) is within
-///     the 4 GB limit, all chunks are used.
-/// 2.  If the total size exceeds the limit, a representative subset of chunks
-///     is selected by stepping through the list of hashes. This ensures
-///     the sample includes data from across the entire dataset while
-///     respecting the size limit.
-///
-/// # Type Parameters
-///
-/// * `F`: A closure that takes a slice of chunk hashes and returns the byte
-///   data of each, in the same order.
-/// * `H`: The hash type, which must be copyable and usable as a hash key.
+/// When every unique chunk fits in `max_samples_size`, all of them are
+/// used. Otherwise the chunks are taken at a step through `sorted_hashes`,
+/// so the samples come from the whole set, not only its start. Chunk sizes
+/// aren't known before a chunk is read, so the step starts from the
+/// average size and is corrected after each batch from the sizes read so
+/// far, aiming to spend the rest of the limit on the hashes left. A chunk
+/// that would take the samples over the limit is skipped, and sampling
+/// ends once the limit is reached exactly. If `total_data_size` was too
+/// small and the chunks don't all fit after all, the step is corrected the
+/// same way from then on.
 ///
 /// # Arguments
 ///
 /// * `sorted_hashes`: Every unique chunk hash, in the order to write the
 ///   chunks in.
-/// * `total_data_size`: The total combined size in bytes of all unique chunks,
-///   used to reserve space for the samples.
+/// * `total_data_size`: The total combined size in bytes of all unique chunks.
+/// * `max_samples_size`: The most sample bytes to select, from
+///   [`DictionaryTraining::sample_limit`]. A limit of 0 selects nothing.
 /// * `get_chunk_data`: A callback function for retrieving chunks' data by
 ///   their hashes, called with up to 256 hashes at a time.
 ///
 /// # Returns
 ///
 /// The selected samples as one continuous buffer, in `sorted_hashes` order,
-/// and the size of each sample in that buffer, as the zstd trainers take
-/// them.
+/// and the size of each sample in that buffer.
 ///
 /// # Errors
 ///
@@ -338,29 +374,7 @@ pub fn gen_zstd_opt_dict(
 ///   from it.
 /// - `ProcessingError::SampleGeneration` if the callback returns anything
 ///   other than exactly one chunk for each hash it's given.
-pub fn build_train_samples<E, F, H>(
-    sorted_hashes: &[H],
-    total_data_size: u64,
-    get_chunk_data: &F,
-) -> Result<(Vec<u8>, Vec<usize>), ProcessingError>
-where
-    E: std::error::Error + IsCancelled + Send + Sync + 'static,
-    F: Fn(&[H]) -> Result<Vec<Vec<u8>>, E> + ?Sized,
-    H: Copy + Eq + Hash + Send + Sync + 'static,
-{
-    sample_chunks(
-        sorted_hashes,
-        total_data_size,
-        MAX_SAMPLES_SIZE,
-        get_chunk_data,
-    )
-}
-
-/// [`build_train_samples`] with the size limit as a parameter, so the
-/// sampling path can be tested without gigabytes of data.
-///
-/// `max_samples_size` must not be 0.
-fn sample_chunks<E, F, H>(
+pub(crate) fn build_train_samples<E, F, H>(
     sorted_hashes: &[H],
     total_data_size: u64,
     max_samples_size: u64,
@@ -371,52 +385,75 @@ where
     F: Fn(&[H]) -> Result<Vec<Vec<u8>>, E> + ?Sized,
     H: Copy,
 {
-    /*Step through the hashes evenly so that the samples come from the whole
-    set, not only its start. Data that fits under the limit gets a step of
-    1 and uses every chunk.*/
-    let step = total_data_size.div_ceil(max_samples_size).max(1);
-
-    /*Reserve what the selected chunks are expected to add up to: all of
-    them when they fit under the limit, otherwise about a step's share,
-    at most the limit. The buffer then doesn't grow by doubling, which
-    copies it and leaves up to half its capacity unused while zstd
-    trains. Only the bytes reach zstd, never the capacity, so this can't
-    change the dictionary. A size that doesn't fit in memory isn't
-    reserved; the samples couldn't fit either.*/
-    let expected = (total_data_size / step).min(max_samples_size);
+    /*Reserve the most the samples can add up to, so the buffer doesn't
+    grow by doubling, which copies it and can leave up to half its
+    capacity unused while zstd trains. A size that doesn't fit in memory
+    isn't reserved; the samples couldn't fit either.*/
+    if max_samples_size == 0 {
+        return Ok((Vec::new(), Vec::new()));
+    }
     let mut samples_buffer: Vec<u8> = Vec::with_capacity(
-        usize::try_from(expected).unwrap_or(0)
+        usize::try_from(total_data_size.min(max_samples_size)).unwrap_or(0)
     );
-    let step = usize::try_from(step).unwrap_or(usize::MAX);
-    let mut sample_sizes: Vec<usize> = Vec::with_capacity(
-        sorted_hashes.len().div_ceil(step)
-    );
-
-    //Variable for tracking sum of the samples.
     let mut samples_size: u64 = 0;
+
+    /*Data that fits under the limit gets a step of 1 and uses every chunk;
+    the step is then left alone unless a chunk doesn't fit.*/
+    let mut sampling = total_data_size > max_samples_size;
+    let mut step = usize::try_from(total_data_size.div_ceil(max_samples_size))
+        .unwrap_or(usize::MAX)
+        .max(1);
+    let mut sample_sizes: Vec<usize> =
+        Vec::with_capacity(sorted_hashes.len().div_ceil(step));
 
     /*The chunks are fetched SAMPLE_BATCH at a time, so a host that reads
     them from storage can read neighbouring chunks together.*/
-    let selected: Vec<H> = sorted_hashes.iter().step_by(step).copied().collect();
-    for batch in selected.chunks(SAMPLE_BATCH) {
-        for sample in fetch_samples(get_chunk_data, batch)? {
-            /*Stop before the sample that would take the total over the
-            limit. Chunk sizes vary, so a step chosen from the total size
-            can still select slightly too much.*/
-            samples_size += sample.len() as u64;
-            if samples_size > max_samples_size {
-                return Ok((samples_buffer, sample_sizes));
-            }
+    let mut next = 0;
+    let mut batch: Vec<H> = Vec::with_capacity(SAMPLE_BATCH);
+    while next < sorted_hashes.len() {
+        batch.clear();
+        while batch.len() < SAMPLE_BATCH {
+            let Some(&hash) = sorted_hashes.get(next) else {
+                break;
+            };
+            batch.push(hash);
+            next = next.saturating_add(step);
+        }
 
+        for sample in fetch_samples(get_chunk_data, &batch)? {
+            /*Written as a subtraction, which can't overflow: the samples
+            never pass the limit.*/
+            let size = sample.len() as u64;
+            if size > max_samples_size - samples_size {
+                sampling = true;
+                continue;
+            }
+            samples_size += size;
             sample_sizes.push(sample.len());
             samples_buffer.extend_from_slice(&sample);
+            if samples_size == max_samples_size {
+                return Ok((samples_buffer, sample_sizes));
+            }
+        }
+
+        /*Aim the rest of the limit at the hashes left: as many chunks as
+        fit at the average size so far, spread over them.*/
+        if sampling && next < sorted_hashes.len() {
+            let taken = (sample_sizes.len() as u64).max(1);
+            let average = (samples_size / taken).max(1);
+            let fit = ((max_samples_size - samples_size) / average).max(1);
+            let hashes_left = (sorted_hashes.len() - next) as u64;
+            step = usize::try_from(hashes_left.div_ceil(fit))
+                .unwrap_or(usize::MAX)
+                .max(1);
         }
     }
 
     Ok((samples_buffer, sample_sizes))
 }
 
-/// How many chunks [`sample_chunks`] asks the chunk callback for at once.
+/// How many chunks [`build_train_samples`] asks the chunk callback for at
+/// once.
 const SAMPLE_BATCH: usize = 256;
 
 /// Reads the chunks stored under `hashes` with `get_chunk_data`, mapping
@@ -454,9 +491,9 @@ where
 /// Estimates the total compressed size of the data store.
 ///
 /// This function simulates a full compression cycle to provide a size
-/// estimate for a given set of parameters. It first builds a temporary
-/// Zstandard dictionary from the provided data chunks. It then compresses
-/// all chunks in parallel using this dictionary.
+/// estimate for a given set of parameters. It first trains a temporary
+/// Zstandard dictionary on `samples`, from [`build_train_samples`]. It then
+/// compresses all chunks in parallel using this dictionary.
 ///
 /// The final returned size is the sum of the dictionary's size and the
 /// size of all compressed chunks. This is used during the auto-tuning
@@ -470,10 +507,12 @@ where
 ///
 /// * `sorted_hashes`: Every unique chunk hash, in the order to write the
 ///   chunks in.
-/// * `total_data_size`: The total combined size in bytes of all unique chunks.
 /// * `worker_count`: The number of threads to use for parallel compression.
 /// * `dictionary_size`: The target size for the temporary dictionary, at
 ///   most [`MAX_DICTIONARY_SIZE`].
+/// * `samples`, `sample_sizes`: The training samples and each one's size.
+///   The dictionary is always trained with zstd's default trainer: the
+///   estimate only has to rank sizes.
 /// * `compression_level`: The Zstandard compression level to be used by the
 ///   worker threads, capped at 7. The estimate only has to rank window and
 ///   dictionary sizes, and level 7 picks much the same ones as higher levels
@@ -489,9 +528,10 @@ where
 ///   or `ProcessingError::InvalidDictionarySize`.
 pub(crate) fn test_compression<E, F, H>(
     sorted_hashes: &[H],
-    total_data_size: u64,
     worker_count: usize,
     dictionary_size: u64,
+    samples: &[u8],
+    sample_sizes: &[usize],
     compression_level: i32,
     get_chunk_data: F,
 ) -> Result<usize, SpriteShrinkError>
@@ -502,20 +542,13 @@ where
 {
     let dictionary_size = dictionary_capacity(dictionary_size)?;
 
-    //Prepare the samples for dictionary generation.
-    let (samples_for_dict, sample_sizes) = build_train_samples(
-        sorted_hashes,
-        total_data_size,
-        &get_chunk_data
-    )?;
-
     /*Build dictionary. As in `ArchiveBuilder::build`, training fails when
     there's too little distinct data (zstd's trainers need at least seven
     unique chunks), and the chunks are then compressed without one. The
     estimate matches what `build` would write.*/
     let dictionary = zstd::dict::from_continuous(
-        &samples_for_dict,
-        &sample_sizes,
+        samples,
+        sample_sizes,
         dictionary_size, //Max dictionary size in bytes
         ).unwrap_or_default();
 
@@ -642,7 +675,11 @@ impl<H: Copy> CheckedManifest<H> {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, io};
+    use std::{
+        collections::HashMap,
+        io,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     use fastcdc::v2020::{FastCDC, Normalization};
     use proptest::{prelude::*, sample::Index};
@@ -895,7 +932,7 @@ mod tests {
             .collect()
     }
 
-    /// Samples `chunks` in hash order with `sample_chunks`.
+    /// Samples `chunks` in hash order with `build_train_samples`.
     fn samples_of(
         chunks: HashMap<u64, Vec<u8>>,
         max_samples_size: u64,
@@ -903,7 +940,7 @@ mod tests {
         let mut hashes: Vec<u64> = chunks.keys().copied().collect();
         hashes.sort_unstable();
         let total = chunks.values().map(|c| c.len() as u64).sum();
-        sample_chunks(&hashes, total, max_samples_size, &read_from(chunks))
+        build_train_samples(&hashes, total, max_samples_size, &read_from(chunks))
             .unwrap()
     }
 
@@ -923,7 +960,7 @@ mod tests {
         let total = chunks.values().map(|c| c.len() as u64).sum();
 
         let (buffer, sizes) =
-            build_train_samples(&hashes, total, &read_from(chunks))
+            build_train_samples(&hashes, total, MAX_SAMPLES_SIZE, &read_from(chunks))
                 .unwrap();
 
         let all: Vec<u8> = (0..10).collect();
@@ -948,6 +985,60 @@ mod tests {
         assert_eq!(sizes, [100, 103, 106, 109]);
     }
 
+    /// Regression: with the step fixed from the average chunk size,
+    /// chunks larger than average at the stepped positions filled the
+    /// limit halfway through the hashes, and the rest gave no samples.
+    #[test]
+    fn samples_reach_the_end_of_the_hashes_within_the_limit() {
+        // Every fourth chunk is 300 bytes, the rest 100: 614,400 bytes in
+        // all. A quarter of that gives a step of 4, which lands on the
+        // 300-byte chunks only, twice the average.
+        let chunks: HashMap<u64, Vec<u8>> = (0_u16..4096)
+            .map(|i| {
+                let size = if i % 4 == 0 { 300 } else { 100 };
+                let bytes = i.to_le_bytes();
+                (u64::from(i), bytes.iter().copied().cycle().take(size).collect())
+            })
+            .collect();
+        let limit = 614_400 / 4;
+
+        let mut hashes: Vec<u64> = chunks.keys().copied().collect();
+        hashes.sort_unstable();
+        let fetched = AtomicUsize::new(0);
+        let read = |requested: &[u64]| -> ChunkResult {
+            fetched.fetch_add(requested.len(), Ordering::Relaxed);
+            Ok(requested.iter().map(|hash| chunks[hash].clone()).collect())
+        };
+
+        let (buffer, sizes) = build_train_samples(&hashes, 614_400, limit, &read).unwrap();
+
+        let taken: usize = sizes.iter().sum();
+        assert!(taken as u64 <= limit, "{taken} bytes");
+        let last = &buffer[taken - sizes[sizes.len() - 1]..];
+        let last_hash = u16::from_le_bytes([last[0], last[1]]);
+        assert!(last_hash >= 4096 - 256, "last sample is chunk {last_hash}");
+
+        // A total far too small, as a caller of `ArchiveBuilder::new` could
+        // pass, takes chunks in order until the limit, then stops reading
+        // rather than fetching every chunk left.
+        fetched.store(0, Ordering::Relaxed);
+        let (_, sizes) = build_train_samples(&hashes, 0, limit, &read).unwrap();
+        assert!(sizes.iter().sum::<usize>() as u64 <= limit);
+        let fetched = fetched.load(Ordering::Relaxed);
+        assert!(fetched < 2048, "{fetched} chunks fetched");
+    }
+
+    #[test]
+    fn sample_limits_follow_the_dictionary_size_within_bounds() {
+        const MIB: u64 = 1024 * 1024;
+        for training in [DictionaryTraining::Fast, DictionaryTraining::Optimize] {
+            assert_eq!(training.sample_limit(16 * 1024), 16 * MIB);
+            assert_eq!(training.sample_limit(MIB), 128 * MIB);
+            assert_eq!(training.sample_limit(MAX_DICTIONARY_SIZE), MAX_SAMPLES_SIZE);
+        }
+        assert_eq!(DictionaryTraining::Full.sample_limit(16 * 1024), MAX_SAMPLES_SIZE);
+    }
+
     #[test]
     fn samples_of_no_chunks_are_empty() {
         let (buffer, sizes) = samples_of(HashMap::new(), 400);
@@ -962,6 +1053,7 @@ mod tests {
             let result = build_train_samples(
                 &[1_u64, 2],
                 200,
+                MAX_SAMPLES_SIZE,
                 &|_: &[u64]| -> ChunkResult { Ok(vec![vec![7; 100]; count]) },
             );
             let Err(ProcessingError::SampleGeneration(message)) = result
@@ -982,6 +1074,7 @@ mod tests {
         let cancelled = build_train_samples(
             &[1_u64],
             100,
+            MAX_SAMPLES_SIZE,
             &|_: &[u64]| -> ChunkResult { Err(SpriteShrinkError::Cancelled) },
         );
         assert!(
@@ -992,6 +1085,7 @@ mod tests {
         let failed = build_train_samples(
             &[1_u64],
             100,
+            MAX_SAMPLES_SIZE,
             &|_: &[u64]| -> ChunkResult {
                 Err(io::Error::other("disk read failed").into())
             },
@@ -1035,7 +1129,7 @@ mod tests {
     fn opt_dictionary_trains_on_enough_samples() {
         let (hashes, total, chunks) = rom_store();
         let (buffer, sizes) =
-            build_train_samples(&hashes, total, &read_from(chunks))
+            build_train_samples(&hashes, total, MAX_SAMPLES_SIZE, &read_from(chunks))
                 .unwrap();
 
         let dictionary =
@@ -1081,18 +1175,16 @@ mod tests {
         }
     }
 
-    /// `test_compression` on `rom_store` with a 4 KiB dictionary.
+    /// `test_compression` on `rom_store` with a 4 KiB dictionary, trained
+    /// on every chunk.
     fn estimate_rom_store(compression_level: i32) -> (usize, u64) {
         let (hashes, total, chunks) = rom_store();
-        let estimate = test_compression(
-            &hashes,
-            total,
-            2,
-            4096,
-            compression_level,
-            read_from(chunks),
-        )
-        .unwrap();
+        let read = read_from(chunks);
+        let (samples, sizes) =
+            build_train_samples(&hashes, total, MAX_SAMPLES_SIZE, &read).unwrap();
+        let estimate =
+            test_compression(&hashes, 2, 4096, &samples, &sizes, compression_level, read)
+                .unwrap();
         (estimate, total)
     }
 
@@ -1116,8 +1208,9 @@ mod tests {
         .into();
         let hashes = [1, 2];
 
+        let samples: Vec<u8> = hashes.iter().flat_map(|hash| chunks[hash].clone()).collect();
         let estimate =
-            test_compression(&hashes, 2000, 1, 4096, 7, read_from(chunks.clone()))
+            test_compression(&hashes, 1, 4096, &samples, &[1000, 1000], 7, read_from(chunks.clone()))
                 .unwrap();
 
         // What `build` writes for the same input: each chunk compressed on

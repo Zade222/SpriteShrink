@@ -16,12 +16,13 @@ use sprite_shrink_test_support::assert_bytes_eq;
 use sprite_shrink::{
     HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_DICTIONARY_SIZE,
     ChunkLocation, ChunkOptions, ChunkStorage, CompressOptions,
-    CompressionResult, FileHeader, FileManifestParent, Hashable, InputFile,
+    CompressionResult, DictionaryTraining, FileHeader, FileManifestParent, Hashable, InputFile,
     SSAChunkMeta, SSMCFormatData, SSMCTocEntry, SpriteShrinkError,
     build_ssmc_prefix, chunk_files, chunk_layout_order, parse_file_header,
     parse_format_data,
     ffi::{
-        SS_STORAGE_MEMORY, SS_STORAGE_SOURCE,
+        SS_DICTIONARY_FAST, SS_DICTIONARY_FULL, SS_STORAGE_MEMORY,
+        SS_STORAGE_SOURCE,
         SsCallbackStatus, SsStatus, SsmcArchive, SsChunkOptions,
         SsCompressOptions, SsCompressed, SsmcCompressor, SsmcFileReader,
         SsmcInput, SsProgress, SsStage,
@@ -290,7 +291,7 @@ fn compress_options() -> SsCompressOptions {
     SsCompressOptions {
         compression_level: COMPRESSION_LEVEL,
         dictionary_size: DICTIONARY_SIZE,
-        optimize_dictionary: false,
+        dictionary_training: SS_DICTIONARY_FAST,
         worker_count: WORKER_COUNT,
     }
 }
@@ -446,7 +447,7 @@ where
     let options = CompressOptions {
         compression_level: COMPRESSION_LEVEL,
         dictionary_size: DICTIONARY_SIZE,
-        optimize_dictionary: false,
+        dictionary_training: DictionaryTraining::Fast,
         worker_threads: WORKER_COUNT,
         hash_type,
     };
@@ -661,14 +662,23 @@ fn the_compressor_refuses_null_pointers_bad_options_and_calls_out_of_order() {
         assert_eq!(compressor.chunk(options), expected, "{options:?}");
         assert!(compressor.unique_size().is_ok(), "{options:?}");
     }
-    // So does a dictionary size over the limit, which compressing checks
-    // before using the chunks up.
+    // So do a dictionary size over the limit and an unknown training
+    // level, which compressing checks before using the chunks up.
     let too_large = MAX_DICTIONARY_SIZE + 1;
     assert_eq!(compressor.test_compression_with(too_large), Err(SsStatus::InvalidArgument));
-    let options = SsCompressOptions { dictionary_size: too_large, ..compress_options() };
-    let mut sink = Sink::new(SsCallbackStatus::Ok as i32);
-    assert_eq!(compressor.compress_to(options, &mut sink), Err(SsStatus::InvalidArgument));
-    assert!(compressor.unique_size().is_ok(), "dictionary size {too_large}");
+    let bad_compress = [
+        SsCompressOptions { dictionary_size: too_large, ..compress_options() },
+        SsCompressOptions { dictionary_training: SS_DICTIONARY_FULL + 1, ..compress_options() },
+    ];
+    for options in bad_compress {
+        let mut sink = Sink::new(SsCallbackStatus::Ok as i32);
+        assert_eq!(
+            compressor.compress_to(options, &mut sink),
+            Err(SsStatus::InvalidArgument),
+            "{options:?}"
+        );
+        assert!(compressor.unique_size().is_ok(), "{options:?}");
+    }
 
     let null = ptr::null_mut();
     let mut size = 0_u64;

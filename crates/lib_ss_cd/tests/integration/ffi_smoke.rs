@@ -24,9 +24,10 @@ use bitcode::Encode;
 use sprite_shrink::{
     HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_DICTIONARY_SIZE,
     ChunkLocation, ChunkOptions, ChunkStorage, CompressOptions,
-    CompressionResult, Hashable,
+    CompressionResult, DictionaryTraining, Hashable,
     ffi::{
-        SS_STORAGE_MEMORY, SS_STORAGE_SOURCE,
+        SS_DICTIONARY_FAST, SS_DICTIONARY_FULL, SS_STORAGE_MEMORY,
+        SS_STORAGE_SOURCE,
         SsChunkOptions, SsCompressOptions, SsCompressed, SsProgress, SsStage,
     },
 };
@@ -1018,7 +1019,7 @@ fn compress_options() -> SsCompressOptions {
     SsCompressOptions {
         compression_level: 3,
         dictionary_size: 4096,
-        optimize_dictionary: false,
+        dictionary_training: SS_DICTIONARY_FAST,
         worker_count: WORKER_COUNT,
     }
 }
@@ -1148,7 +1149,7 @@ where
     let options = CompressOptions {
         compression_level: c_options.compression_level,
         dictionary_size: c_options.dictionary_size,
-        optimize_dictionary: false,
+        dictionary_training: DictionaryTraining::Fast,
         worker_threads: WORKER_COUNT,
         hash_type,
     };
@@ -1388,11 +1389,16 @@ fn the_compressor_refuses_null_pointers_bad_discs_and_calls_out_of_order() {
         assert_eq!(compressor.chunk(options), expected, "{options:?}");
         assert!(compressor.unique_size().is_ok(), "{options:?}");
     }
-    // So does a dictionary size over the limit, which compressing checks
-    // before using the chunks up.
-    let too_large = SsCompressOptions { dictionary_size: MAX_DICTIONARY_SIZE + 1, ..compress_options() };
-    assert_eq!(compressor.compress_with(too_large), Err(SsStatus::InvalidArgument));
-    assert!(compressor.unique_size().is_ok(), "the dictionary size left the chunks");
+    // So do a dictionary size over the limit and an unknown training
+    // level, which compressing checks before using the chunks up.
+    let bad_compress = [
+        SsCompressOptions { dictionary_size: MAX_DICTIONARY_SIZE + 1, ..compress_options() },
+        SsCompressOptions { dictionary_training: SS_DICTIONARY_FULL + 1, ..compress_options() },
+    ];
+    for options in bad_compress {
+        assert_eq!(compressor.compress_with(options), Err(SsStatus::InvalidArgument), "{options:?}");
+        assert!(compressor.unique_size().is_ok(), "{options:?}");
+    }
 
     let null = ptr::null_mut();
     let mut size_out = 0_u64;

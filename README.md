@@ -54,7 +54,7 @@ The compression process follows a multi-stage pipeline to ensure maximum efficie
 1.  **Chunking**: Input files are broken down into variable-sized chunks using the **FastCDC** content-defined chunking algorithm. This method ensures that identical segments of data produce identical chunks, regardless of their position in a file.
 2.  **Deduplication**: Each chunk is hashed using **XXH3**, and only one copy of each unique chunk is kept. This significantly reduces redundancy across multiple files.
 3.  **Verification**: Each file is rebuilt from the unique chunks and checked against a **SHA-512** hash of the original, taken while it was chunked, so a hash collision stops the run before anything is written. In optical mode each disc is checked against an **XXH3-64** hash of the whole disc instead, which is stored in the archive and checked again on extraction.
-4.  **Dictionary Training**: A compression dictionary is generated from samples of the unique data chunks. This dictionary helps the Zstandard compression algorithm achieve better ratios on the specific data being archived.
+4.  **Dictionary Training**: A compression dictionary is trained on a sample of the unique data chunks taken from across all of them, sized to the dictionary (or on every chunk with `--dictionary-training full`). This dictionary helps the Zstandard compression algorithm achieve better ratios on the specific data being archived.
 5.  **Compression**: The unique data chunks are compressed in parallel using the generated dictionary.
 6.  **Archiving**: The compressed chunks, file manifest, and header are serialized and written to a final archive file.
 
@@ -191,7 +191,7 @@ Here's a quick reference for the main arguments:
 | `-b`       | `--hash-bit-length`   | Sets the hashing algorithm bit length. Default value is 64. If the hash verification stage fails try setting to 128. | `64`          |
 |            | `--auto-tune`         | Autotune window and dictionary sizes for optimal size. Overrides manual settings.        | `false`       |
 |            | `--autotune-timeout`  | Sets the maximum time in seconds for each autotune iteration.                            | `None`        |
-|            | `--optimize-dictionary`| When finalizing the archive, optimize the dictionary for better compression. Can be **Very slow** depending on dictionary size. | `false`       |
+|            | `--dictionary-training`| How the dictionary is trained: `fast` (a sample sized to the dictionary), `full` (all unique data; slower, and holds a copy of it in memory) or `optimize` (zstd's optimizing trainer on the sample; the smallest archives, about eight times slower than `fast`). | `fast`        |
 | `-t`       | `--threads`           | Sets max worker threads. Defaults to all available logical cores.                        | All cores     |
 |            | `--ignore-config`     | Forces application to not read its config and won't create one if it doesn't already exist. | `false`       |
 |            | `--low-memory`        | Keeps chunks out of memory, as happens anyway when the input doesn't fit. Chunks are read again from the input files, which must not change until compression finishes. Can be slower. | `false`       |
@@ -238,9 +238,9 @@ This is a copyleft license, which means that any derivative works of the applica
 
 Have a question? It may be answered here! Check here before asking elsewhere for (hopefully) a quick answer.
 
-**Q: I used the `--optimize-dictionary` flag and the application used a bunch of RAM and crashed! Shouldn't that be fixed?**
+**Q: Which `--dictionary-training` level should I use?**
   
-  A: As noted in the command's help text, this option is considered experimental. It uses a feature of the underlying Zstandard (zstd) library that can consume a large and unpredictable amount of memory, which may lead to a crash on some systems. It is recommended to use this with caution.
+  A: The default, `fast`, trains on a sample of the data: 128 bytes per dictionary byte, at least 16 MiB, so 16 MiB at the default 16 KB dictionary. With the default dictionary it makes archives as small as `full` while training in a fraction of a second instead of tens of seconds, and its memory doesn't grow with the input. `optimize` uses zstd's slower optimizing trainer on the same sample: on a three-disc set it made the archive about 0.5% smaller and took about eight times as long as `fast`. It needs several times the sample's size in memory, which stays modest at the default dictionary size but grows with `-d`. `full` trains on all of the unique data (up to 4 GiB) and holds a copy of it in memory; it's only worth it with large dictionaries (128 KB or more), where it was about 0.1% smaller than `fast`.
   
   
 **Q: Why was the compression ratio low when I archived a large collection of ROMs into one archive file?**

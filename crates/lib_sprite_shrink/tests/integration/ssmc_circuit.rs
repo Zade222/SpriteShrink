@@ -11,8 +11,8 @@ use bitcode::{Decode, Encode};
 use serde::Deserialize;
 use sprite_shrink::{
     HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_CHUNK_LEN,
-    ChunkOptions, ChunkStorage, CompressOptions, FileHeader, Hashable,
-    InputFile, ParsedSSMC, SSMCFormatData, SpriteShrinkError,
+    ChunkOptions, ChunkStorage, CompressOptions, DictionaryTraining, FileHeader,
+    Hashable, InputFile, ParsedSSMC, SSMCFormatData, SpriteShrinkError,
     chunk_files, decompress_chunk, parse_file_header, parse_format_data,
     parse_ssmc_prefix,
 };
@@ -70,7 +70,7 @@ fn build_archive<H: TestHash>(files: &[FileData], hash_type: u8, storage: ChunkS
     let options = CompressOptions {
         compression_level: COMPRESSION_LEVEL,
         dictionary_size: DICTIONARY_SIZE,
-        optimize_dictionary: false,
+        dictionary_training: DictionaryTraining::Fast,
         worker_threads: WORKER_COUNT,
         hash_type,
     };

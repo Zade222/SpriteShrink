@@ -44,7 +44,8 @@ use criterion::{
 };
 use sprite_shrink::{
     HASH_TYPE_XXH3_64,
-    ChunkOptions, ChunkStorage, CompressOptions, InputFile, SpriteShrinkError,
+    ChunkOptions, ChunkStorage, CompressOptions, DictionaryTraining, InputFile,
+    SpriteShrinkError,
     chunk_files,
     ffi::{
         SsCallbackStatus, SsStatus, SsmcArchive, SsmcFileReader,
@@ -158,7 +159,7 @@ fn build_archive(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     let options = CompressOptions {
         compression_level: 19,
         dictionary_size: 16 * 1024,
-        optimize_dictionary: false,
+        dictionary_training: DictionaryTraining::Fast,
         worker_threads: 0,
         hash_type: HASH_TYPE_XXH3_64,
     };

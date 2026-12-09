@@ -18,8 +18,8 @@ use std::{
 use bitcode::Encode;
 use serde::Serialize;
 use sprite_shrink::{
-    ChunkOptions, ChunkStorage, CompressOptions, HashType, Hashable, InputFile,
-    SpriteShrinkError,
+    ChunkOptions, ChunkStorage, CompressOptions, DictionaryTraining, HashType,
+    Hashable, InputFile, SpriteShrinkError,
     chunk_files,
 };
 use tempfile::tempfile_in;
@@ -129,6 +129,7 @@ where
 
     let mut window_size = args.window.map_or(2 * 1024, |size| size.as_u64());
     let mut dictionary_size = args.dictionary.map_or(16 * 1024, |size| size.as_u64());
+    let training = DictionaryTraining::from(args.dictionary_training);
 
     if args.auto_tune && args.window.is_none() {
         window_size = auto_tune_win(args, |window_size| {
@@ -186,7 +187,7 @@ where
         CompressOptions {
             compression_level: level,
             dictionary_size,
-            optimize_dictionary: args.optimize_dictionary,
+            dictionary_training: training,
             worker_threads: threads,
             hash_type: hash_type.id(),
         },

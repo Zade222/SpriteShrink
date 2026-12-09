@@ -16,7 +16,7 @@ use sprite_shrink::{MAX_WINDOW_SIZE, MIN_WINDOW_SIZE};
 
 
 use crate::{
-    cli_types::SpriteShrinkConfig,
+    cli_types::{SpriteShrinkConfig, TrainingLevel},
     error_handling::CliError,
     storage_io::archive_path,
 };
@@ -176,21 +176,22 @@ pub struct Args {
 
     #[arg(
         long,
+        value_name = "LEVEL",
+        value_enum,
+        hide_possible_values = true,
         help_heading = "Tuning Parameters",
-        default_value_t = false,
-        help = "When generating dictionary for compression,\noptimize the \
-        dictionary for better\ncompression.\n\
-        Considered experimental and unstable due to\n\
-        unpredictable amount of memory it can\n\
-        consume.\n\
-        NOT recommended for large files as it can\n\
-        be very slow and can cause the application\n\
-        to consume a significant amount of memory\n\
-        even with the low-memory flag.\n\
-        To avoid system instability, do not use\n\
-        with a large input data set."
+        default_value_t = TrainingLevel::Fast,
+        help = "How the compression dictionary is trained.\n\
+        fast: on a sample of the data sized to the\n\
+        dictionary. Quick, and uses little memory.\n\
+        full: on all of the data. Slower, and holds a\n\
+        copy of it in memory. Can be slightly smaller\n\
+        with large dictionaries.\n\
+        optimize: zstd's optimizing trainer on the\n\
+        sample. The smallest archives, about eight\n\
+        times slower than fast."
     )]
-    pub optimize_dictionary: bool,
+    pub dictionary_training: TrainingLevel,
 
     //Behavior and Output Control
 
@@ -518,8 +519,8 @@ pub fn merge_config_and_args (
     if !arg_was_present("autotune_timeout") {
         args.autotune_timeout = Some(config.autotune_timeout);
     }
-    if !arg_was_present("optimize_dictionary") {
-        args.optimize_dictionary = config.optimize_dictionary;
+    if !arg_was_present("dictionary_training") {
+        args.dictionary_training = config.dictionary_training;
     }
     if !arg_was_present("threads") {
         args.threads = Some(config.threads);
@@ -575,7 +576,7 @@ mod tests {
             hash_bit_length: 128,
             auto_tune: false,
             autotune_timeout: 30,
-            optimize_dictionary: true,
+            dictionary_training: TrainingLevel::Optimize,
             threads: 3,
             low_memory: true,
             json_output: true,
@@ -594,7 +595,7 @@ mod tests {
         assert_eq!(merged.dictionary, Some(ByteSize::kb(32)));
         assert_eq!(merged.hash_bit_length, Some(128));
         assert_eq!(merged.autotune_timeout, Some(30));
-        assert!(merged.optimize_dictionary);
+        assert_eq!(merged.dictionary_training, TrainingLevel::Optimize);
         assert_eq!(merged.threads, Some(3));
         assert!(merged.low_memory);
         assert!(merged.quiet);
@@ -606,7 +607,7 @@ mod tests {
         // flag is told apart from its default by where it came from.
         let (args, matches) = parse(&[
             "-i", "in", "-c", "19", "-w", "8kb", "-d", "64kb", "-b", "64",
-            "--autotune-timeout", "5", "-t", "2",
+            "--autotune-timeout", "5", "-t", "2", "--dictionary-training", "full",
         ]);
         let merged = merge_config_and_args(&config(), args, &matches);
 
@@ -615,14 +616,14 @@ mod tests {
         assert_eq!(merged.dictionary, Some(ByteSize::kb(64)));
         assert_eq!(merged.hash_bit_length, Some(64));
         assert_eq!(merged.autotune_timeout, Some(5));
+        assert_eq!(merged.dictionary_training, TrainingLevel::Full);
         assert_eq!(merged.threads, Some(2));
     }
 
     #[test]
     fn bool_flags_given_turn_on_what_the_config_turns_off() {
         let (args, matches) = parse(&[
-            "-i", "in", "--auto-tune", "--optimize-dictionary",
-            "--low-memory", "-q",
+            "-i", "in", "--auto-tune", "--low-memory", "-q",
         ]);
         let merged = merge_config_and_args(
             &SpriteShrinkConfig::default(),
@@ -631,7 +632,6 @@ mod tests {
         );
 
         assert!(merged.auto_tune);
-        assert!(merged.optimize_dictionary);
         assert!(merged.low_memory);
         assert!(merged.quiet);
     }
