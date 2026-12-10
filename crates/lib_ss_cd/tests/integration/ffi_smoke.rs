@@ -16,7 +16,7 @@ use std::{
     ptr,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicI32, AtomicUsize, Ordering},
+        atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -24,7 +24,7 @@ use bitcode::Encode;
 use sprite_shrink::{
     HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_DICTIONARY_SIZE,
     ChunkLocation, ChunkOptions, ChunkStorage, CompressOptions,
-    CompressionResult, DictionaryTraining, Hashable,
+    CompressionResult, DictionaryTraining, FileHeader, Hashable, parse_file_header,
     ffi::{
         SS_DICTIONARY_FAST, SS_DICTIONARY_FULL, SS_STORAGE_MEMORY,
         SS_STORAGE_SOURCE,
@@ -34,9 +34,9 @@ use sprite_shrink::{
 use sprite_shrink_cd::{
     NO_COLLECTION,
     ContentBlock, DiscArea, DiscFile, DiscIndex, DiscInput, DiscManifest,
-    DiscTrack, RleSectorMap, SSMDPrefix, SSMDTocEntry, SectorType,
+    DiscTrack, RleSectorMap, SSMDFormatData, SSMDPrefix, SSMDTocEntry, SectorType,
     SpriteShrinkCDError, TrackSession, TrackType,
-    build_ssmd_prefix, chunk_discs, compress_audio_block,
+    build_ssmd_prefix, chunk_discs, compress_audio_block, decode_ssmd_format_data,
     decompress_flac_block, parse_cue_sheet, rebuild_sector_bitwise,
     generate_cue_string,
     generate_split_cue_string,
@@ -215,6 +215,8 @@ fn the_stored_audio_block_holds_the_image() {
 struct Reader {
     bytes: Vec<u8>,
     reads: AtomicUsize,
+    /// The end of the furthest read so far.
+    furthest: AtomicU64,
     fail_at: usize,
     fail_with: AtomicI32,
 }
@@ -228,6 +230,7 @@ impl Reader {
         Self {
             bytes,
             reads: AtomicUsize::new(0),
+            furthest: AtomicU64::new(0),
             fail_at,
             fail_with: AtomicI32::new(status),
         }
@@ -250,6 +253,7 @@ unsafe extern "C" fn read_bytes(
     if reader.reads.fetch_add(1, Ordering::Relaxed) >= reader.fail_at {
         return reader.fail_with.load(Ordering::Relaxed);
     }
+    reader.furthest.fetch_max(offset + length as u64, Ordering::Relaxed);
     let start = usize::try_from(offset).unwrap();
     let Some(bytes) = reader.bytes.get(start..start + length) else {
         return SsCallbackStatus::Error as i32;
@@ -760,6 +764,31 @@ fn a_failing_or_cancelling_callback_stops_the_write_with_its_status() {
         assert_eq!(write(&archive, PLAIN, false, &Writer::default()), expected);
         assert_eq!(archive.disc_reader(PLAIN).unwrap().read(0, 1), Err(expected));
     }
+}
+
+/*Opening read the archive up to `audio_data.offset`, which nothing checks
+is right after the metadata: a damaged one could load the whole archive.*/
+#[test]
+fn opening_reads_only_the_metadata_even_with_a_gap_before_the_audio() {
+    const GAP: usize = 64 * 1024;
+    let built = build::<u64>(HASH_TYPE_XXH3_64);
+    let mut bytes = built.bytes[..built.prefix_len].to_vec();
+    bytes.resize(built.prefix_len + GAP, 0);
+    bytes.extend_from_slice(&built.bytes[built.prefix_len..]);
+
+    let header = parse_file_header(&bytes[..FileHeader::HEADER_SIZE as usize]).unwrap();
+    let start = header.format_data_offset as usize;
+    let end = start + usize::try_from(SSMDFormatData::SIZE).unwrap();
+    let mut format_data = decode_ssmd_format_data(&bytes[start..end]).unwrap();
+    format_data.audio_data.offset += GAP as u64;
+    format_data.data_offset += GAP as u64;
+    bytes[start..end].copy_from_slice(&format_data.to_le_bytes());
+
+    let reader = Reader::new(bytes.clone());
+    let archive = open(Open::Reader, &bytes, &reader).unwrap();
+    assert_eq!(reader.furthest.load(Ordering::Relaxed), built.prefix_len as u64);
+    // The audio is still found past the gap.
+    assert_eq!(archive.disc_reader(PLAIN).unwrap().read(0, 1).unwrap(), image()[..SECTOR]);
 }
 
 #[test]

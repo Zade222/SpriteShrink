@@ -106,9 +106,11 @@ fn build_ssmc_prefix_length_equals_metadata_prefix_end() {
         let prefix =
             build_ssmc_prefix(&toc, &manifests, &comp, HASH_TYPE_XXH3_64)
                 .unwrap();
-        let (_, format_data) = read_layout(&prefix);
+        let (header, format_data) = read_layout(&prefix);
 
         assert_eq!(prefix.len() as u64, format_data.metadata_prefix_end());
+        // Readers load this far; the writer leaves no gap before the data.
+        assert_eq!(format_data.metadata_end(&header), Some(prefix.len() as u64));
     }
 }
 

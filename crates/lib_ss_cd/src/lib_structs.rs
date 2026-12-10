@@ -812,6 +812,40 @@ impl SSMDFormatData {
         self.audio_data.offset
     }
 
+    /// How much of the archive a reader loads to open it: the furthest end
+    /// of the sections [`parse_ssmd_prefix`] reads (the header, the table
+    /// of contents `header` records, the format data, the disc manifest,
+    /// the dictionary, the chunk, audio and exception indexes, the
+    /// subheader table and the exception data). `None` if a section's end
+    /// doesn't fit in a `u64`.
+    ///
+    /// The writer puts the audio straight after these, so this equals
+    /// [`Self::metadata_prefix_end`] for an archive it wrote. Readers use
+    /// this instead because nothing checks that `audio_data.offset` follows
+    /// the metadata: a damaged one could make a reader load the whole
+    /// archive. The sections' own lengths aren't capped here, so a damaged
+    /// length can still make this as large as the archive.
+    ///
+    /// [`parse_ssmd_prefix`]: crate::parse_ssmd_prefix
+    #[must_use]
+    pub fn metadata_end(&self, header: &FileHeader) -> Option<u64> {
+        FileRegion::furthest_end(&[
+            FileRegion { offset: 0, length: FileHeader::HEADER_SIZE.into() },
+            FileRegion {
+                offset: header.enc_toc_offset.into(),
+                length: header.enc_toc_length.into(),
+            },
+            FileRegion { offset: header.format_data_offset.into(), length: Self::SIZE },
+            self.enc_disc_manifest,
+            self.data_dictionary,
+            self.enc_chunk_index,
+            self.enc_audio_index,
+            self.enc_excep_index,
+            self.subheader_table,
+            self.exception_data,
+        ])
+    }
+
     /// Returns the format data as it's stored in an archive, with every
     /// integer little-endian whatever the host's byte order.
     #[must_use]

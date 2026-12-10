@@ -382,21 +382,10 @@ fn read_prefix(source: &Source, archive_size: u64) -> Result<Vec<u8>, SsStatus> 
         header.format_data_offset.into(),
         SSMCFormatData::SIZE,
     )?)?;
-    /*Read only as far as the metadata goes. `data_offset` is where the
-    stored data starts, which nothing checks is near the metadata's end, so
-    a damaged one could otherwise read the whole archive into memory. A
-    region that doesn't end in a u64 is left for the parser to refuse.*/
-    let regions = [
-        (u64::from(header.enc_toc_offset), u64::from(header.enc_toc_length)),
-        (u64::from(header.format_data_offset), SSMCFormatData::SIZE),
-        (format_data.enc_manifest.offset, format_data.enc_manifest.length),
-        (format_data.data_dictionary.offset, format_data.data_dictionary.length),
-        (format_data.enc_chunk_index.offset, format_data.enc_chunk_index.length),
-    ];
-    let end = regions.into_iter()
-        .map(|(offset, length)| offset.checked_add(length))
-        .try_fold(0, |end, region_end| region_end.map(|region_end| end.max(region_end)))
-        .ok_or(SsStatus::InvalidArchive)?;
+    /*Read only as far as the metadata goes, not to `data_offset`, which
+    nothing checks. A damaged section length can still make this read up to
+    `archive_size`.*/
+    let end = format_data.metadata_end(&header).ok_or(SsStatus::InvalidArchive)?;
     read(0, end)
 }
 

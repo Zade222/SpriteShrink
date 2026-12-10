@@ -396,7 +396,8 @@ pub unsafe extern "C" fn ssmd_archive_open_reader(
 }
 
 /// Reads the archive's metadata prefix through `source`: the header, then
-/// the format data it points to, then everything before the audio data.
+/// the format data it points to, then everything up to the end of the last
+/// metadata section.
 fn read_prefix(source: &Source, archive_size: u64) -> Result<Vec<u8>, SsStatus> {
     let read = |offset: u64, length: u64| {
         let end = offset.checked_add(length).ok_or(SsStatus::ArchiveTooLarge)?;
@@ -418,7 +419,11 @@ fn read_prefix(source: &Source, archive_size: u64) -> Result<Vec<u8>, SsStatus> 
         header.format_data_offset.into(),
         SSMDFormatData::SIZE,
     )?)?;
-    read(0, format_data.metadata_prefix_end())
+    /*Read only as far as the metadata goes, not to `audio_data.offset`,
+    which nothing checks. A damaged section length can still make this read
+    up to `archive_size`.*/
+    let end = format_data.metadata_end(&header).ok_or(SsStatus::InvalidArchive)?;
+    read(0, end)
 }
 
 /// Frees an archive. A null `archive` is ignored.
