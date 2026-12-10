@@ -8,7 +8,8 @@
 
 use std::{
     io,
-    path::PathBuf
+    ops::Range,
+    path::{Path, PathBuf}
 };
 
 use sprite_shrink::{
@@ -362,6 +363,38 @@ pub fn initiate_logging(
     }
 }
 
+/// The report for a configuration file at `path` that doesn't load:
+/// `message` is the parser's reason, and `span` the bytes of `contents`
+/// (the file, if it could be read) it points at. The line it's on is shown
+/// with a caret under the column. Printed to stderr before logging starts.
+pub fn config_error_report(
+    path: &Path,
+    contents: Option<&str>,
+    message: &str,
+    span: Option<Range<usize>>,
+) -> String {
+    let location = contents
+        .zip(span)
+        .and_then(|(contents, span)| {
+            let (line, col) = offset_to_line_col(contents, span.start);
+            /*`split` rather than `lines`, which drops the empty line after
+            a final newline: an error at the end of the file points there.*/
+            let text = contents.split('\n').nth(line.checked_sub(1)?)?;
+            let text = text.strip_suffix('\r').unwrap_or(text);
+            let caret = " ".repeat(col.saturating_sub(1));
+            Some(format!(
+                "Error is on line {line}, column {col}:\n\n  \
+                \x1b[93m{text}\x1b[0m\n  \x1b[91;1m{caret}^\x1b[0m\n"
+            ))
+        })
+        .unwrap_or_default();
+    format!(
+        "There's an issue with your configuration file.\nFile: {}\n{location}{}",
+        path.display(),
+        message.trim_end()
+    )
+}
+
 /// Converts a byte offset within a string slice to a 1-based line and column
 /// number.
 ///
@@ -445,5 +478,14 @@ mod tests {
     fn a_multibyte_character_is_one_column() {
         // `é` is 2 bytes, so `x` starts at byte 2.
         assert_eq!(offset_to_line_col("éx", 2), (1, 2));
+    }
+
+    #[test]
+    fn an_error_at_the_end_of_the_file_still_shows_its_line() {
+        let contents = "compression_level = [\n";
+        let len = contents.len();
+        let report =
+            config_error_report(Path::new("c.toml"), Some(contents), "unclosed", Some(len..len));
+        assert!(report.contains("Error is on line 2, column 1:"), "{report}");
     }
 }

@@ -41,15 +41,17 @@ mod auto_tune;
 mod cli_types;
 mod error_handling;
 use error_handling::{
-    CliError, initiate_logging, offset_to_line_col};
+    CliError, config_error_report, initiate_logging};
 mod progress;
 mod storage_io;
 use crate::{
     cli_types::SpriteShrinkConfig,
     modes::compress_modes::run_optical_compression,
     storage_io::{
-    entry_name, cleanup_old_logs, disc_title, duplicate_names,
-    files_from_dirs, load_config, organize_paths, parent_dir
+        LoadedConfig,
+        entry_name, cleanup_old_logs, disc_title, duplicate_names,
+        files_from_dirs, load_config, organize_paths, parent_dir,
+        config_path, unknown_key_warnings,
     }
 };
 mod utils;
@@ -361,45 +363,23 @@ fn main() -> Result<ExitCode, CliError>{
     let args = Args::from_arg_matches(&matches)?;
 
     //Load config from disk if the ignore_config flag isn't provided.
-    let file_cfg = if args.ignore_config {
+    let (file_cfg, config_warnings) = if args.ignore_config {
         debug!("Ignoring config.");
-        SpriteShrinkConfig::default()
+        (SpriteShrinkConfig::default(), Vec::new())
     } else {
-        match load_config() {
-            Ok(cfg) => cfg,
-            Err(CliError::ConfigError(confy::ConfyError::BadTomlData(e))) =>{
-                /*Due to the logger not being initialized yet, just return the
-                error.*/
-                eprintln!("There's an issue with your configuration file.");
-
-                if let Ok(path) = confy::get_configuration_file_path(
-                    "spriteshrink",
-                    "spriteshrink-config"
-                ) {
-                    eprintln!("File: {}", path.display());
-
-                    if let Some(span) = e.span() &&
-                        let Ok(contents) = fs::read_to_string(&path) {
-                            let (line, col) = offset_to_line_col(
-                                &contents,
-                                span.start
-                            );
-
-                            eprintln!("Error is on line {}, column {}:",
-                                line, col
-                            );
-
-                            if let Some(line_content) = contents
-                            .lines()
-                            .nth(line - 1) {
-                                eprint!("\n  \x1b[93m{}\x1b[0m\n", line_content);
-                                eprintln!("  \x1b[91;1m{}^\x1b[0m", " "
-                                    .repeat(col.saturating_sub(1))
-                                );
-                            }
-                    }
-                }
-                std::process::exit(1);
+        let path = config_path()?;
+        match load_config(&path) {
+            Ok(LoadedConfig { config, unknown_keys }) => {
+                (config, unknown_key_warnings(&path, &unknown_keys))
+            }
+            Err(CliError::ConfigError(confy::ConfyError::BadTomlData(e))) => {
+                //The logger isn't started yet, so this goes straight to stderr.
+                let contents = fs::read_to_string(&path).ok();
+                eprintln!(
+                    "{}",
+                    config_error_report(&path, contents.as_deref(), e.message(), e.span())
+                );
+                return Ok(ExitCode::FAILURE);
             }
             Err(e) => {
                 /*Due to the logger not being initialized yet, just return the
@@ -425,6 +405,15 @@ fn main() -> Result<ExitCode, CliError>{
         final_args.quiet,
         &log_level
     )?;
+
+    /*Unknown keys were found before logging started. They go to stderr,
+    not through the logger, whose console output is stdout: `--metadata`
+    and `--list` print JSON there that must parse.*/
+    if !final_args.quiet {
+        for warning in &config_warnings {
+            eprintln!("{warning}");
+        }
+    }
 
     //Cleanup old log files according to retention policy.
     if let Err(e) = cleanup_old_logs(file_cfg.log_retention_days){
