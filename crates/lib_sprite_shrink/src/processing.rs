@@ -114,6 +114,11 @@ pub const MAX_DICTIONARY_SIZE: u64 = 4_294_967_296;
 
 const _: () = assert!(MAX_DICTIONARY_SIZE == MAX_SAMPLES_SIZE);
 
+/// The smallest dictionary size, in bytes, that zstd trains a dictionary
+/// of (`ZDICT_DICTSIZE_MIN`). Below it, compressing reads no samples and
+/// builds the archive without a dictionary, so 0 asks for none.
+pub const MIN_DICTIONARY_SIZE: u64 = 256;
+
 /// The fewest sample bytes [`DictionaryTraining::Fast`] and
 /// [`DictionaryTraining::Optimize`] train on, unless there's less unique
 /// data than this, when all of it is used.
@@ -149,8 +154,12 @@ pub enum DictionaryTraining {
 
 impl DictionaryTraining {
     /// The most sample bytes this level trains a dictionary of
-    /// `dictionary_size` bytes on.
+    /// `dictionary_size` bytes on: none below [`MIN_DICTIONARY_SIZE`],
+    /// where zstd can't train one.
     pub(crate) fn sample_limit(self, dictionary_size: u64) -> u64 {
+        if dictionary_size < MIN_DICTIONARY_SIZE {
+            return 0;
+        }
         match self {
             Self::Full => MAX_SAMPLES_SIZE,
             Self::Fast | Self::Optimize => dictionary_size
@@ -587,7 +596,7 @@ where
     /// sizes; level 7 ranks sizes much as higher levels do, for less time.
     /// If no dictionary can be trained, as with too little distinct data,
     /// the chunks are compressed without one, as `ArchiveBuilder::build`
-    /// does.
+    /// does. Below [`MIN_DICTIONARY_SIZE`], no samples are read.
     ///
     /// `get_chunk_data` returns the chunks for a list of hashes, in that
     /// order. It's called from several threads at once.
@@ -683,11 +692,16 @@ where
     F: Fn(&[H]) -> Result<Vec<Vec<u8>>, E> + Send + Sync + 'static,
     H: Copy + Debug + Eq + Encode + Hash + Send + Sync + 'static,
 {
-    let dictionary = zstd::dict::from_continuous(
-        samples,
-        sample_sizes,
-        dictionary_size, //Max dictionary size in bytes
-        ).unwrap_or_default();
+    //No samples: the size is under MIN_DICTIONARY_SIZE, or there's no data.
+    let dictionary = if samples.is_empty() {
+        Vec::new()
+    } else {
+        zstd::dict::from_continuous(
+            samples,
+            sample_sizes,
+            dictionary_size, //Max dictionary size in bytes
+        ).unwrap_or_default()
+    };
 
     //Add up the compressed sizes instead of storing the data.
     let mut compressed_size = 0_u64;
@@ -1177,6 +1191,15 @@ mod tests {
             assert_eq!(training.sample_limit(MAX_DICTIONARY_SIZE), MAX_SAMPLES_SIZE);
         }
         assert_eq!(DictionaryTraining::Full.sample_limit(16 * 1024), MAX_SAMPLES_SIZE);
+        // zstd can't train a dictionary this small, so nothing is sampled.
+        for training in [
+            DictionaryTraining::Fast,
+            DictionaryTraining::Optimize,
+            DictionaryTraining::Full,
+        ] {
+            assert_eq!(training.sample_limit(MIN_DICTIONARY_SIZE - 1), 0);
+            assert_ne!(training.sample_limit(MIN_DICTIONARY_SIZE), 0);
+        }
     }
 
     #[test]

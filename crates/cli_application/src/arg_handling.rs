@@ -12,7 +12,8 @@ use std::{
 
 use bytesize::ByteSize;
 use clap::{ArgMatches, Parser, parser::ValueSource};
-use sprite_shrink::{MAX_WINDOW_SIZE, MIN_WINDOW_SIZE};
+use sprite_shrink::{MAX_WINDOW_SIZE, MIN_DICTIONARY_SIZE, MIN_WINDOW_SIZE};
+use tracing::warn;
 
 
 use crate::{
@@ -444,6 +445,10 @@ pub fn validate_args(
         {
             return Err(CliError::InvalidWindowSize(window.as_u64()));
         }
+
+        if let Some(warning) = dictionary_size_warning(args.dictionary) {
+            warn!("{warning}");
+        }
     }
 
     //Check for existence of input paths
@@ -469,6 +474,21 @@ pub fn validate_args(
     }
 
     Ok(())
+}
+
+/// The warning for a dictionary size too small for zstd to train, 1 to
+/// 255 bytes, which is likely a missing unit (`-d 100` for `-d 100kb`).
+/// The archive is still built, without a dictionary. 0 asks for no
+/// dictionary, so it gets no warning.
+fn dictionary_size_warning(dictionary: Option<ByteSize>) -> Option<String> {
+    let size = dictionary?.as_u64();
+    (size != 0 && size < MIN_DICTIONARY_SIZE).then(|| {
+        format!(
+            "Dictionary size {size} B is under zstd's minimum of \
+            {MIN_DICTIONARY_SIZE} B, so the archive will be built without a \
+            dictionary. Use -d 0 if that's what you want."
+        )
+    })
 }
 
 /// Merges settings from a configuration file with command-line arguments.
@@ -834,5 +854,15 @@ mod tests {
             );
             assert!(result.is_err(), "{flags:?} parsed");
         }
+    }
+
+    #[test]
+    fn only_a_dictionary_size_from_1_to_255_bytes_is_warned_about() {
+        let warned = |size| dictionary_size_warning(Some(ByteSize::b(size))).is_some();
+        assert!(!warned(0));
+        assert!(warned(1));
+        assert!(warned(MIN_DICTIONARY_SIZE - 1));
+        assert!(!warned(MIN_DICTIONARY_SIZE));
+        assert!(dictionary_size_warning(None).is_none());
     }
 }

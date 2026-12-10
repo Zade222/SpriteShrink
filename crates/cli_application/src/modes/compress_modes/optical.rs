@@ -285,7 +285,7 @@ where
         progress,
     )?;
     compression_progress.finish();
-    super::note_if_no_dictionary(compressed.dictionary_size);
+    super::note_if_no_dictionary(dictionary_size, compressed.dictionary_size);
 
     /*Everything is written once compress returns. into_inner flushes and
     returns any error, which a drop would discard.*/

@@ -88,7 +88,8 @@ pub struct ChunkOptions {
 /// # Fields
 ///
 /// * `compression_level`: The Zstandard level, 1 to 22.
-/// * `dictionary_size`: The largest dictionary to train, in bytes.
+/// * `dictionary_size`: The largest dictionary to train, in bytes. Under
+///   [`MIN_DICTIONARY_SIZE`](crate::MIN_DICTIONARY_SIZE), none is trained.
 /// * `dictionary_training`: How the dictionary is trained: on how much of
 ///   the unique data, and with which zstd trainer.
 /// * `worker_threads`: Threads compressing chunks. `0` uses the available
@@ -127,8 +128,9 @@ const VERIFY_BATCH: usize = 256;
 ///
 /// * `prefix`: Every byte of the archive before the compressed data.
 /// * `dictionary_size`: The trained dictionary's size in bytes, which is 0
-///   when the input had too little distinct data to train one and the
-///   chunks were compressed without one.
+///   when the chunks were compressed without one: the size asked for was
+///   under [`MIN_DICTIONARY_SIZE`](crate::MIN_DICTIONARY_SIZE), or the
+///   input had too little distinct data to train one.
 #[derive(Clone, Debug)]
 pub struct CompressedArchive {
     pub prefix: Vec<u8>,

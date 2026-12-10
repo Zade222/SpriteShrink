@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::AtomicBool};
 
-use sprite_shrink::{ChunkStorage, HashType};
+use sprite_shrink::{ChunkStorage, HashType, MIN_DICTIONARY_SIZE};
 use tracing::info;
 
 use crate::arg_handling::Args;
@@ -47,11 +47,20 @@ fn tune_window<T>(
 }
 
 /// Tells the user when the archive was built without a compression
-/// dictionary. The library skips the dictionary when it can't train one,
-/// which happens when the input has too little distinct data, such as a
+/// dictionary: `trained_size` is 0. The library skips the dictionary when
+/// `requested_size` is under [`MIN_DICTIONARY_SIZE`], or when it can't
+/// train one because the input has too little distinct data, such as a
 /// single small ROM.
-fn note_if_no_dictionary(dictionary_size: u64) {
-    if dictionary_size == 0 {
+fn note_if_no_dictionary(requested_size: u64, trained_size: u64) {
+    if trained_size != 0 {
+        return;
+    }
+    if requested_size < MIN_DICTIONARY_SIZE {
+        info!(
+            "Note: the archive was built without a compression dictionary, \
+            since the dictionary size is under {MIN_DICTIONARY_SIZE} B."
+        );
+    } else {
         info!(
             "Note: the input has too little distinct data to train a \
             compression dictionary, so the archive was built without one."

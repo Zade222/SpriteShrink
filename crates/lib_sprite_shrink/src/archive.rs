@@ -1012,7 +1012,9 @@ where
 
     /// Sets the target size for the compression dictionary in bytes, at most
     /// [`MAX_DICTIONARY_SIZE`](crate::MAX_DICTIONARY_SIZE); `build` refuses
-    /// a larger one.
+    /// a larger one. Below
+    /// [`MIN_DICTIONARY_SIZE`](crate::MIN_DICTIONARY_SIZE), 0 included, the
+    /// archive is built without a dictionary and no samples are read.
     ///
     /// The default value is `16384` (16 KiB).
     pub fn dictionary_size(&mut self, size: u64) -> &mut Self {
@@ -1123,14 +1125,18 @@ where
             &get_chunk_data
         )?;
 
-        /*Make dictionary from sorted data. Training fails when there's too
-        little distinct data, such as an archive of one small file: zstd's
-        trainers need at least seven unique chunks. A dictionary only makes
+        /*Make dictionary from sorted data. No samples means the size is
+        under MIN_DICTIONARY_SIZE (or there's no data), so there's nothing
+        to train. Training fails when there's too little distinct data,
+        such as an archive of one small file: zstd's trainers need at least
+        seven unique chunks. A dictionary only makes
         the output smaller, and on that little data it costs more bytes
         than it saves, so the archive is built without one instead. An
         empty dictionary is stored with length 0, and zstd treats it as no
         dictionary when compressing and decompressing.*/
-        let dictionary = if dictionary_training == DictionaryTraining::Optimize {
+        let dictionary = if samples_for_dict.is_empty() {
+            None
+        } else if dictionary_training == DictionaryTraining::Optimize {
             gen_zstd_opt_dict(
                 &samples_for_dict,
                 &sample_sizes,
@@ -2553,6 +2559,39 @@ mod tests {
 
         assert_round_trips(&built, &chunks);
         assert_ne!(built.result.unwrap().dictionary.len(), 0);
+    }
+
+    #[test]
+    fn a_dictionary_under_the_minimum_reads_no_samples() {
+        // Training would fail, yet the build first read a 16 MiB sample
+        // (4 GiB for `Full`) for it.
+        let (hashes, chunks, total_size) = builder_input(300);
+        let fetched = Arc::new(AtomicUsize::new(0));
+        let read = {
+            let fetched = Arc::clone(&fetched);
+            let read = read_from(chunks.clone());
+            move |hashes: &[u64]| {
+                fetched.fetch_add(hashes.len(), AtomicOrdering::Relaxed);
+                read(hashes)
+            }
+        };
+        let mut writes = Vec::new();
+        let mut builder = ArchiveBuilder::new(
+            &hashes,
+            total_size,
+            read,
+            |data: &[u8]| -> Result<(), SpriteShrinkError> {
+                writes.push(data.to_vec());
+                Ok(())
+            },
+        );
+        builder.dictionary_size(0).worker_threads(4);
+        let built = Built { result: builder.build(), writes, progress: Vec::new() };
+
+        assert_round_trips(&built, &chunks);
+        assert_eq!(built.result.unwrap().dictionary_size, 0);
+        // Each chunk was read once, to compress it.
+        assert_eq!(fetched.load(AtomicOrdering::Relaxed), hashes.len());
     }
 
     #[test]
