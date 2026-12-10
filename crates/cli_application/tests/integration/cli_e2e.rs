@@ -542,6 +542,53 @@ fn rejected_arguments_exit_with_failure() {
     }
 }
 
+/*The report used to name a lowercase file the config isn't in, so on a
+case-sensitive file system it couldn't show the line, and it never showed
+the parser's reason. Linux only: Windows ignores XDG_CONFIG_HOME, so the
+test would read the account's own config.*/
+#[cfg(target_os = "linux")]
+#[test]
+fn a_config_value_of_the_wrong_type_is_shown_with_its_line_and_reason() {
+    let tmp = TempDir::new().unwrap();
+    let input_dir = two_roms(tmp.path());
+    let config_dir = tmp.path().join("config/spriteshrink");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(config_dir.join("SpriteShrink-config.toml"), "compression_level = \"high\"\n")
+        .unwrap();
+
+    let output = output_with_config_in(tmp.path(), &[
+        "-i", input_dir.to_str().unwrap(),
+        "-o", tmp.path().join("out.ssmc").to_str().unwrap(),
+    ]);
+
+    assert!(reported_error(&output));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for expected in ["line 1, column 21", "compression_level = \"high\"", "expected u8"] {
+        assert!(stderr.contains(expected), "no {expected:?} in:\n{stderr}");
+    }
+}
+
+/*The warning for an unknown key went through the logger, whose console
+output is stdout, ahead of the JSON. Linux only, as above.*/
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unknown_config_key_is_warned_about_on_stderr() {
+    let tmp = TempDir::new().unwrap();
+    let config_dir = tmp.path().join("config/spriteshrink");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(config_dir.join("SpriteShrink-config.toml"), "compresion_level = 5\n").unwrap();
+    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/compat/v2/roms.ssmc");
+    let metadata = ["-i", archive.to_str().unwrap(), "-m"];
+
+    let output = output_with_config_in(tmp.path(), &metadata);
+
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), stdout_of(&metadata));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unknown setting \"compresion_level\""), "stderr:\n{stderr}");
+}
+
 /// `-o` gets the archive's extension appended unless it already ends in
 /// it, and a bare name is written to the current folder without `-f`.
 #[test]

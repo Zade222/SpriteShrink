@@ -669,59 +669,120 @@ pub fn write_archive(
     })
 }
 
-/// Loads the application configuration from a file, creating a default one if
-/// needed.
-///
-/// This function orchestrates the loading of the `SpriteShrinkConfig` struct.
-/// It first determines the appropriate, platform-specific path for the
-/// configuration file using the `confy` crate.
-///
-/// If the configuration file does not exist at that path, it will create the
-/// necessary parent directories and write a default, well-commented
-/// configuration file to help the user get started.
-///
-/// It then proceeds to load and parse the TOML configuration file into a
-/// `SpriteShrinkConfig` instance.
-///
-/// # Returns
-///
-/// A `Result` which is:
-/// - `Ok(SpriteShrinkConfig)` containing the loaded application settings.
-/// - `Err(CliError)` if any part of the process fails.
+/// The configuration file's path, in the platform's config folder.
 ///
 /// # Errors
 ///
-/// This function will return an error in the following situations:
-/// - The configuration directory cannot be created due to permissions issues.
-/// - The default configuration file cannot be written to disk.
-/// - The existing configuration file is malformed (invalid TOML) and cannot
-///   be parsed.
-/// - A general I/O error occurs during file reading or writing.
-pub fn load_config() -> Result<SpriteShrinkConfig, CliError> {
-    //Set app name to be reused.
-    let app_name = &APPIDENTIFIER.application;
+/// `CliError::ConfigError` if the platform has no config folder.
+pub fn config_path() -> Result<PathBuf, CliError> {
+    Ok(confy::get_configuration_file_path(
+        APPIDENTIFIER.application,
+        APPIDENTIFIER.config_name,
+    )?)
+}
 
-    //Get the confy config_path for where the config will be stored.
-    let config_path = confy::get_configuration_file_path(
-        app_name,
-        APPIDENTIFIER.config_name)?;
+/// The configuration file's settings, with the keys in it that no
+/// setting has, from [`load_config`].
+pub struct LoadedConfig {
+    pub config: SpriteShrinkConfig,
+    /// Keys the file sets that aren't settings, such as a misspelt or a
+    /// removed one. Their values are ignored.
+    pub unknown_keys: Vec<String>,
+}
 
-    /*Check if the config exists.
-    If it does not create and fill that config with a default commented
-    config file.
-    If the config does, continue to loading it with confy.*/
-    if !config_path.exists() {
-        if let Some(parent) = config_path.parent() {
+/// Loads the configuration file at `path`, first writing the default,
+/// commented one there if there's none.
+///
+/// Settings the file leaves out take their defaults. Keys that aren't
+/// settings are ignored, and listed in the result so they can be reported.
+///
+/// # Errors
+///
+/// - The configuration folder can't be created, or the default file can't
+///   be written.
+/// - The file can't be read, or isn't valid TOML, or a setting has a value
+///   of the wrong type (`ConfyError::BadTomlData`).
+pub fn load_config(path: &Path) -> Result<LoadedConfig, CliError> {
+    if !path.exists() {
+        if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(config_path, DEFAULT_CONFIG_WITH_COMMENTS)?;
+        fs::write(path, DEFAULT_CONFIG_WITH_COMMENTS)?;
     }
 
-    //Load config from disk.
-    match confy::load(app_name, APPIDENTIFIER.config_name){
-        Ok(cfg) => Ok(cfg),
-        Err(e) => Err(CliError::from(e)),
+    let config = confy::load_path(path)?;
+    Ok(LoadedConfig { config, unknown_keys: unknown_config_keys(path)? })
+}
+
+/// A configuration value of any type, read and thrown away, for listing a
+/// file's keys without keeping their values.
+///
+/// It reads through `serde::de::IgnoredAny`, which accepts every value,
+/// including integers too large for `serde_json::Value`. `confy::load_path`
+/// also requires `Serialize`, because it writes the type's default when
+/// the file is missing; the default of a map of these is empty, so no value
+/// is ever written.
+struct AnyValue;
+
+impl<'de> serde::Deserialize<'de> for AnyValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        serde::de::IgnoredAny::deserialize(deserializer).map(|_| AnyValue)
     }
+}
+
+impl serde::Serialize for AnyValue {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_unit()
+    }
+}
+
+/// The top-level keys of the configuration file at `path` that aren't
+/// settings of [`SpriteShrinkConfig`], sorted.
+///
+/// The file is read a second time as a table of [`AnyValue`]s. The
+/// settings' names come from the struct itself, serialized, so they can't
+/// drift from it.
+///
+/// confy has no way to parse text already read, so the file is opened
+/// twice. If it's deleted between the two reads, confy writes an empty file
+/// in its place, which loads as the defaults; the first read has the same
+/// window, so this second one isn't guarded against.
+///
+/// # Errors
+///
+/// The file can't be read again. It has already parsed as a config, so it
+/// parses as a table.
+#[expect(
+    clippy::zero_sized_map_values,
+    reason = "a TOML table only reads into a map; its values are thrown away"
+)]
+fn unknown_config_keys(path: &Path) -> Result<Vec<String>, CliError> {
+    let file: BTreeMap<String, AnyValue> = confy::load_path(path)?;
+    let settings: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_value(serde_json::to_value(SpriteShrinkConfig::default())?)?;
+    Ok(file.into_keys().filter(|key| !settings.contains_key(key)).collect())
+}
+
+/// The most unknown keys named one by one; from one more, they're counted
+/// in a single line, so a file full of them can't flood the console or
+/// the logs.
+const MAX_NAMED_UNKNOWN_KEYS: usize = 4;
+
+/// The warnings for the configuration file at `path` setting
+/// `unknown_keys`: one line per key, or a single line with the count when
+/// there are more than [`MAX_NAMED_UNKNOWN_KEYS`].
+pub fn unknown_key_warnings(path: &Path, unknown_keys: &[String]) -> Vec<String> {
+    if unknown_keys.len() > MAX_NAMED_UNKNOWN_KEYS {
+        return vec![format!(
+            "Ignoring {} unknown settings in {}.",
+            unknown_keys.len(),
+            path.display()
+        )];
+    }
+    unknown_keys
+        .iter()
+        .map(|key| format!("Ignoring unknown setting {key:?} in {}.", path.display()))
+        .collect()
 }
 
 /// Manages log file retention by deleting old log files.
@@ -860,6 +921,37 @@ mod tests {
                 "the default config file has no {key}"
             );
         }
+    }
+
+    #[test]
+    fn keys_that_are_not_settings_are_reported() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("config.toml");
+        let file = format!(
+            "{DEFAULT_CONFIG_WITH_COMMENTS}\ncompresion_level = 5\n\
+            optimize_dictionary = 99999999999999999999\n"
+        );
+        fs::write(&path, file).unwrap();
+
+        assert_eq!(
+            unknown_config_keys(&path).unwrap(),
+            ["compresion_level", "optimize_dictionary"]
+        );
+    }
+
+    #[test]
+    fn more_than_four_unknown_keys_are_counted_in_one_warning() {
+        let path = Path::new("config.toml");
+        let keys: Vec<String> = (1..=5).map(|key| format!("key{key}")).collect();
+
+        let named = unknown_key_warnings(path, &keys[..4]);
+        assert_eq!(named.len(), 4);
+        assert!(named[3].contains("\"key4\""), "{named:?}");
+
+        assert_eq!(
+            unknown_key_warnings(path, &keys),
+            ["Ignoring 5 unknown settings in config.toml."]
+        );
     }
 
     /// A folder holding `a.bin`, `b.bin` and a subfolder with `c.bin`.

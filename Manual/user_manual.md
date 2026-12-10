@@ -316,13 +316,17 @@ The application will also automatically create a default configuration file for 
 
 #### Configuration File Location
 
-The configuration file is named spriteshrink-config.toml and is stored in a standard location depending on your operating system:
+The configuration file is named SpriteShrink-config.toml and is stored in a standard location depending on your operating system:
 
-* **Windows**: `C:\Users\<YourUser>\AppData\Roaming\spriteshrink\config\spriteshrink-config.toml`
-* **macOS**: `/Users/<YourUser>/Library/Application Support/spriteshrink/spriteshrink-config.toml`
-* **Linux**: `/home/<YourUser>/.config/spriteshrink/spriteshrink-config.toml`
+* **Windows**: `C:\Users\<YourUser>\AppData\Roaming\SpriteShrink\config\SpriteShrink-config.toml`
+* **macOS**: `/Users/<YourUser>/.config/spriteshrink/SpriteShrink-config.toml`
+* **Linux**: `/home/<YourUser>/.config/spriteshrink/SpriteShrink-config.toml`
+
+On macOS and Linux, if `XDG_CONFIG_HOME` is set, the folder is `$XDG_CONFIG_HOME/spriteshrink` instead.
 
 The configuration file uses the TOML format, which is designed to be easy to read and edit. Below is an example file showing all the available options with comments explaining what they do. You can edit this file to change SpriteShrink's default behavior.
+
+A setting the file leaves out takes its default. A key that isn't a setting, such as a misspelt name or one from an older version, is ignored, and SpriteShrink warns about it at the start of each run (with `--quiet`, it doesn't). If a setting has a value of the wrong type, such as `compression_level = "high"`, SpriteShrink stops before doing anything and shows the line, with a mark under the value and the reason.
 
 
 ```toml
