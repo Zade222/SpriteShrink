@@ -357,7 +357,7 @@ impl SsmcCompressor {
         level: i32,
         dictionary_size: u64,
         workers: usize,
-    ) -> Result<usize, SsStatus> {
+    ) -> Result<u64, SsStatus> {
         let chunked = self.chunked()?;
         self.clear_stop();
         let size = match chunked {
@@ -617,7 +617,7 @@ pub unsafe extern "C" fn ssmc_compressor_set_progress(
 }
 
 /// Splits every input into chunks and keeps each unique chunk, as
-/// `options` says, taking each file's SHA-512 for
+/// `options` says, taking each file's XXH3-128 hash for
 /// `ssmc_compressor_verify`. Each input is read once from start to end.
 ///
 /// It may be called again, for example with another window size; the
@@ -705,9 +705,12 @@ pub unsafe extern "C" fn ssmc_compressor_unique_size(
 /// each) or a dictionary size. It trains a dictionary on the sample
 /// `SS_DICTIONARY_FAST` takes, with zstd's default trainer, whatever level
 /// the archive will be compressed with, and compresses every chunk at
-/// `level`, capped at 7, keeping only the sizes. The sample is kept until
-/// `ssmc_compressor_compress` and reused by calls whose dictionary sizes
-/// give the same sample: every size up to 128 KiB takes the same 16 MiB.
+/// `level`, capped at 7, keeping only the sizes. The estimate is of the
+/// whole archive: the dictionary, the compressed chunks and the prefix
+/// (manifests and chunk index, which grow with the number of chunks). The
+/// sample is kept until `ssmc_compressor_compress` and reused by calls
+/// whose dictionary sizes give the same sample: every size up to 128 KiB
+/// takes the same 16 MiB.
 ///
 /// `worker_count` is how many threads compress, 0 for one per core.
 ///
@@ -729,7 +732,7 @@ pub unsafe extern "C" fn ssmc_compressor_unique_size(
 ///
 /// `compressor` must be a live compressor, not in use by another call,
 /// including one whose callback is making this call. `out_size` must be
-/// valid for writing one `size_t`.
+/// valid for writing one `uint64_t`.
 #[unsafe(no_mangle)]
 #[expect(
     clippy::double_must_use,
@@ -742,7 +745,7 @@ pub unsafe extern "C" fn ssmc_compressor_test_compression(
     level: i32,
     dictionary_size: u64,
     worker_count: usize,
-    out_size: *mut usize,
+    out_size: *mut u64,
 ) -> SsStatus {
     if out_size.is_null() {
         return SsStatus::NullArgument;
@@ -756,16 +759,16 @@ pub unsafe extern "C" fn ssmc_compressor_test_compression(
     let estimate = compressor.test_compression(level, dictionary_size, worker_count);
     status(estimate.map(|size| {
         // SAFETY: `out_size` is non-null (checked above), and the caller
-        // guarantees it's valid for writing one `usize`.
+        // guarantees it's valid for writing one `u64`.
         unsafe { out_size.write(size) };
     }))
 }
 
 /// Rebuilds every file from the unique chunks and checks it against the
-/// SHA-512 taken while it was chunked, on up to `worker_count` threads (0
-/// for one per core). Two different chunks with the same hash would make a
-/// file rebuild wrong; this stops that reaching the archive. It's
-/// optional, but recommended.
+/// XXH3-128 hash taken while it was chunked, on up to `worker_count`
+/// threads (0 for one per core). Two different chunks with the same hash
+/// would make a file rebuild wrong; this stops that reaching the archive.
+/// It's optional, but recommended.
 ///
 /// # Returns
 ///

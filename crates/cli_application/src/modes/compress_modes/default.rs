@@ -27,7 +27,7 @@ use tracing::{debug, info};
 
 use crate::{
     arg_handling::Args,
-    auto_tune::{auto_tune_dict, auto_tune_win},
+    auto_tune::{Search, auto_tune_dict},
     error_handling::CliError,
     progress::{
         CompressionProgress, byte_bar, compression_summary, shows_progress
@@ -38,13 +38,19 @@ use crate::{
     utils::{process_in_memory_check, set_priority},
 };
 
+/// The window size without `--window` or auto-tune, in bytes.
+const DEFAULT_WINDOW_SIZE: u64 = 2 * 1024;
+
+/// The dictionary size without `--dictionary` or auto-tune, in bytes.
+const DEFAULT_DICTIONARY_SIZE: u64 = 16 * 1024;
+
 /// Compresses `file_paths` into the archive at `final_output_path`.
 ///
 /// Each file is read once to chunk it. The unique chunks are kept in memory
 /// when the input fits, as the free-memory check decides; otherwise, or
 /// with `--low-memory`, only where each was found is kept, and chunks are
 /// read again from the inputs when they're needed. Every file is then
-/// rebuilt from the unique chunks and checked against its SHA-512 before
+/// rebuilt from the unique chunks and checked against its XXH3-128 hash before
 /// the chunks are compressed. With `--auto-tune`, window and dictionary
 /// sizes are tried first.
 ///
@@ -127,41 +133,52 @@ where
     let threads = args.threads.unwrap_or(0);
     let level = i32::from(args.compression_level);
 
-    let mut window_size = args.window.map_or(2 * 1024, |size| size.as_u64());
-    let mut dictionary_size = args.dictionary.map_or(16 * 1024, |size| size.as_u64());
+    let mut window_size = args.window.map_or(DEFAULT_WINDOW_SIZE, |size| size.as_u64());
+    let mut dictionary_size =
+        args.dictionary.map_or(DEFAULT_DICTIONARY_SIZE, |size| size.as_u64());
     let training = DictionaryTraining::from(args.dictionary_training);
 
+    let mut kept = None;
     if args.auto_tune && args.window.is_none() {
-        window_size = auto_tune_win(args, |window_size| {
+        let search = Search::default_window(DEFAULT_WINDOW_SIZE);
+        (window_size, kept) = super::tune_window(args, search, storage, |window_size| {
+            let options = ChunkOptions {
+                window_size,
+                worker_threads: threads,
+                storage: ChunkStorage::Source,
+            };
             let trial = chunk_files::<H, _, _, _, _>(
-                inputs.clone(),
-                read.clone(),
-                cancelled.clone(),
-                ChunkOptions { window_size, worker_threads: threads, storage },
-                |_| {},
+                inputs.clone(), read.clone(), cancelled.clone(), options, |_| {},
             )?;
-            Ok(trial.test_compression(level, 8192, threads)?)
+            Ok((trial.test_compression(level, dictionary_size, threads)?, trial))
         })?;
     }
 
-    let chunking_bar = byte_bar(
-        shows_progress(args),
-        input_data_size,
-        "Chunking files..."
-    );
-    let chunked = chunk_files::<H, _, _, _, _>(
-        inputs,
-        read,
-        cancelled,
-        ChunkOptions { window_size, worker_threads: threads, storage },
-        |bytes| chunking_bar.inc(bytes),
-    )?;
-    chunking_bar.finish_with_message("File chunking complete.");
+    let chunked = if let Some(trial) = kept {
+        trial
+    } else {
+        let chunking_bar = byte_bar(
+            shows_progress(args),
+            input_data_size,
+            "Chunking files..."
+        );
+        let chunked = chunk_files::<H, _, _, _, _>(
+            inputs,
+            read,
+            cancelled,
+            ChunkOptions { window_size, worker_threads: threads, storage },
+            |bytes| chunking_bar.inc(bytes),
+        )?;
+        chunking_bar.finish_with_message("File chunking complete.");
+        chunked
+    };
 
     if args.auto_tune && args.dictionary.is_none() {
-        dictionary_size = auto_tune_dict(args, |dictionary_size| {
-            Ok(chunked.test_compression(level, dictionary_size, threads)?)
-        })?;
+        dictionary_size = auto_tune_dict(
+            args,
+            Search::default_dictionary(DEFAULT_DICTIONARY_SIZE),
+            |dictionary_size| Ok(chunked.test_compression(level, dictionary_size, threads)?),
+        )?;
     }
 
     debug!("All files processed. Verifying data...");

@@ -53,7 +53,7 @@ The compression process follows a multi-stage pipeline to ensure maximum efficie
 
 1.  **Chunking**: Input files are broken down into variable-sized chunks using the **FastCDC** content-defined chunking algorithm. This method ensures that identical segments of data produce identical chunks, regardless of their position in a file.
 2.  **Deduplication**: Each chunk is hashed using **XXH3**, and only one copy of each unique chunk is kept. This significantly reduces redundancy across multiple files.
-3.  **Verification**: Each file is rebuilt from the unique chunks and checked against a **SHA-512** hash of the original, taken while it was chunked, so a hash collision stops the run before anything is written. In optical mode each disc is checked against an **XXH3-64** hash of the whole disc instead, which is stored in the archive and checked again on extraction.
+3.  **Verification**: Each file is rebuilt from the unique chunks and checked against a **XXH3-128** hash of the original, taken while it was chunked, so a hash collision stops the run before anything is written. In optical mode each disc is checked against an **XXH3-64** hash of the whole disc instead, which is stored in the archive and checked again on extraction.
 4.  **Dictionary Training**: A compression dictionary is trained on a sample of the unique data chunks taken from across all of them, sized to the dictionary (or on every chunk with `--dictionary-training full`). This dictionary helps the Zstandard compression algorithm achieve better ratios on the specific data being archived.
 5.  **Compression**: The unique data chunks are compressed in parallel using the generated dictionary.
 6.  **Archiving**: The compressed chunks, file manifest, and header are serialized and written to a final archive file.
@@ -189,8 +189,8 @@ Here's a quick reference for the main arguments:
 | `-w`       | `--window`            | Hashing algorithm window size (e.g., "2KB", "4KB"). Recommended: 2KB.                    | `2KB`         |
 | `-d`       | `--dictionary`        | Compression algorithm dictionary size (e.g., "16KB", "32KB"). Recommended: 16KB.         | `16KB`        |
 | `-b`       | `--hash-bit-length`   | Sets the hashing algorithm bit length. Default value is 64. If the hash verification stage fails try setting to 128. | `64`          |
-|            | `--auto-tune`         | Autotune window and dictionary sizes for optimal size. Overrides manual settings.        | `false`       |
-|            | `--autotune-timeout`  | Sets the maximum time in seconds for each autotune iteration.                            | `None`        |
+|            | `--auto-tune`         | Autotune the window and dictionary sizes not given with `-w` or `-d`, starting from the defaults (in optical mode, from one size below them). Never picks sizes estimated to be worse than the defaults. Works in both modes. | `false`       |
+|            | `--autotune-timeout`  | Stops tuning after a trial that took longer than this many seconds, keeping the best size found (or the default, if it hadn't been tried yet). | `15`        |
 |            | `--dictionary-training`| How the dictionary is trained: `fast` (a sample sized to the dictionary), `full` (all unique data; slower, and holds a copy of it in memory) or `optimize` (zstd's optimizing trainer on the sample; the smallest archives, about eight times slower than `fast`). | `fast`        |
 | `-t`       | `--threads`           | Sets max worker threads. Defaults to all available logical cores.                        | All cores     |
 |            | `--ignore-config`     | Forces application to not read its config and won't create one if it doesn't already exist. | `false`       |
@@ -264,7 +264,7 @@ Have a question? It may be answered here! Check here before asking elsewhere for
   
 **Q: When should I use `--auto-tune`?**
   
-  A: The --auto-tune flag is useful when you want to achieve the absolute best compression ratio for a set of files and are willing to wait longer (usually significantly longer for larger data sets). It automatically tests different chunking and dictionary size parameters to find the optimal combination. For most cases, the default settings provide a good balance of speed and compression, but --auto-tune is ideal for archival purposes where file size is the top priority.
+  A: The --auto-tune flag is useful when you want the smallest archive for a set of files and are willing to wait longer. It tries window sizes, then dictionary sizes, starting from the defaults and moving the way the estimated archive gets smaller, and keeps the smallest. Each estimate counts the whole archive, including the manifests and chunk index, which grow as windows get smaller. In optical mode the discs are classified once and only cut up again for each window size. On a set of three PlayStation discs in default mode, it took about 18 seconds and made the archive about 5% smaller than the defaults. It never picks sizes estimated to be worse than the defaults.
   
 
 ---

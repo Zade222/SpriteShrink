@@ -98,10 +98,9 @@ pub struct SsCompressOptions {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SsStage {
-    /// SSMD only: reading each disc to hash it and sort its sectors.
-    /// `done` and `total` are bytes. Discs are read in parallel, so these
-    /// reports and `SS_STAGE_CHUNKING`'s interleave, each with its own
-    /// count.
+    /// SSMD only: reading each disc to hash it and sort its sectors, before
+    /// `SS_STAGE_CHUNKING`. `done` and `total` are bytes. Only the first
+    /// `ssmd_compressor_chunk` reports it: later ones reuse its work.
     Classifying = 0,
     /// Splitting the inputs into chunks (SSMD: and the audio into blocks).
     /// `done` and `total` are bytes.

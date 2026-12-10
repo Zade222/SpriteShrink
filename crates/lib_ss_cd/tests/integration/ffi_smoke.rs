@@ -46,8 +46,8 @@ use sprite_shrink_cd::{
         ssmd_archive_disc_count, ssmd_archive_free, ssmd_archive_open_memory,
         ssmd_archive_open_reader, ssmd_compressor_chunk,
         ssmd_compressor_compress, ssmd_compressor_free, ssmd_compressor_new,
-        ssmd_compressor_set_progress, ssmd_compressor_unique_size,
-        ssmd_compressor_verify,
+        ssmd_compressor_set_progress, ssmd_compressor_test_compression,
+        ssmd_compressor_unique_size, ssmd_compressor_verify,
         ssmd_disc_collection, ssmd_disc_cue_sheet,
         ssmd_disc_file_count, ssmd_disc_file_name, ssmd_disc_file_size,
         ssmd_disc_keeps_layout, ssmd_disc_name, ssmd_disc_reader_free,
@@ -805,9 +805,15 @@ fn a_disc_with_data_is_written_and_read_whole() {
 
 // Compressing through the compressor
 
-/// The window and threads every compressor test chunks with.
+/// The window every compressor test chunks with.
 const WINDOW_SIZE: u64 = 512;
-const WORKER_COUNT: usize = 2;
+/// The threads every compressor test runs on. One under Miri: two
+/// threads can contend for one of `DashMap`'s locks, and the waiting thread
+/// parks through `parking_lot_core`, whose futex call Miri reports as
+/// undefined behaviour (it passes an `&AtomicI32` where the system call
+/// takes a `*mut u32`). The calls through the C interface are the same on
+/// one thread.
+const WORKER_COUNT: usize = if cfg!(miri) { 1 } else { 2 };
 
 /// `len` bytes from a fixed-seed xorshift: they don't repeat, so data cuts
 /// into many chunks and audio doesn't shrink.
@@ -1085,6 +1091,24 @@ impl<'a> Compressor<'a> {
         unsafe { ssmd_compressor_verify(self.compressor, WORKER_COUNT) }
     }
 
+    fn test_compression(&mut self, dictionary_size: u64) -> Result<u64, SsStatus> {
+        let mut size = 0;
+        // SAFETY: the compressor is live and used by this thread only, and
+        // `size` is a local.
+        match unsafe {
+            ssmd_compressor_test_compression(
+                self.compressor,
+                3,
+                dictionary_size,
+                WORKER_COUNT,
+                &raw mut size,
+            )
+        } {
+            SsStatus::Ok => Ok(size),
+            status => Err(status),
+        }
+    }
+
     /// The archive, the prefix and then everything written, compressed
     /// with `options`.
     fn compress_with(&mut self, options: SsCompressOptions) -> Result<Vec<u8>, SsStatus> {
@@ -1177,6 +1201,15 @@ fn the_compressor_builds_the_archive_the_rust_api_builds() {
         for storage in STORAGES {
             let case = format!("hash type {hash_type}, storage {storage}");
             let mut compressor = Compressor::new(&host).unwrap();
+            // A trial at another window size first, as auto-tune would: the
+            // compressor keeps its classification of the discs, and the
+            // archive is still the one the Rust API builds.
+            let trial = SsChunkOptions {
+                window_size: WINDOW_SIZE * 2,
+                ..chunk_options(hash_type, storage)
+            };
+            assert_eq!(compressor.chunk(trial), SsStatus::Ok, "{case}");
+            assert!(compressor.test_compression(4096).unwrap() > 0, "{case}");
             assert_eq!(compressor.chunk(chunk_options(hash_type, storage)), SsStatus::Ok, "{case}");
             assert_eq!(compressor.verify(), SsStatus::Ok, "{case}");
             let archive = compressor.compress_with(compress_options()).unwrap();
@@ -1225,10 +1258,16 @@ fn discs_are_chunked_and_verified_through_the_compressor() {
             assert!(unique > 0 && unique < total, "{case}: {unique} of {total}");
             assert_eq!(compressor.verify(), SsStatus::Ok, "{case}");
 
-            let reports = log.reports.lock().unwrap().clone();
+            let reports = std::mem::take(&mut *log.reports.lock().unwrap());
             for stage in [SsStage::Classifying, SsStage::Chunking, SsStage::Verifying] {
                 assert_stage_counts_up(&reports, stage, total);
             }
+
+            // Chunking again reuses the classification.
+            assert_eq!(compressor.chunk(chunk_options(hash_type, storage)), SsStatus::Ok, "{case}");
+            let reports = log.reports.lock().unwrap().clone();
+            assert!(reports.iter().all(|report| report.stage != SsStage::Classifying), "{case}");
+            assert_stage_counts_up(&reports, SsStage::Chunking, total);
         }
     }
 }
@@ -1374,6 +1413,7 @@ fn the_compressor_refuses_null_pointers_bad_discs_and_calls_out_of_order() {
 
     let mut compressor = Compressor::new(&host).unwrap();
     assert_eq!(compressor.unique_size(), Err(SsStatus::OutOfOrder));
+    assert_eq!(compressor.test_compression(4096), Err(SsStatus::OutOfOrder));
     assert_eq!(compressor.verify(), SsStatus::OutOfOrder);
     assert_eq!(compressor.compress_with(compress_options()), Err(SsStatus::OutOfOrder));
 
@@ -1391,6 +1431,10 @@ fn the_compressor_refuses_null_pointers_bad_discs_and_calls_out_of_order() {
     }
     // So do a dictionary size over the limit and an unknown training
     // level, which compressing checks before using the chunks up.
+    assert_eq!(
+        compressor.test_compression(MAX_DICTIONARY_SIZE + 1),
+        Err(SsStatus::InvalidArgument)
+    );
     let bad_compress = [
         SsCompressOptions { dictionary_size: MAX_DICTIONARY_SIZE + 1, ..compress_options() },
         SsCompressOptions { dictionary_training: SS_DICTIONARY_FULL + 1, ..compress_options() },
@@ -1416,6 +1460,11 @@ fn the_compressor_refuses_null_pointers_bad_discs_and_calls_out_of_order() {
         unsafe { ssmd_compressor_unique_size(null, &raw mut size_out) },
         // SAFETY: a null `out_size`; the compressor is live.
         unsafe { ssmd_compressor_unique_size(handle, ptr::null_mut()) },
+        // SAFETY: a null compressor; `size_out` is a local.
+        unsafe { ssmd_compressor_test_compression(null, 3, 4096, 1, &raw mut size_out) },
+        // SAFETY: a null `out_size`, refused before the compressor is used;
+        // the compressor is live and used by this thread only.
+        unsafe { ssmd_compressor_test_compression(handle, 3, 4096, 1, ptr::null_mut()) },
         // SAFETY: a null compressor.
         unsafe { ssmd_compressor_verify(null, 1) },
         // SAFETY: a null compressor, refused before `collect` is called;

@@ -51,6 +51,40 @@ pub struct SSMDPrefix<'a, H> {
     pub hash_type:          u8,
 }
 
+/// The bytes of an SSMD prefix other than the dictionary, chunk index and
+/// audio index: the header and format data, and the encoded table of
+/// contents, disc manifests and exception index, the subheader table and
+/// the exception data, `toc_len` to `blob_len` bytes.
+fn metadata_len(
+    toc_len: usize,
+    manifest_len: usize,
+    exception_index_len: usize,
+    subheader_len: usize,
+    blob_len: usize,
+) -> usize {
+    size_of::<FileHeader>() + toc_len + size_of::<SSMDFormatData>() + manifest_len
+        + exception_index_len + subheader_len + blob_len
+}
+
+/// The bytes [`build_ssmd_prefix`] gives these parts, which is all of the
+/// prefix but the dictionary, chunk index and audio index, without
+/// building it.
+pub(crate) fn ssmd_metadata_len<H: Encode>(
+    toc: &[SSMDTocEntry],
+    disc_manifests: &[DiscManifest<H>],
+    exception_index: &[u64],
+    subheader_table: &[[u8; 8]],
+    exception_blob: &[u8],
+) -> u64 {
+    metadata_len(
+        encode(toc).len(),
+        encode(disc_manifests).len(),
+        encode(exception_index).len(),
+        subheader_table.as_flattened().len(),
+        exception_blob.len(),
+    ) as u64
+}
+
 /// Builds every byte of an SSMD archive that comes before the compressed
 /// audio and data: the file header, table of contents, format data, disc
 /// manifest, dictionary, chunk index, audio index, exception index,
@@ -112,11 +146,14 @@ where
     );
 
     let mut prefix = Vec::with_capacity(
-        size_of::<FileHeader>() + enc_toc.len() +
-            size_of::<SSMDFormatData>() + enc_disc_manifest.len() +
-            parts.comp.dictionary.len() + parts.comp.enc_chunk_index.len() +
-            enc_audio_index.len() + enc_excep_index.len() +
-            subheader_bytes.len() + parts.exception_blob.len()
+        metadata_len(
+            enc_toc.len(),
+            enc_disc_manifest.len(),
+            enc_excep_index.len(),
+            subheader_bytes.len(),
+            parts.exception_blob.len(),
+        ) + parts.comp.dictionary.len() + parts.comp.enc_chunk_index.len() +
+            enc_audio_index.len()
     );
 
     prefix.extend_from_slice(&file_header.to_le_bytes());
@@ -134,50 +171,44 @@ where
 }
 
 
-/// The order to store an SSMD archive's data chunks and audio blocks in,
-/// from [`ssmd_chunk_order`].
-///
-/// # Fields
-///
-/// * `data`: Every data chunk hash, once each. Pass it to
-///   `ArchiveBuilder::new`.
-/// * `audio`: Every audio block hash, once each. Pass it to
-///   [`compress_audio_blocks`].
-///
-/// [`compress_audio_blocks`]: crate::flac::compress_audio_blocks
-#[derive(Debug, Default, Eq, PartialEq)]
-pub(crate) struct SsmdChunkOrder<H> {
-    pub data: Vec<H>,
-    pub audio: Vec<H>,
-}
-
-/// Orders the data chunks and audio blocks of `disc_manifests` for storage,
-/// as [`chunk_layout_order`] orders a default-mode archive's chunks: each
+/// The order to store the data chunks of `disc_manifests` in, every hash
+/// once: what `ArchiveBuilder::new` takes. Ordered as
+/// [`chunk_layout_order`] orders a default-mode archive's chunks: each
 /// disc's chunks lie in the order the disc uses them, and the most shared
 /// ones first.
 ///
 /// Extraction reads a disc's data chunks in `data_stream_layout` order and
 /// its audio blocks in `audio_block_map` order, as two streams, so each
-/// region is ordered on its own. Exception data and subheaders are in the
-/// metadata, so their order doesn't affect reads.
+/// region is ordered on its own ([`ssmd_audio_order`]). Exception data and
+/// subheaders are in the metadata, so their order doesn't affect reads.
 ///
 /// # Arguments
 ///
 /// * `disc_manifests`: One manifest per disc, in table of contents order,
 ///   which breaks ties.
 #[must_use]
-pub(crate) fn ssmd_chunk_order<H>(disc_manifests: &[DiscManifest<H>]) -> SsmdChunkOrder<H>
+pub(crate) fn ssmd_data_order<H>(disc_manifests: &[DiscManifest<H>]) -> Vec<H>
 where
     H: Copy + Eq + std::hash::Hash,
 {
-    SsmdChunkOrder {
-        data: chunk_layout_order(disc_manifests, |manifest| {
-            manifest.data_stream_layout.iter().map(|chunk| chunk.hash)
-        }),
-        audio: chunk_layout_order(disc_manifests, |manifest| {
-            manifest.audio_block_map.iter().map(|block| block.content_hash)
-        }),
-    }
+    chunk_layout_order(disc_manifests, |manifest| {
+        manifest.data_stream_layout.iter().map(|chunk| chunk.hash)
+    })
+}
+
+/// The order to store the audio blocks of `disc_manifests` in, every hash
+/// once: what [`compress_audio_blocks`] takes. Ordered as
+/// [`ssmd_data_order`] orders the data chunks, on their own.
+///
+/// [`compress_audio_blocks`]: crate::flac::compress_audio_blocks
+#[must_use]
+pub(crate) fn ssmd_audio_order<H>(disc_manifests: &[DiscManifest<H>]) -> Vec<H>
+where
+    H: Copy + Eq + std::hash::Hash,
+{
+    chunk_layout_order(disc_manifests, |manifest| {
+        manifest.audio_block_map.iter().map(|block| block.content_hash)
+    })
 }
 
 
@@ -219,9 +250,7 @@ mod tests {
             disc(&[5, 1, 4], &[21, 20, 20]),
             disc(&[1, 3, 1, 2], &[20, 22]),
         ];
-        let order = ssmd_chunk_order(&discs);
-
-        assert_eq!(order.data, [1, 3, 2, 5, 4]);
-        assert_eq!(order.audio, [21, 20, 22]);
+        assert_eq!(ssmd_data_order(&discs), [1, 3, 2, 5, 4]);
+        assert_eq!(ssmd_audio_order(&discs), [21, 20, 22]);
     }
 }

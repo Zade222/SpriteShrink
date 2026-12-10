@@ -25,18 +25,18 @@ use sprite_shrink::{
 };
 use sprite_shrink_cd::{
     NO_COLLECTION,
-    CompressError, CueSheet, DiscInput, DiscProgress, SpriteShrinkCDError,
-    SsmdProgress,
-    chunk_discs, parse_cue_sheet, split_bins_problem,
+    CompressError, CueSheet, DiscInput, SpriteShrinkCDError, SsmdProgress,
+    analyse_discs, parse_cue_sheet, split_bins_problem,
 };
 use tempfile::tempfile_in;
 use tracing::{debug, info, warn};
 
 use crate::{
     arg_handling::Args,
+    auto_tune::{Search, auto_tune_dict},
     error_handling::CliError,
     progress::{
-        AnalysisBars, CompressionProgress, byte_bar, compression_summary,
+        CompressionProgress, byte_bar, compression_summary,
         count_bar, shows_progress
     },
     storage_io::{
@@ -44,6 +44,12 @@ use crate::{
     },
     utils::{process_in_memory_check, set_priority},
 };
+
+/// The window size without `--window` or auto-tune, in bytes.
+const DEFAULT_WINDOW_SIZE: u64 = 8 * 1024;
+
+/// The dictionary size without `--dictionary` or auto-tune, in bytes.
+const DEFAULT_DICTIONARY_SIZE: u64 = 128 * 1024;
 
 /// Compresses the discs whose CUE sheets are among `file_paths` into the
 /// archive at `final_output_path`.
@@ -156,22 +162,56 @@ where
 
     let threads = args.threads.unwrap_or(0);
     let level = i32::from(args.compression_level);
-    let window_size = args.window.map_or(8 * 1024, |size| size.as_u64());
-    let dictionary_size = args.dictionary.map_or(128 * 1024, |size| size.as_u64());
+    let mut window_size = args.window.map_or(DEFAULT_WINDOW_SIZE, |size| size.as_u64());
+    let mut dictionary_size =
+        args.dictionary.map_or(DEFAULT_DICTIONARY_SIZE, |size| size.as_u64());
     let show_progress = shows_progress(args);
 
-    let analysis_bars = AnalysisBars::new(show_progress, total_data_size);
-    let chunked = chunk_discs::<H, _, _, _, _>(
-        discs,
-        read,
-        cancelled,
-        ChunkOptions { window_size, worker_threads: threads, storage },
-        |report| match report {
-            DiscProgress::Classified(bytes) => analysis_bars.classifying.inc(bytes),
-            DiscProgress::Chunked(bytes) => analysis_bars.chunking.inc(bytes),
-        },
-    )?;
-    analysis_bars.finish();
+    let classifying_bar = byte_bar(
+        show_progress,
+        total_data_size,
+        "Hashing and classifying sectors...",
+    );
+    let analysed = analyse_discs(discs, read, cancelled, threads, |bytes| {
+        classifying_bar.inc(bytes);
+    })?;
+    classifying_bar.finish_with_message("Sectors hashed and classified.");
+
+    /*Every window trial reuses the classification.*/
+    let mut kept = None;
+    if args.auto_tune && args.window.is_none() {
+        let search = Search::optical_window(DEFAULT_WINDOW_SIZE);
+        (window_size, kept) = super::tune_window(args, search, storage, |window_size| {
+            let options = ChunkOptions {
+                window_size,
+                worker_threads: threads,
+                storage: ChunkStorage::Source,
+            };
+            let trial = analysed.chunk::<H, _>(options, |_| {})?;
+            Ok((trial.test_compression(level, dictionary_size, threads)?, trial))
+        })?;
+    }
+
+    let chunked = if let Some(trial) = kept {
+        trial
+    } else {
+        let chunking_bar = byte_bar(show_progress, total_data_size, "Chunking discs...");
+        let chunked = analysed.chunk::<H, _>(
+            ChunkOptions { window_size, worker_threads: threads, storage },
+            |bytes| chunking_bar.inc(bytes),
+        )?;
+        chunking_bar.finish_with_message("Disc chunking complete.");
+        chunked
+    };
+    drop(analysed);
+
+    if args.auto_tune && args.dictionary.is_none() {
+        dictionary_size = auto_tune_dict(
+            args,
+            Search::optical_dictionary(DEFAULT_DICTIONARY_SIZE),
+            |dictionary_size| Ok(chunked.test_compression(level, dictionary_size, threads)?),
+        )?;
+    }
 
     let verification_bar = byte_bar(
         show_progress,

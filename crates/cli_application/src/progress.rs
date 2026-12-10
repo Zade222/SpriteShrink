@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use indicatif::{HumanBytes, MultiProgress, ProgressBar, ProgressStyle};
+use indicatif::{HumanBytes, ProgressBar, ProgressStyle};
 use sprite_shrink::Progress;
 use tracing::debug;
 
@@ -54,42 +54,6 @@ pub fn byte_bar(show: bool, total: u64, message: &'static str) -> ProgressBar {
 /// A bar of `total` items, or a hidden one if `show` is false.
 pub fn count_bar(show: bool, total: u64, message: &'static str) -> ProgressBar {
     bar(show, total, COUNT_TEMPLATE, message)
-}
-
-/// One bar per read of the discs in optical analysis, drawn together. The
-/// discs are analysed in parallel and each goes through the two reads on
-/// its own, so at any time each read may have discs in it.
-#[derive(Clone, Debug)]
-pub struct AnalysisBars {
-    /// Reading each sector to hash the disc and find the sector's type.
-    pub classifying: ProgressBar,
-    /// Reading the sectors again to cut them into chunks.
-    pub chunking: ProgressBar,
-}
-
-impl AnalysisBars {
-    /// Two bars of `total` bytes each, or hidden ones if `show` is false.
-    pub fn new(show: bool, total: u64) -> Self {
-        let bars = Self {
-            classifying: byte_bar(show, total, "Hashing and classifying sectors..."),
-            chunking: byte_bar(show, total, "Chunking discs..."),
-        };
-        if show {
-            /*The bars draw through the `MultiProgress` from here on; it
-            can be dropped, as each bar keeps what it needs.*/
-            let multi = MultiProgress::new();
-            for bar in [&bars.classifying, &bars.chunking] {
-                multi.add(bar.clone());
-            }
-        }
-        bars
-    }
-
-    /// Finishes the two bars once every disc is analysed.
-    pub fn finish(&self) {
-        self.classifying.finish_with_message("Sectors hashed and classified.");
-        self.chunking.finish_with_message("Disc chunking complete.");
-    }
 }
 
 /// Shows `ArchiveBuilder`'s progress: a spinner while the dictionary is

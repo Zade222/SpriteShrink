@@ -173,6 +173,22 @@ where
     order
 }
 
+/// The bytes of an SSMC prefix other than the dictionary and chunk index:
+/// the header, the encoded table of contents and manifests (`toc_len` and
+/// `manifest_len` bytes), and the format data.
+fn metadata_len(toc_len: usize, manifest_len: usize) -> usize {
+    size_of::<FileHeader>() + toc_len + size_of::<SSMCFormatData>() + manifest_len
+}
+
+/// The bytes [`build_ssmc_prefix`] gives `toc` and `manifests`, before the
+/// dictionary and chunk index are added, without building the prefix.
+pub(crate) fn ssmc_metadata_len<H: Encode>(
+    toc: &[SSMCTocEntry],
+    manifests: &[FileManifestParent<H>],
+) -> u64 {
+    metadata_len(encode(toc).len(), encode(manifests).len()) as u64
+}
+
 /// Builds every byte of an SSMC archive that comes before the compressed
 /// data: the file header, table of contents, format data, file manifest,
 /// dictionary and chunk index, in the order the specification lays them out.
@@ -241,8 +257,7 @@ where
     );
 
     let mut prefix = Vec::with_capacity(
-        size_of::<FileHeader>() + enc_toc.len() +
-            size_of::<SSMCFormatData>() + enc_manifest.len() +
+        metadata_len(enc_toc.len(), enc_manifest.len()) +
             comp.dictionary.len() + comp.enc_chunk_index.len()
     );
 

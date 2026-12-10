@@ -13,7 +13,8 @@ use sprite_shrink::{
     HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_WINDOW_SIZE, MIN_WINDOW_SIZE,
     ChunkOptions, ChunkStorage, CompressOptions, IsCancelled, Progress,
     ffi::{
-        SS_STORAGE_MEMORY, SS_STORAGE_SOURCE, decode_dictionary_training,
+        SS_STORAGE_MEMORY, SS_STORAGE_SOURCE,
+        decode_dictionary_training,
         SsArchiveWriteFn, SsCallbackStatus, SsChunkOptions, SsCompressOptions,
         SsCompressed, SsProgress, SsProgressFn, SsStage, SsStatus,
     },
@@ -21,8 +22,8 @@ use sprite_shrink::{
 
 use crate::{
     compress::{
-        ChunkedDiscs, DiscInput, DiscProgress, SsmdProgress,
-        check_disc_names, chunk_discs, dictionary_size_fits, parse_cue_sheet,
+        AnalysedDiscs, ChunkedDiscs, DiscInput, SsmdProgress,
+        analyse_discs, check_disc_names, dictionary_size_fits, parse_cue_sheet,
         sector_counts,
     },
     ffi::status::FfiError,
@@ -324,6 +325,10 @@ pub struct SsmdCompressor {
     read: HostRead,
     progress: Option<HostProgress>,
     stop: Arc<Stop>,
+    /// The discs' classification, from the first chunking that got that
+    /// far. It doesn't depend on the window size, so chunking again reuses
+    /// it. Dropped when compressing starts.
+    analysed: Option<AnalysedDiscs<ReadFn, CancelledFn>>,
     stage: Stage,
 }
 
@@ -398,33 +403,64 @@ impl SsmdCompressor {
 
         let reporter = self.reporter();
         let size = self.disc_size();
-        reporter.start(SsStage::Classifying, size);
+        let analysed = if let Some(analysed) = self.analysed.take() {
+            analysed
+        } else {
+            reporter.start(SsStage::Classifying, size);
+            self.stopped()?;
+            let host = self.read;
+            let read: ReadFn = Box::new(move |disc, file, offset, buf: &mut [u8]| {
+                host.read(disc, file, offset, buf)
+            });
+            let stop = Arc::clone(&self.stop);
+            let cancelled: CancelledFn = Box::new(move || stop.status().is_some());
+            let analysed = analyse_discs(
+                self.discs.clone(),
+                read,
+                cancelled,
+                options.worker_count,
+                |bytes| reporter.advance(SsStage::Classifying, bytes),
+            );
+            self.finish(analysed)?
+        };
+        /*Put back before anything else can fail, so it's kept for the next
+        call whatever happens to this one.*/
+        let analysed = self.analysed.insert(analysed);
+
         reporter.start(SsStage::Chunking, size);
-        self.stopped()?;
+        /*`self.stop` directly: `self.stopped()` would borrow all of `self`
+        while `analysed` borrows one field of it.*/
+        if let Some(status) = self.stop.status() {
+            return Err(status);
+        }
         let chunk_options = ChunkOptions {
             window_size: options.window_size,
             worker_threads: options.worker_count,
             storage,
         };
-        let host = self.read;
-        let read: ReadFn = Box::new(move |disc, file, offset, buf: &mut [u8]| {
-            host.read(disc, file, offset, buf)
-        });
-        let stop = Arc::clone(&self.stop);
-        let cancelled: CancelledFn = Box::new(move || stop.status().is_some());
-        let discs = self.discs.clone();
-        let progress = |report| match report {
-            DiscProgress::Classified(bytes) => reporter.advance(SsStage::Classifying, bytes),
-            DiscProgress::Chunked(bytes) => reporter.advance(SsStage::Chunking, bytes),
-        };
-
+        let progress = |bytes| reporter.advance(SsStage::Chunking, bytes);
         let chunked = if options.hash_type == HASH_TYPE_XXH3_64 {
-            chunk_discs(discs, read, cancelled, chunk_options, progress).map(Chunked::U64)
+            analysed.chunk(chunk_options, progress).map(Chunked::U64)
         } else {
-            chunk_discs(discs, read, cancelled, chunk_options, progress).map(Chunked::U128)
+            analysed.chunk(chunk_options, progress).map(Chunked::U128)
         };
         self.stage = Stage::Chunked(self.finish(chunked)?);
         Ok(())
+    }
+
+    fn test_compression(
+        &mut self,
+        level: i32,
+        dictionary_size: u64,
+        workers: usize,
+    ) -> Result<u64, SsStatus> {
+        let chunked = self.chunked()?;
+        self.clear_stop();
+        let size = match chunked {
+            Chunked::U64(discs) => discs.test_compression(level, dictionary_size, workers),
+            Chunked::U128(discs) => discs.test_compression(level, dictionary_size, workers),
+        };
+        self.finish(size)
     }
 
     fn chunked(&self) -> Result<&Chunked, SsStatus> {
@@ -475,6 +511,8 @@ impl SsmdCompressor {
         let Stage::Chunked(chunked) = std::mem::replace(&mut self.stage, Stage::New) else {
             return Err(SsStatus::OutOfOrder);
         };
+        /*A compressed compressor can't chunk again.*/
+        self.analysed = None;
         let reporter = self.reporter();
         let progress = move |report: SsmdProgress| reporter.compress_progress(&report);
         /*The compressors only check for a stop when they fetch more chunks
@@ -618,10 +656,12 @@ fn status(result: Result<(), SsStatus>) -> SsStatus {
 ///
 /// This parses each disc's CUE sheet, checks the names, and calls `size`
 /// once for each file each sheet names, in order. It reads no disc data.
-/// Then: `ssmd_compressor_chunk`; optionally
-/// `ssmd_compressor_unique_size`; `ssmd_compressor_verify`;
-/// `ssmd_compressor_compress`; and `ssmd_compressor_free`.
-/// `ssmd_compressor_set_progress` may be called at any time between them.
+/// Then: `ssmd_compressor_chunk`; optionally `ssmd_compressor_unique_size`
+/// and `ssmd_compressor_test_compression` to tune settings, calling
+/// `ssmd_compressor_chunk` again for another window size;
+/// `ssmd_compressor_verify`; `ssmd_compressor_compress`; and
+/// `ssmd_compressor_free`. `ssmd_compressor_set_progress` may be called at
+/// any time between them.
 ///
 /// The archive lists the discs by name, not in this order. `size` and
 /// `read` are called with each disc's index in `discs`.
@@ -696,6 +736,7 @@ pub unsafe extern "C" fn ssmd_compressor_new(
         read: HostRead { read, user_data },
         progress: None,
         stop: Arc::default(),
+        analysed: None,
         stage: Stage::New,
     };
     // SAFETY: `out_compressor` is non-null (checked above), and the caller
@@ -706,7 +747,7 @@ pub unsafe extern "C" fn ssmd_compressor_new(
 
 /// Sets the callback that gets the compressor's progress reports, or
 /// clears it if `callback` is null. Chunking, verifying and compressing
-/// report.
+/// report; testing compression doesn't.
 ///
 /// # Returns
 ///
@@ -749,7 +790,10 @@ pub unsafe extern "C" fn ssmd_compressor_set_progress(
 /// It may be called again, for example with another window size; the
 /// previous chunks are dropped first. An option it refuses leaves them in
 /// place, but if chunking fails, the compressor has no chunks until it
-/// succeeds.
+/// succeeds. The sorting doesn't depend on the options, so the compressor
+/// keeps it from the first call that finished it, until
+/// `ssmd_compressor_compress`: later calls read each disc once, and report
+/// no `SS_STAGE_CLASSIFYING` progress.
 ///
 /// # Returns
 ///
@@ -826,6 +870,72 @@ pub unsafe extern "C" fn ssmd_compressor_unique_size(
     status(compressor.unique_size().map(|size| {
         // SAFETY: `out_size` is non-null (checked above), and the caller
         // guarantees it's valid for writing one `u64`.
+        unsafe { out_size.write(size) };
+    }))
+}
+
+/// Estimates the archive's compressed size with a dictionary of
+/// `dictionary_size` bytes, for choosing a window size (chunking again for
+/// each) or a dictionary size. The audio, its compressed blocks and their
+/// index, is left out: it depends on neither size, so it doesn't change
+/// which size is smallest.
+///
+/// It trains a dictionary on the sample `SS_DICTIONARY_FAST` takes, with
+/// zstd's default trainer, whatever level the archive will be compressed
+/// with, compresses every data chunk at `level`, capped at 7, keeping only
+/// the sizes, and adds the rest of the prefix (disc manifests and chunk
+/// index, which grow with the number of chunks). The sample is kept until
+/// `ssmd_compressor_compress` and reused by calls whose dictionary sizes
+/// give the same sample: every size up to 128 KiB takes the same 16 MiB.
+///
+/// `worker_count` is how many threads compress, 0 for one per core.
+///
+/// # Returns
+///
+/// * `SS_STATUS_OK`, with the estimate written to `out_size`.
+/// * `SS_STATUS_NULL_ARGUMENT` if a pointer is null.
+/// * `SS_STATUS_OUT_OF_ORDER` if the compressor isn't chunked.
+/// * `SS_STATUS_INVALID_ARGUMENT` if `dictionary_size` is more than
+///   `MAX_DICTIONARY_SIZE`.
+/// * `SS_STATUS_VERIFICATION_FAILED` if, with `SS_STORAGE_SOURCE`, a disc
+///   reads back different.
+/// * `SS_STATUS_CANCELLED` or `SS_STATUS_CALLBACK_ERROR` if the read
+///   callback returns that.
+/// * `SS_STATUS_DICTIONARY_FAILED`, `SS_STATUS_COMPRESSION_FAILED` or
+///   `SS_STATUS_INTERNAL_ERROR`.
+///
+/// # Safety
+///
+/// `compressor` must be a live compressor, not in use by another call,
+/// including one whose callback is making this call. `out_size` must be
+/// valid for writing one `uint64_t`.
+#[unsafe(no_mangle)]
+#[expect(
+    clippy::double_must_use,
+    reason = "cbindgen marks a function SPRITE_SHRINK_CD_MUST_USE in the C \
+              header only if it has #[must_use]"
+)]
+#[must_use]
+pub unsafe extern "C" fn ssmd_compressor_test_compression(
+    compressor: *mut SsmdCompressor,
+    level: i32,
+    dictionary_size: u64,
+    worker_count: usize,
+    out_size: *mut u64,
+) -> SsStatus {
+    if out_size.is_null() {
+        return SsStatus::NullArgument;
+    }
+    // SAFETY: the caller guarantees `compressor` is null or a live
+    // compressor no other call is using.
+    let compressor = match unsafe { compressor_mut(compressor) } {
+        Ok(compressor) => compressor,
+        Err(status) => return status,
+    };
+    let estimate = compressor.test_compression(level, dictionary_size, worker_count);
+    status(estimate.map(|size| {
+        // SAFETY: `out_size` is non-null (checked above), and the caller
+        // guarantees it's valid for writing one `uint64_t`, which is `u64`.
         unsafe { out_size.write(size) };
     }))
 }

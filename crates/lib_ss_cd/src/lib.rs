@@ -32,8 +32,9 @@ pub use analyze::analyze_data_sector;
 
 mod compress;
 pub use compress::{
-    ChunkedDiscs, CompressError, DiscInput, DiscProgress, SplitBinsProblem,
-    SsmdProgress, chunk_discs, parse_cue_sheet, split_bins_problem
+    AnalysedDiscs, ChunkedDiscs, CompressError, DiscInput, DiscProgress,
+    SplitBinsProblem, SsmdProgress,
+    analyse_discs, chunk_discs, parse_cue_sheet, split_bins_problem
 };
 
 mod cue_gen;

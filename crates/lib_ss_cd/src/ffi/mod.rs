@@ -32,7 +32,7 @@ pub use compress::{
     SsmdCompressor, SsmdDiscInput, SsmdDiscReadFn, SsmdFileSizeFn,
     ssmd_compressor_chunk, ssmd_compressor_compress, ssmd_compressor_free,
     ssmd_compressor_new, ssmd_compressor_set_progress,
-    ssmd_compressor_unique_size, ssmd_compressor_verify,
+    ssmd_compressor_test_compression, ssmd_compressor_unique_size, ssmd_compressor_verify,
 };
 
 mod reader;

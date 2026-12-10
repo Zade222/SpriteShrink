@@ -7,9 +7,10 @@ use std::{
     ffi::c_void,
     fmt::Debug,
     hash::Hash,
+    sync::{Arc, Mutex, PoisonError},
 };
 
-use bitcode::Encode;
+use bitcode::{Encode, encode};
 use fastcdc::v2020::{AVERAGE_MAX, AVERAGE_MIN};
 use thiserror::Error;
 use xxhash_rust::xxh3::{xxh3_64_with_seed, xxh3_128_with_seed};
@@ -488,64 +489,200 @@ where
     }
 }
 
-/// Estimates the total compressed size of the data store.
+/// Training samples joined into one buffer, and the size of each.
+type TrainingSamples = (Vec<u8>, Vec<usize>);
+
+/// The compressed size of a set of unique chunks, estimated by
+/// [`SizeEstimator::estimate`], in bytes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SizeEstimate {
+    /// The trained dictionary, or 0 if none could be trained.
+    pub dictionary: u64,
+    /// Every chunk, compressed.
+    pub chunks: u64,
+    /// The encoded chunk index: each chunk's hash, offset and compressed
+    /// length.
+    pub chunk_index: u64,
+}
+
+impl SizeEstimate {
+    /// The three sizes added up.
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        self.dictionary + self.chunks + self.chunk_index
+    }
+}
+
+/// Estimates how small one set of unique chunks compresses, for comparing
+/// window and dictionary sizes before compressing (auto-tune's trials).
 ///
-/// This function simulates a full compression cycle to provide a size
-/// estimate for a given set of parameters. It first trains a temporary
-/// Zstandard dictionary on `samples`, from [`build_train_samples`]. It then
-/// compresses all chunks in parallel using this dictionary.
+/// Holds the chunks' hashes, in the order to write them, and keeps the
+/// training sample of its last estimate, with the sample limit it was
+/// taken at. Estimates whose dictionary sizes give the same limit reuse
+/// it: every size up to 128 KiB takes the same 16 MiB. Only one is kept.
+/// The sample is always of the chunks the estimator holds, as they can't
+/// be changed; [`SizeEstimator::into_hashes`] frees it and gives the hashes
+/// back for compressing.
+pub struct SizeEstimator<H> {
+    sorted_hashes: Vec<H>,
+    total_data_size: u64,
+    samples: Mutex<Option<(u64, Arc<TrainingSamples>)>>,
+}
+
+impl<H> std::fmt::Debug for SizeEstimator<H> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SizeEstimator")
+            .field("chunks", &self.sorted_hashes.len())
+            .field("total_data_size", &self.total_data_size)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<H> SizeEstimator<H> {
+    /// An estimator for the chunks `sorted_hashes` lists, in the order to
+    /// write them, with no sample taken yet.
+    ///
+    /// # Arguments
+    ///
+    /// * `sorted_hashes`: Every unique chunk hash, once each, in the order
+    ///   to write the chunks in.
+    /// * `total_data_size`: The chunks' total size in bytes.
+    #[must_use]
+    pub fn new(sorted_hashes: Vec<H>, total_data_size: u64) -> Self {
+        Self { sorted_hashes, total_data_size, samples: Mutex::new(None) }
+    }
+
+    /// The chunks' hashes, in the order to write them.
+    #[must_use]
+    pub fn hashes(&self) -> &[H] {
+        &self.sorted_hashes
+    }
+
+    /// The chunks' total size in bytes.
+    #[must_use]
+    pub fn total_data_size(&self) -> u64 {
+        self.total_data_size
+    }
+
+    /// The chunks' hashes, in the order to write them, freeing the kept
+    /// sample.
+    #[must_use]
+    pub fn into_hashes(self) -> Vec<H> {
+        self.sorted_hashes
+    }
+}
+
+impl<H> SizeEstimator<H>
+where
+    H: Copy + Debug + Eq + Encode + Hash + Send + Sync + 'static,
+{
+    /// Estimates the compressed size of the chunks, in their order, with a
+    /// dictionary of up to `dictionary_size` bytes.
+    ///
+    /// The dictionary is trained with zstd's default trainer on the sample
+    /// [`DictionaryTraining::Fast`] takes, whatever level the archive will
+    /// be built with: the estimates only rank sizes. Every chunk is then
+    /// compressed at `compression_level`, capped at 7, on `worker_count`
+    /// threads (`0` uses the available parallelism), keeping only the
+    /// sizes; level 7 ranks sizes much as higher levels do, for less time.
+    /// If no dictionary can be trained, as with too little distinct data,
+    /// the chunks are compressed without one, as `ArchiveBuilder::build`
+    /// does.
+    ///
+    /// `get_chunk_data` returns the chunks for a list of hashes, in that
+    /// order. It's called from several threads at once.
+    ///
+    /// # Errors
+    ///
+    /// - `ProcessingError::InvalidDictionarySize` if `dictionary_size` is
+    ///   more than [`MAX_DICTIONARY_SIZE`].
+    /// - `ProcessingError::SampleGeneration` or `ArchiveError` variants if
+    ///   sampling or compressing fails.
+    /// - `SpriteShrinkError::External`, or a cancellation, for an error
+    ///   from `get_chunk_data`.
+    pub fn estimate<E, F>(
+        &self,
+        dictionary_size: u64,
+        compression_level: i32,
+        worker_count: usize,
+        get_chunk_data: F,
+    ) -> Result<SizeEstimate, SpriteShrinkError>
+    where
+        E: std::error::Error + IsCancelled + Send + Sync + 'static,
+        F: Fn(&[H]) -> Result<Vec<Vec<u8>>, E> + Send + Sync + 'static,
+    {
+        let capacity = dictionary_capacity(dictionary_size)?;
+        let samples = self.trial_samples(dictionary_size, &get_chunk_data)?;
+        test_compression(
+            &self.sorted_hashes,
+            worker_count,
+            capacity,
+            &samples.0,
+            &samples.1,
+            compression_level,
+            get_chunk_data,
+        )
+    }
+
+    /// The samples for a dictionary of `dictionary_size` bytes: the kept
+    /// ones if they were taken at the same limit, otherwise new ones read
+    /// through `get_chunk_data`, which are kept instead.
+    fn trial_samples<E, F>(
+        &self,
+        dictionary_size: u64,
+        get_chunk_data: &F,
+    ) -> Result<Arc<TrainingSamples>, ProcessingError>
+    where
+        E: std::error::Error + IsCancelled,
+        F: Fn(&[H]) -> Result<Vec<Vec<u8>>, E>,
+    {
+        let limit = DictionaryTraining::Fast.sample_limit(dictionary_size);
+        /*A panic while the lock was held left either the old samples or
+        none, both usable.*/
+        let mut kept = self.samples.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((kept_limit, samples)) = kept.as_ref()
+            && *kept_limit == limit
+        {
+            return Ok(Arc::clone(samples));
+        }
+        /*Dropped before the next are read, so two are never held.*/
+        *kept = None;
+        let samples = Arc::new(build_train_samples(
+            &self.sorted_hashes,
+            self.total_data_size,
+            limit,
+            get_chunk_data,
+        )?);
+        *kept = Some((limit, Arc::clone(&samples)));
+        Ok(samples)
+    }
+}
+
+/// Trains a dictionary of up to `dictionary_size` bytes on `samples`
+/// (`sample_sizes` gives each one's size) with zstd's default trainer, then
+/// compresses every chunk with it at `compression_level`, capped at 7, on
+/// `worker_count` threads, keeping only the sizes. Without a dictionary,
+/// as when training fails on too little distinct data, the chunks are
+/// compressed without one, which is what `ArchiveBuilder::build` does with
+/// the same input.
 ///
-/// The final returned size is the sum of the dictionary's size and the
-/// size of all compressed chunks. This is used during the auto-tuning
-/// process to evaluate different parameters without creating a full archive.
+/// # Errors
 ///
-/// If no dictionary can be trained, as happens when the input has too
-/// little distinct data, the estimate is for compressing without one, which
-/// is what `ArchiveBuilder::build` does with the same input.
-///
-/// # Arguments
-///
-/// * `sorted_hashes`: Every unique chunk hash, in the order to write the
-///   chunks in.
-/// * `worker_count`: The number of threads to use for parallel compression.
-/// * `dictionary_size`: The target size for the temporary dictionary, at
-///   most [`MAX_DICTIONARY_SIZE`].
-/// * `samples`, `sample_sizes`: The training samples and each one's size.
-///   The dictionary is always trained with zstd's default trainer: the
-///   estimate only has to rank sizes.
-/// * `compression_level`: The Zstandard compression level to be used by the
-///   worker threads, capped at 7. The estimate only has to rank window and
-///   dictionary sizes, and level 7 picks much the same ones as higher levels
-///   for less CPU time.
-/// * `get_chunk_data`: A callback function for retrieving a chunk's data by
-///   its hash.
-///
-/// # Returns
-///
-/// A `Result` which is:
-/// - `Ok(usize)` containing the total estimated compressed size in bytes.
-/// - `Err(SpriteShrinkError)` if reading the chunks or compression fails,
-///   or `ProcessingError::InvalidDictionarySize`.
-pub(crate) fn test_compression<E, F, H>(
+/// `SpriteShrinkError` if reading the chunks or compressing them fails.
+fn test_compression<E, F, H>(
     sorted_hashes: &[H],
     worker_count: usize,
-    dictionary_size: u64,
+    dictionary_size: usize,
     samples: &[u8],
     sample_sizes: &[usize],
     compression_level: i32,
     get_chunk_data: F,
-) -> Result<usize, SpriteShrinkError>
+) -> Result<SizeEstimate, SpriteShrinkError>
 where
     E: std::error::Error + IsCancelled + Send + Sync + 'static,
     F: Fn(&[H]) -> Result<Vec<Vec<u8>>, E> + Send + Sync + 'static,
     H: Copy + Debug + Eq + Encode + Hash + Send + Sync + 'static,
 {
-    let dictionary_size = dictionary_capacity(dictionary_size)?;
-
-    /*Build dictionary. As in `ArchiveBuilder::build`, training fails when
-    there's too little distinct data (zstd's trainers need at least seven
-    unique chunks), and the chunks are then compressed without one. The
-    estimate matches what `build` would write.*/
     let dictionary = zstd::dict::from_continuous(
         samples,
         sample_sizes,
@@ -553,14 +690,13 @@ where
         ).unwrap_or_default();
 
     //Add up the compressed sizes instead of storing the data.
-    let mut compressed_size = 0usize;
+    let mut compressed_size = 0_u64;
     let add_chunk_size = |chunk: &[u8]| -> Result<(), E> {
-        compressed_size += chunk.len();
+        compressed_size += chunk.len() as u64;
         Ok(())
     };
 
-    //Run compression for data for test data.
-    compress_chunks(
+    let chunk_index = compress_chunks(
         worker_count,
         &dictionary,
         sorted_hashes,
@@ -569,7 +705,11 @@ where
         add_chunk_size
     )?;
 
-    Ok(dictionary.len() + compressed_size)
+    Ok(SizeEstimate {
+        dictionary: dictionary.len() as u64,
+        chunks: compressed_size,
+        chunk_index: encode(&chunk_index).len() as u64,
+    })
 }
 
 impl<H: Copy> CheckedManifest<H> {
@@ -1175,17 +1315,14 @@ mod tests {
         }
     }
 
-    /// `test_compression` on `rom_store` with a 4 KiB dictionary, trained
-    /// on every chunk.
-    fn estimate_rom_store(compression_level: i32) -> (usize, u64) {
+    /// The estimate for `rom_store` with a 4 KiB dictionary, trained on
+    /// every chunk (the store is under the 16 MiB sample).
+    fn estimate_rom_store(compression_level: i32) -> (u64, u64) {
         let (hashes, total, chunks) = rom_store();
-        let read = read_from(chunks);
-        let (samples, sizes) =
-            build_train_samples(&hashes, total, MAX_SAMPLES_SIZE, &read).unwrap();
-        let estimate =
-            test_compression(&hashes, 2, 4096, &samples, &sizes, compression_level, read)
-                .unwrap();
-        (estimate, total)
+        let estimate = SizeEstimator::new(hashes, total)
+            .estimate(4096, compression_level, 2, read_from(chunks))
+            .unwrap();
+        (estimate.total(), total)
     }
 
     #[test]
@@ -1193,7 +1330,7 @@ mod tests {
         let (estimate, total) = estimate_rom_store(7);
         assert!(estimate > 0, "estimate is 0");
         assert!(
-            (estimate as u64) < total,
+            estimate < total,
             "estimate {estimate} for {total} bytes of input"
         );
     }
@@ -1208,10 +1345,9 @@ mod tests {
         .into();
         let hashes = [1, 2];
 
-        let samples: Vec<u8> = hashes.iter().flat_map(|hash| chunks[hash].clone()).collect();
-        let estimate =
-            test_compression(&hashes, 1, 4096, &samples, &[1000, 1000], 7, read_from(chunks.clone()))
-                .unwrap();
+        let estimate = SizeEstimator::new(hashes.to_vec(), 2000)
+            .estimate(4096, 7, 1, read_from(chunks.clone()))
+            .unwrap();
 
         // What `build` writes for the same input: each chunk compressed on
         // its own, without a dictionary or the content size.
@@ -1221,7 +1357,8 @@ mod tests {
             .iter()
             .map(|hash| compressor.compress(&chunks[hash]).unwrap().len())
             .sum();
-        assert_eq!(estimate, expected);
+        assert_eq!(estimate.dictionary, 0);
+        assert_eq!(estimate.chunks, expected as u64);
     }
 
     #[test]
