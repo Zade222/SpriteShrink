@@ -147,11 +147,10 @@ pub struct Args {
         long,
         help_heading = "Tuning Parameters",
         default_value_t = false,
-        help = "Autotune both the window size and dictionary\nsize. Will find \
-        the reasonably optimal size\nfor each. This uses a somewhat \
-        inefficient\nalgorithm and can take time but will result\nin a smaller \
-        file size. If values for either\nthe window or dictionary are provided \
-        either\nwill be used instead of autotuning."
+        help = "Tries window sizes, then dictionary sizes,\nfrom the defaults, \
+        and keeps the ones giving\nthe smallest archive. Takes several times \
+        as\nlong as compressing once. A size given with\n-w or -d is used \
+        instead of tuned."
     )]
     pub auto_tune: bool,
 
@@ -159,8 +158,9 @@ pub struct Args {
         long,
         help_heading = "Tuning Parameters",
         value_name = "TIMEOUT",
-        help = "Sets the maximum time in seconds for each \nautotune iteration. \
-        If an iteration exceeds\nthis time, the latest result is used."
+        help = "Stops auto-tune after a trial that takes\nlonger than this many \
+        seconds, keeping the\nbest size so far (or the default, if not\nyet \
+        tried)."
     )]
     pub autotune_timeout: Option<u64>,
 

@@ -285,7 +285,7 @@ SpriteShrink offers several options to fine-tune the compression process. For mo
 
 *   `-c <1-22>` or `--compression-level <1-22>`: Sets the Zstandard compression level. Higher levels are slower but produce smaller files. The default (`19`) is a strong setting. A good alternative is `3` for a respectable compressed size, albeit at a much faster compression speed.
 
-*   `--auto-tune`: This is a powerful feature that automatically tests different chunking and dictionary sizes to find the optimal settings for your specific dataset. It can be slow but often yields the best compression ratio. Use this when file size is your absolute priority.
+*   `--auto-tune`: Tries different window sizes, then dictionary sizes, and keeps the ones that give the smallest archive for your data, in both default and optical mode. A size you give with `-w` or `-d` is used as it is and not tuned. Tuning starts at the default size (in optical mode, at the size below it, 4 KB for the window and 64 KB for the dictionary) and keeps doubling while the estimated archive gets smaller; in default mode, if the size above the default is no better, it halves instead. Each estimate counts the whole archive, so it never picks sizes estimated to be worse than the defaults. It takes several times as long as compressing once. Use it when file size is your priority.
 
 *   `--dictionary-training <fast|full|optimize>`: Chooses how the compression dictionary is trained. `fast` (the default) trains on a sample of your data spread across all of it, 128 bytes per dictionary byte and at least 16 MiB; it's quick and its memory doesn't grow with the input. `optimize` runs Zstandard's slower optimizing trainer on the same sample for the smallest archives (about 0.5% smaller on a three-disc set, about eight times slower than `fast`); it needs several times the sample's size in memory, which grows with `-d`. `full` trains on all of the unique data, up to 4 GiB, and holds a copy of it in memory; it only helps with large dictionaries (128 KB or more), by about 0.1%. Auto-tune's trials always train on the `fast` sample, whatever level you choose, since they only compare sizes; the archive itself is trained with your level.
 
@@ -300,7 +300,7 @@ size influences the average size of the data chunks. Smaller chunks can lead to 
 
 * `-b <64|128>` or `--hash-bit-length <64|128>`: By default, SpriteShrink uses a 64-bit hash to identify unique data chunks. While the chance of two different chunks producing the same hash (a "collision") is astronomically low, it is not zero. This flag allows you to increase the hash size to 128 bits. This makes collisions even less likely, at the cost of a minor increase in memory usage, CPU time and final archive size. It is recommended to use this option if the hash verification step fails.
 
-* `--autotune-timeout <seconds>`: When using --auto-tune, SpriteShrink can sometimes spend a long time searching for the perfect parameters. This flag sets a time limit, in seconds, for each iteration of the tuning process. If an iteration hits the timeout, it will stop and use the best result it has found so far, ensuring the process finishes in a reasonable amount of time.
+* `--autotune-timeout <seconds>`: When using --auto-tune, sets a time limit, in seconds, for each trial (the default is 15). Once a trial takes longer, tuning stops and uses the best size found so far, or the default size if tuning hadn't reached it yet.
 
 * `--ignore-config`: SpriteShrink can load settings from a configuration file for convenience. This flag forces the application to ignore that file and run with its default settings or the ones you provide on the command line. This is useful for scripting or when you want to ensure a clean, predictable run without any stored preferences interfering.
 
@@ -347,8 +347,8 @@ hash_bit_length = 64
 # Default = false
 auto_tune = false
 
-# Sets the maximum time for each auto tune iteration to take. If exceeded take
-# the latest result.
+# Sets the maximum time for each auto tune trial to take. If exceeded, tuning
+# stops with the best size so far (or the default, if not yet tried).
 # Default = 15 seconds
 autotune_timeout = 15
 

@@ -947,6 +947,38 @@ fn a_disc_in_two_files_is_extracted_joined_or_as_its_files() {
     assert!(!split_dir.join("disc.bin").exists());
 }
 
+/*Optical auto-tune chunks the classified discs again for each window
+size, and with --low-memory keeps the best trial instead of chunking
+once more; both archives must extract to the disc.*/
+#[test]
+fn an_auto_tuned_disc_archive_extracts_the_disc() {
+    let tmp = TempDir::new().unwrap();
+    let input_dir = tmp.path().join("input");
+    fs::create_dir_all(&input_dir).unwrap();
+    let disc = [vec![0_u8; 150 * 2352], tiled_bytes(0xA0D1_0003, 150 * 2352)].concat();
+    fs::write(input_dir.join("disc.bin"), &disc).unwrap();
+    let cue = "FILE \"disc.bin\" BINARY\n\
+               \x20 TRACK 01 MODE2/2352\n\
+               \x20   INDEX 01 00:00:00\n\
+               \x20 TRACK 02 AUDIO\n\
+               \x20   INDEX 01 00:02:00\n";
+    fs::write(input_dir.join("disc.cue"), cue).unwrap();
+
+    for (name, extra) in [("memory", None), ("low_memory", Some("--low-memory"))] {
+        let archive = tmp.path().join(format!("{name}.ssmd"));
+        let out_dir = tmp.path().join(name);
+        let mut args = vec![
+            "--mode", "optical", "--auto-tune",
+            "-i", input_dir.to_str().unwrap(),
+            "-o", archive.to_str().unwrap(),
+        ];
+        args.extend(extra);
+        run_cli(&args);
+        extract_first(&archive, &out_dir);
+        assert_bytes_eq(&fs::read(out_dir.join("disc.bin")).unwrap(), &disc, name);
+    }
+}
+
 /// A GD-ROM sheet with its area markers.
 const GDROM_CUE: &str = "REM SINGLE-DENSITY AREA\n\
     FILE \"track1.bin\" BINARY\n\

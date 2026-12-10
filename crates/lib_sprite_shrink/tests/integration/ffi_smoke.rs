@@ -346,11 +346,11 @@ impl<'a> Compressor<'a> {
         }
     }
 
-    fn test_compression(&mut self) -> Result<usize, SsStatus> {
+    fn test_compression(&mut self) -> Result<u64, SsStatus> {
         self.test_compression_with(DICTIONARY_SIZE)
     }
 
-    fn test_compression_with(&mut self, dictionary_size: u64) -> Result<usize, SsStatus> {
+    fn test_compression_with(&mut self, dictionary_size: u64) -> Result<u64, SsStatus> {
         let mut size = 0;
         // SAFETY: the compressor is live, used by this thread only, and
         // `size` is a local.
@@ -682,7 +682,7 @@ fn the_compressor_refuses_null_pointers_bad_options_and_calls_out_of_order() {
 
     let null = ptr::null_mut();
     let mut size = 0_u64;
-    let mut estimate = 0_usize;
+    let mut estimate = 0_u64;
     let mut compressed = SsCompressed { prefix: ptr::null(), prefix_len: 0, dictionary_size: 0 };
     let handle = compressor.compressor;
     let options = compress_options();
