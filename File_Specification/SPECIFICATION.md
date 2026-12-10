@@ -149,7 +149,7 @@ SSMD uses a complex manifest to reconstruct CD sectors.
       data_stream_layout: Vec<DataChunkLayout<H>>, // Mode1/Mode2 Data tracks
       subheader_index: Vec<SubHeaderEntry>, // CD-XA Subheaders
       disc_exception_index: Vec<(u32, u32)>, // Index into Exception table
-      integrity_hash: u64,
+      integrity_hash: u64,                // XXH3-64 of the whole disc
   }
 
   struct DiscFile {
@@ -180,6 +180,14 @@ SSMD uses a complex manifest to reconstruct CD sectors.
     starts at sector 45000) and `SingleDensity` otherwise, including every
     track of a CD. Other CUE commands (FLAGS, CATALOG, ISRC, CD-Text, other
     REM lines) aren't stored.
+
+*   **Integrity hash:** `integrity_hash` is the XXH3-64 (default seed, 0) 
+    of the disc as extracted: every 2,352-byte sector of every file, files 
+    in order, as if joined into one image. PREGAP and POSTGAP sectors aren't
+    in a file and aren't hashed. It's 64 bits whatever the header's
+    `hash_type`, which applies only to chunk and block hashes. A reader
+    checks it after rebuilding the disc; a mismatch means the archive is
+    damaged or a sector was rebuilt wrongly.
 
 *   **Manifest layout by version:** `files` was added in format 2.1.
     bitcode stores no field names, so a reader picks the layout from the
