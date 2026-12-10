@@ -375,7 +375,10 @@ impl ExceptionRegistry {
         let (entries, new_ids) = order_by_bytes(&self.map)
             .ok_or(MapperError::TooManyExceptions)?;
 
-        let mut blob = Vec::new();
+        /*Sized up front: growing by doubling would copy the blob as it
+        grows, and leave up to twice its size allocated when it's turned
+        into an `Arc<[u8]>`.*/
+        let mut blob = Vec::with_capacity(entries.iter().map(Vec::len).sum());
         let mut index = Vec::with_capacity(entries.len());
 
         for data in entries {
