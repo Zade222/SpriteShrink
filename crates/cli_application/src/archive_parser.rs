@@ -97,9 +97,10 @@ pub fn parse_rom_indices(range: &str, file_count: u32)
 
 /// Reads and parses every part of an SSMC archive's metadata.
 ///
-/// Reads the format data to find where the metadata ends, then reads the
-/// archive up to there and parses it with `parse_ssmc_prefix`. The chunk
-/// index it returns holds absolute file offsets.
+/// Reads the format data to find where the last metadata section ends,
+/// then reads the archive up to there and parses it with
+/// `parse_ssmc_prefix`. The chunk index it returns holds absolute file
+/// offsets.
 ///
 /// # Errors
 ///
@@ -120,19 +121,18 @@ where
     )?;
     let format_data = parse_format_data(&bin_format_data)?;
 
-    let prefix = read_archive_prefix(
-        file_path,
-        format_data.metadata_prefix_end()
-    )?;
+    let end = format_data.metadata_end(header).ok_or_else(metadata_overflow)?;
+    let prefix = read_archive_prefix(file_path, end)?;
 
     Ok(parse_ssmc_prefix(&prefix)?)
 }
 
 /// Reads and parses every part of an SSMD archive's metadata.
 ///
-/// Reads the format data to find where the metadata ends, then reads the
-/// archive up to there and parses it with `parse_ssmd_prefix`. The chunk
-/// and audio block indexes it returns hold absolute file offsets.
+/// Reads the format data to find where the last metadata section ends,
+/// then reads the archive up to there and parses it with
+/// `parse_ssmd_prefix`. The chunk and audio block indexes it returns hold
+/// absolute file offsets.
 ///
 /// # Errors
 ///
@@ -153,12 +153,19 @@ where
     )?;
     let format_data = decode_ssmd_format_data(&bin_format_data)?;
 
-    let prefix = read_archive_prefix(
-        file_path,
-        format_data.metadata_prefix_end()
-    )?;
+    let end = format_data.metadata_end(header).ok_or_else(metadata_overflow)?;
+    let prefix = read_archive_prefix(file_path, end)?;
 
     Ok(parse_ssmd_prefix(&prefix)?)
+}
+
+/// The error for format data whose `metadata_end` is `None`: a section's
+/// end doesn't fit in a `u64`.
+fn metadata_overflow() -> CliError {
+    CliError::DataIntegrity(
+        "A metadata section of the archive ends past the largest possible \
+        file size.".to_string()
+    )
 }
 
 /// Reads the first `prefix_end` bytes of an archive. `read_file_data`

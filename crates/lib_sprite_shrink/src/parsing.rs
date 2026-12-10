@@ -429,8 +429,11 @@ pub fn parse_format_data(
 /// Reads every part of an SSMC archive's metadata from its prefix.
 ///
 /// `prefix` is the start of the archive, at least up to
-/// `SSMCFormatData::metadata_prefix_end`; any bytes past that are ignored.
-/// A host reads the header and format data first to find that length.
+/// `SSMCFormatData::metadata_end`; any bytes past that are ignored. A host
+/// reads the header and format data first, then calls
+/// `metadata_end(&header)` to find that length. Reading up to
+/// `metadata_prefix_end` also works but isn't safe on damaged archives:
+/// nothing checks `data_offset`, so it could be the whole archive.
 /// Each section is found only through the offsets the header and format
 /// data record, and each is checked against the end of `prefix`.
 ///
@@ -453,6 +456,8 @@ pub fn parse_ssmc_prefix<H>(
 where
     for<'de> H: Eq + std::hash::Hash + Deserialize<'de> + Decode<'de>,
 {
+    /*Every section read below must also be listed in
+    SSMCFormatData::metadata_end, or readers load too little to open the archive.*/
     let header_region = FileRegion {
         offset: 0,
         length: FileHeader::HEADER_SIZE.into(),

@@ -172,9 +172,11 @@ fn build_ssmd_prefix_length_equals_metadata_prefix_end() {
     for inputs in [inputs_with_audio([1_u64, 2, 3]), inputs_without_audio([1_u64, 2, 3])] {
         let prefix =
             build_ssmd_prefix(&inputs.parts(HASH_TYPE_XXH3_64)).unwrap();
-        let (_, format_data) = read_layout(&prefix);
+        let (header, format_data) = read_layout(&prefix);
 
         assert_eq!(prefix.len() as u64, format_data.metadata_prefix_end());
+        // Readers load this far; the writer leaves no gap before the audio.
+        assert_eq!(format_data.metadata_end(&header), Some(prefix.len() as u64));
         assert_eq!(
             format_data.data_offset,
             format_data.metadata_prefix_end() + inputs.audio_blob_size
