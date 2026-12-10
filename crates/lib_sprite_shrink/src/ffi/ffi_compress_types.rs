@@ -75,7 +75,8 @@ pub struct SsChunkOptions {
 ///
 /// * `compression_level`: The Zstandard level, 1 to 22.
 /// * `dictionary_size`: The largest dictionary to train, in bytes, at most
-///   `MAX_DICTIONARY_SIZE`.
+///   `MAX_DICTIONARY_SIZE`. Under `MIN_DICTIONARY_SIZE`, 0 included, the
+///   archive is built without a dictionary.
 /// * `dictionary_training`: `SS_DICTIONARY_FAST`, `SS_DICTIONARY_OPTIMIZE`
 ///   or `SS_DICTIONARY_FULL`.
 /// * `worker_count`: Threads compressing, 0 for one per core.
@@ -157,7 +158,8 @@ pub type SsProgressFn = Option<unsafe extern "C" fn(
 ///   write callback was given, in order. The bytes belong to the
 ///   compressor and stay valid until it's freed.
 /// * `dictionary_size`: The trained dictionary's size in bytes, 0 when the
-///   input had too little distinct data to train one.
+///   size asked for was under `MIN_DICTIONARY_SIZE` or the input had too
+///   little distinct data to train one.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct SsCompressed {

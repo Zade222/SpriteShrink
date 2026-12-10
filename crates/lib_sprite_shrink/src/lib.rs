@@ -47,7 +47,8 @@ pub use parsing::{
 
 mod processing;
 pub use processing::{
-    MAX_CHUNK_LEN, MAX_DICTIONARY_SIZE, MAX_WINDOW_SIZE, MIN_WINDOW_SIZE,
+    MAX_CHUNK_LEN, MAX_DICTIONARY_SIZE, MAX_WINDOW_SIZE, MIN_DICTIONARY_SIZE,
+    MIN_WINDOW_SIZE,
     DictionaryTraining, Hashable, SizeEstimate, SizeEstimator,
 };
 
