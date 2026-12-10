@@ -423,9 +423,9 @@ pub struct ChunkedDiscs<H, R, C> {
     toc: Vec<SSMDTocEntry>,
     /// One manifest per disc, in `toc` order.
     manifests: Vec<DiscManifest<H>>,
-    exception_index: Vec<u64>,
-    exception_blob: Vec<u8>,
-    subheader_table: Vec<[u8; 8]>,
+    exception_index: Arc<[u64]>,
+    exception_blob: Arc<[u8]>,
+    subheader_table: Arc<[[u8; 8]]>,
     /// The total size of the unique audio blocks.
     audio_size: u64,
     /// The unique data chunks' order and total size, and
@@ -1185,9 +1185,9 @@ pub struct AnalysedDiscs<R, C> {
     /// One entry per disc, sorted by name, without the `.bin` the archive
     /// adds.
     toc: Vec<SSMDTocEntry>,
-    exception_index: Vec<u64>,
-    exception_blob: Vec<u8>,
-    subheader_table: Vec<[u8; 8]>,
+    exception_index: Arc<[u64]>,
+    exception_blob: Arc<[u8]>,
+    subheader_table: Arc<[[u8; 8]]>,
 }
 
 impl<R, C> std::fmt::Debug for AnalysedDiscs<R, C> {
@@ -1303,9 +1303,9 @@ where
         inputs: Arc::new(inputs),
         discs: analyses,
         toc,
-        exception_index: exception_table.index,
-        exception_blob: exception_table.blob,
-        subheader_table: subheader_table.entries,
+        exception_index: exception_table.index.into(),
+        exception_blob: exception_table.blob.into(),
+        subheader_table: subheader_table.entries.into(),
     })
 }
 
@@ -1321,7 +1321,8 @@ where
     /// handled on up to `options.worker_threads` threads at once.
     ///
     /// Borrows the analysis, so it can be called again for another window
-    /// size; each result has its own chunks. `progress` is called with the
+    /// size; each result has its own chunks and shares the analysis's
+    /// exception and subheader tables. `progress` is called with the
     /// bytes of each disc read, from several threads at once.
     ///
     /// # Errors
@@ -1371,15 +1372,16 @@ where
         /*Ordered once, for every trial and for compressing.*/
         let data_order = ssmd_data_order(&manifests);
 
-        /*Cloned once per chunking, so the analysis stays for the next; the
-        tables are small next to the chunks.*/
+        /*The analysis stays for the next chunking, so the result shares its
+        tables. The table of contents is copied: compressing renames its
+        entries, and it has one per disc.*/
         Ok(ChunkedDiscs {
             shared: Arc::new(shared),
             toc: self.toc.clone(),
             manifests,
-            exception_index: self.exception_index.clone(),
-            exception_blob: self.exception_blob.clone(),
-            subheader_table: self.subheader_table.clone(),
+            exception_index: Arc::clone(&self.exception_index),
+            exception_blob: Arc::clone(&self.exception_blob),
+            subheader_table: Arc::clone(&self.subheader_table),
             audio_size: audio_size.into_inner(),
             estimator: SizeEstimator::new(data_order, data_size.into_inner()),
             metadata_len: OnceLock::new(),
