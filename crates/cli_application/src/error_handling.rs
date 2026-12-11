@@ -21,6 +21,7 @@ use directories::ProjectDirs;
 use range_parser::RangeError;
 use thiserror::Error;
 use tracing::{
+    Level,
     level_filters::LevelFilter,
     debug,
     warn
@@ -29,9 +30,11 @@ use tracing_appender::{
     rolling, non_blocking::WorkerGuard,
 };
 use tracing_subscriber::{
+    Layer,
+    filter::filter_fn,
+    fmt::{self, writer::MakeWriterExt},
     prelude::*,
     registry,
-    fmt,
 };
 
 use crate::{
@@ -247,32 +250,32 @@ impl IsCancelled for CliError {
 /// This function sets up a dual-layered logging system using the `tracing`
 /// crate. It is responsible for:
 ///
-/// 1.  **Console Logging**: A layer that writes formatted log messages to
-///     standard output. The verbosity of this layer is controlled by the
-///     `verbose` and `quiet` flags.
+/// 1.  **Console Logging**: A layer that writes warnings and errors to
+///     standard error and other messages to standard output, so `--list`
+///     and `--metadata` output stays parseable. `quiet` turns it off.
+///     Events with the target [`LOG_FILE_ONLY`] are left out.
 /// 2.  **File Logging**: A layer that writes logs in JSON format to a
 ///     rolling daily log file (`debug.log`). This file is stored in a
-///     platform-appropriate local data directory. This layer is configured
-///     to only capture messages at the `ERROR` level and above.
+///     platform specific local data directory, at `file_log_level`.
 ///
 /// The file logger uses a non-blocking writer to minimize performance
-/// impact. The returned `WorkerGuard` must be kept in scope for the
+/// impact. The returned `WorkerGuard`, if any, must be kept in scope for the
 /// duration of the application's life to ensure that all log messages
 /// are flushed to disk before the program exits.
 ///
 /// # Arguments
 ///
-/// * `verbose`: If `true`, the console log level is set to `DEBUG` for
-///   detailed output.
-/// * `quiet`: If `true`, all console output is suppressed by setting the
-///   log level to `OFF`. If both `verbose` and `quiet` are false, the
-///   level defaults to `INFO`.
+/// * `quiet`: If `true`, console logging is off; otherwise it shows
+///   `INFO` and above.
+/// * `file_log_level`: `"error"`, `"warning"`, `"info"`, `"debug"` or
+///   `"off"` (no log file). Anything else logs errors and warns about it.
 ///
 /// # Returns
 ///
 /// A `Result` which is:
-/// - `Ok(WorkerGuard)` containing the guard for the non-blocking file
-///   writer. The caller is responsible for holding onto this guard.
+/// - `Ok(Some(guard))` when the log file is on: the guard for the
+///   non-blocking file writer, which the caller must hold onto.
+/// - `Ok(None)` when it's off.
 /// - `Err(CliError)` if the logging system cannot be initialized.
 ///
 /// # Errors
@@ -299,14 +302,26 @@ pub fn initiate_logging(
         LevelFilter::INFO
     };
 
-    if file_log_level != "off"{
-        let console_layer = fmt::layer()
-        .with_writer(std::io::stdout)
+    /*Warnings and errors go to stderr: `--list` and `--metadata` print
+    JSON on stdout, which must parse.*/
+    /*One filter, not two `with_filter` calls: nested per-layer filters lose
+    the level hint, so tracing could no longer skip a disabled `debug!` at
+    its call site. The hint only informs tracing; the closure still has to
+    check the level.*/
+    let console_filter = filter_fn(move |metadata| {
+        *metadata.level() <= console_level && metadata.target() != LOG_FILE_ONLY
+    })
+    .with_max_level_hint(console_level);
+    let console_layer = fmt::layer()
+        .with_writer(
+            std::io::stderr.with_max_level(Level::WARN).or_else(std::io::stdout)
+        )
         .without_time()
         .with_level(false)
         .with_target(false)
-        .with_filter(console_level);
+        .with_filter(console_filter);
 
+    if file_log_level != "off"{
             let file_appender = rolling::daily(
                 log_dir,
                 "debug.log");
@@ -333,9 +348,10 @@ pub fn initiate_logging(
             .with_writer(non_blocking_writer)
             .with_filter(log_file_level);
 
+        //The console layer goes first in both branches, so it has one type.
         registry()
-            .with(file_layer)
             .with(console_layer)
+            .with(file_layer)
             .try_init()?;
 
         if warning_flag {
@@ -347,13 +363,6 @@ pub fn initiate_logging(
 
         Ok(Some(guard))
     } else {
-        let console_layer = fmt::layer()
-            .with_writer(std::io::stdout)
-            .without_time()
-            .with_level(false)
-            .with_target(false)
-            .with_filter(console_level);
-
         registry()
             .with(console_layer)
             .try_init()?;
@@ -362,6 +371,11 @@ pub fn initiate_logging(
         Ok(None)
     }
 }
+
+/// The target for log events meant only for the log file, such as an
+/// error that is also printed to stderr directly (which `--quiet` doesn't
+/// hide). The console layer skips them.
+pub const LOG_FILE_ONLY: &str = "sprite_shrink::log_file_only";
 
 /// The report for a configuration file at `path` that doesn't load:
 /// `message` is the parser's reason, and `span` the bytes of `contents`

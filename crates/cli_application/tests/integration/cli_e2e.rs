@@ -839,15 +839,18 @@ fn a_skipped_subfolder_is_not_called_a_symbolic_link() {
         .unwrap();
     let archive = tmp.path().join("roms.ssmc");
 
-    let stdout = stdout_of(&[
+    let output = cli_output(&[
         "-i", input_dir.to_str().unwrap(),
         "-o", archive.to_str().unwrap(),
     ]);
-    assert!(
-        stdout.contains("folders inside an input folder aren't searched"),
-        "stdout:\n{stdout}"
-    );
-    assert!(!stdout.contains("symbolic link"), "stdout:\n{stdout}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!reported_error(&output), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let skipped = "folders inside an input folder aren't searched";
+    // Warnings go to stderr, so `--list` and `--metadata` JSON stays clean.
+    assert!(stderr.contains(skipped), "stderr:\n{stderr}");
+    assert!(!stderr.contains("symbolic link"), "stderr:\n{stderr}");
+    assert!(!stdout.contains(skipped), "stdout:\n{stdout}");
 
     // Only the two top-level files were archived.
     let list = stdout_of(&["-i", archive.to_str().unwrap(), "--list"]);

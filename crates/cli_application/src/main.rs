@@ -41,7 +41,10 @@ mod auto_tune;
 mod cli_types;
 mod error_handling;
 use error_handling::{
-    CliError, config_error_report, initiate_logging};
+    LOG_FILE_ONLY,
+    CliError,
+    config_error_report, initiate_logging
+};
 mod progress;
 mod storage_io;
 use crate::{
@@ -327,8 +330,9 @@ fn finish(result: Result<(), CliError>) -> ExitCode {
             ExitCode::from(EXIT_CANCELLED)
         }
         Err(e) => {
-            error!("Application encountered an error and has exited. \
-                Error: {}", e
+            //Printed directly, so `--quiet` doesn't hide it.
+            error!(target: LOG_FILE_ONLY, "Application encountered an error \
+                and has exited. Error: {}", e
             );
             eprintln!("\nError: {e}");
             ExitCode::FAILURE
@@ -426,12 +430,15 @@ fn main() -> Result<ExitCode, CliError>{
             debug!("Command-line arguments are valid.");
         },
         Err(e) => {
-            error!(error = %e, "Invalid command-line arguments. \
-                Please verify input."
+            //Printed directly, so `--quiet` doesn't hide it.
+            error!(target: LOG_FILE_ONLY, error = %e, "Invalid command-line \
+                arguments. Please verify input."
             );
             eprintln!("\nError: {}", e);
 
-            std::process::exit(1);
+            /*Returned rather than `process::exit`, so `_guard` is dropped
+            and the log file gets the error above.*/
+            return Ok(ExitCode::FAILURE);
         }
     }
 
