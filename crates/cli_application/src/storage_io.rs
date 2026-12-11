@@ -540,6 +540,59 @@ fn leftover_warning(temp: &LeftoverTemp) -> String {
     }
 }
 
+/// Checks that the file system holding `dir` has room for `needed` more
+/// bytes, as far as it says. `dir` may not exist yet (extraction with `-f`
+/// creates it); its nearest existing parent is asked instead.
+///
+/// The answer can be stale by the time the bytes are written, so callers
+/// check before each file as well as up front. If the free space can't be
+/// read (an error from the file system, or one that reports no size), the
+/// check is skipped and logged at debug level: a write that then runs out
+/// of space still fails as it would without the check.
+///
+/// # Errors
+///
+/// `CliError::NotEnoughSpace` if the file system reports less than
+/// `needed` bytes free.
+pub fn check_free_space(dir: &Path, needed: u64) -> Result<(), CliError> {
+    let Some(existing) = nearest_existing(dir) else {
+        debug!("No existing folder above {} to read free space from.", dir.display());
+        return Ok(());
+    };
+    match fs4::statvfs(existing) {
+        /*A file system that doesn't report its size, such as a FUSE one
+        without statfs, gives 0 for every figure: unknown, not full.*/
+        Ok(stats) if stats.total_space() == 0 => {
+            debug!("{} reports no size, so its free space is unknown.", existing.display());
+            Ok(())
+        }
+        Ok(stats) => enough_space(existing, needed, stats.available_space()),
+        Err(e) => {
+            debug!("Couldn't read the free space in {}: {e}", existing.display());
+            Ok(())
+        }
+    }
+}
+
+/// `dir`, or its nearest parent that exists. A relative path's last
+/// parent is the empty path, which means the current folder (as in
+/// [`parent_dir`]); `Path::new("").exists()` is always false, so it's
+/// asked about as `.`.
+fn nearest_existing(dir: &Path) -> Option<&Path> {
+    dir.ancestors()
+        .map(|dir| if dir.as_os_str().is_empty() { Path::new(".") } else { dir })
+        .find(|dir| dir.exists())
+}
+
+/// [`check_free_space`]'s comparison: an error if `available` bytes in
+/// `dir` are fewer than `needed`.
+fn enough_space(dir: &Path, needed: u64, available: u64) -> Result<(), CliError> {
+    if available < needed {
+        return Err(CliError::NotEnoughSpace { dir: dir.to_path_buf(), needed, available });
+    }
+    Ok(())
+}
+
 /// What a write does when its final path already exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExistingFile {
@@ -1118,6 +1171,35 @@ mod tests {
         assert_eq!(
             unknown_config_keys(&path).unwrap(),
             ["compresion_level", "optimize_dictionary"]
+        );
+    }
+
+    /// A folder that doesn't exist yet is checked through its nearest
+    /// existing parent, against the free space the file system reports.
+    #[test]
+    fn free_space_is_checked_on_the_nearest_existing_folder() {
+        let tmp = TempDir::new().unwrap();
+        let missing = tmp.path().join("out/discs");
+
+        enough_space(tmp.path(), 5, 5).unwrap();
+        assert!(matches!(
+            enough_space(tmp.path(), 6, 5),
+            Err(CliError::NotEnoughSpace { .. })
+        ));
+        let result = check_free_space(&missing, u64::MAX);
+        let Err(CliError::NotEnoughSpace { dir, needed, .. }) = result else {
+            panic!("expected NotEnoughSpace for {}: {result:?}", tmp.path().display());
+        };
+        assert_eq!((dir.as_path(), needed), (tmp.path(), u64::MAX));
+    }
+
+    /*A relative path's last parent is "", which never exists, so a
+    relative output folder that didn't exist yet skipped the check.*/
+    #[test]
+    fn a_relative_missing_folder_is_checked_on_the_current_folder() {
+        assert_eq!(
+            nearest_existing(Path::new("no_such_folder/discs")),
+            Some(Path::new("."))
         );
     }
 
