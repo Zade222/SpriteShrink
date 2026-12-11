@@ -13,7 +13,7 @@ use std::{
     fs::{create_dir_all, symlink_metadata},
     hash::Hash,
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, atomic::{AtomicBool, Ordering},
     },
@@ -45,7 +45,8 @@ use crate::{
     progress::{byte_bar, shows_progress},
     storage_io::{
         ArchiveFile, ExistingFile,
-        has_extension, write_split_via_temp, write_via_temp
+        has_extension, warn_about_leftover_temps, write_split_via_temp,
+        write_via_temp
     },
 };
 
@@ -245,6 +246,18 @@ fn check_plan(
         .fold(0_u64, |total, plan| total.saturating_add(plan.size));
     println!("Extracting {} entries, {total} bytes.", plans.len());
     Ok(total)
+}
+
+/// Warns about temp files an interrupted run left for any file `plans`
+/// writes in `out_dir`. Called before this run makes a temp file of its
+/// own.
+fn warn_about_leftovers(out_dir: &Path, plans: &[EntryPlan]) {
+    let paths: Vec<PathBuf> = plans
+        .iter()
+        .flat_map(|plan| &plan.names)
+        .map(|name| out_dir.join(name))
+        .collect();
+    warn_about_leftover_temps(paths.iter().map(PathBuf::as_path));
 }
 
 /// Executes the file extraction process from an archive.
@@ -554,6 +567,7 @@ where
         })
         .collect::<Result<Vec<_>, CliError>>()?;
     let total = check_plan(out_dir, &plans, existing)?;
+    warn_about_leftovers(out_dir, &plans);
 
     if !out_dir.exists() && !args.force{
         return Err(CliError::InvalidOutputPath())
@@ -667,6 +681,7 @@ where
         layouts.push((parts, split));
     }
     let total = check_plan(out_dir, &plans, existing)?;
+    warn_about_leftovers(out_dir, &plans);
 
     if !out_dir.exists() && !args.force{
         return Err(CliError::InvalidOutputPath())
