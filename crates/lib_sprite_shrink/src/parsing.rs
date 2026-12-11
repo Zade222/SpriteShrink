@@ -433,7 +433,8 @@ pub fn parse_format_data(
 /// reads the header and format data first, then calls
 /// `metadata_end(&header)` to find that length. Reading up to
 /// `metadata_prefix_end` also works but isn't safe on damaged archives:
-/// nothing checks `data_offset`, so it could be the whole archive.
+/// nothing bounds `data_offset` from above, so it could be the whole
+/// archive.
 /// Each section is found only through the offsets the header and format
 /// data record, and each is checked against the end of `prefix`.
 ///
@@ -443,7 +444,8 @@ pub fn parse_format_data(
 /// # Errors
 ///
 /// Returns a `ParsingError` if the header is invalid or isn't for an SSMC
-/// archive, a section lies outside `prefix`, a section fails to decode, a
+/// archive, a section lies outside `prefix` or ends past
+/// the start of the stored data, a section fails to decode, a
 /// file manifest lists a chunk longer than `MAX_CHUNK_LEN`, a manifest
 /// fails the check [`CheckedManifest::new`] makes or disagrees with its
 /// table of contents entry
@@ -471,12 +473,6 @@ where
         )).into());
     }
 
-    let toc_region = FileRegion {
-        offset: header.enc_toc_offset.into(),
-        length: header.enc_toc_length.into(),
-    };
-    let toc = parse_file_toc(toc_region.bytes_in(prefix, "table of contents")?)?;
-
     let format_data_region = FileRegion {
         offset: header.format_data_offset.into(),
         length: SSMCFormatData::SIZE,
@@ -484,6 +480,15 @@ where
     let format_data = parse_format_data(
         format_data_region.bytes_in(prefix, "format data")?
     )?;
+    /*The same check readers make before loading the prefix, made before
+    any variable-length section is decoded.*/
+    format_data.metadata_end(&header)?;
+
+    let toc_region = FileRegion {
+        offset: header.enc_toc_offset.into(),
+        length: header.enc_toc_length.into(),
+    };
+    let toc = parse_file_toc(toc_region.bytes_in(prefix, "table of contents")?)?;
 
     let manifests = parse_file_metadata(
         format_data.enc_manifest.bytes_in(prefix, "file manifest")?

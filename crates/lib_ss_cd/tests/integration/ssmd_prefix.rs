@@ -176,7 +176,7 @@ fn build_ssmd_prefix_length_equals_metadata_prefix_end() {
 
         assert_eq!(prefix.len() as u64, format_data.metadata_prefix_end());
         // Readers load this far; the writer leaves no gap before the audio.
-        assert_eq!(format_data.metadata_end(&header), Some(prefix.len() as u64));
+        assert_eq!(format_data.metadata_end(&header).unwrap(), prefix.len() as u64);
         assert_eq!(
             format_data.data_offset,
             format_data.metadata_prefix_end() + inputs.audio_blob_size

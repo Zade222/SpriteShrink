@@ -819,20 +819,27 @@ impl SSMDFormatData {
     /// of the sections [`parse_ssmd_prefix`] reads (the header, the table
     /// of contents `header` records, the format data, the disc manifest,
     /// the dictionary, the chunk, audio and exception indexes, the
-    /// subheader table and the exception data). `None` if a section's end
-    /// doesn't fit in a `u64`.
+    /// subheader table and the exception data).
     ///
     /// The writer puts the audio straight after these, so this equals
     /// [`Self::metadata_prefix_end`] for an archive it wrote. Readers use
-    /// this instead because nothing checks that `audio_data.offset` follows
-    /// the metadata: a damaged one could make a reader load the whole
-    /// archive. The sections' own lengths aren't capped here, so a damaged
-    /// length can still make this as large as the archive.
+    /// this instead, so a damaged `audio_data.offset` can't make them load
+    /// the whole archive. Every section must end by the start of the audio
+    /// and of the data chunks (just the data chunks if `audio_data` has
+    /// offset and length 0, meaning no audio), so one damaged section
+    /// length or offset is refused here, before anything is read. A length
+    /// and offset damaged to match still pass, and the read is then
+    /// bounded only by the archive's size.
+    ///
+    /// # Errors
+    ///
+    /// `ParsingError::SectionOutOfBounds` (inside
+    /// `SpriteShrinkCDError::SpriteShrink`) if a section's end doesn't fit
+    /// in a `u64` or is past the start of the stored data.
     ///
     /// [`parse_ssmd_prefix`]: crate::parse_ssmd_prefix
-    #[must_use]
-    pub fn metadata_end(&self, header: &FileHeader) -> Option<u64> {
-        FileRegion::furthest_end(&[
+    pub fn metadata_end(&self, header: &FileHeader) -> Result<u64, SpriteShrinkCDError> {
+        Ok(FileRegion::metadata_end(&[
             FileRegion { offset: 0, length: FileHeader::HEADER_SIZE.into() },
             FileRegion {
                 offset: header.enc_toc_offset.into(),
@@ -846,7 +853,19 @@ impl SSMDFormatData {
             self.enc_excep_index,
             self.subheader_table,
             self.exception_data,
-        ])
+        ], self.data_start())?)
+    }
+
+    /// Where the stored data starts: the audio blob, or the data chunks
+    /// if they come first. An `audio_data` with offset and length both 0
+    /// means there is no audio, so only `data_offset` counts.
+    fn data_start(&self) -> u64 {
+        let no_audio = self.audio_data.offset == 0 && self.audio_data.length == 0;
+        if no_audio {
+            self.data_offset
+        } else {
+            self.audio_data.offset.min(self.data_offset)
+        }
     }
 
     /// Returns the format data as it's stored in an archive, with every
@@ -998,6 +1017,27 @@ impl Display for TrackType {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    /// Offset and length 0 mean no audio, so only `data_offset` bounds the
+    /// metadata. An empty audio region anywhere else still bounds it.
+    #[test]
+    fn an_audio_region_of_all_zeros_means_no_audio() {
+        let header = FileHeader {
+            enc_toc_offset: 36,
+            enc_toc_length: 10,
+            format_data_offset: 46,
+            ..FileHeader::zeroed()
+        };
+        let metadata_end = 46 + SSMDFormatData::SIZE;
+        let mut format_data = SSMDFormatData {
+            data_offset: metadata_end,
+            ..SSMDFormatData::zeroed()
+        };
+        assert_eq!(format_data.metadata_end(&header).unwrap(), metadata_end);
+
+        format_data.audio_data.offset = metadata_end - 1;
+        format_data.metadata_end(&header).unwrap_err();
+    }
 
     proptest! {
         #[test]

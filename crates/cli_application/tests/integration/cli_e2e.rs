@@ -286,6 +286,27 @@ fn failure_output(args: &[&str]) -> String {
     printed
 }
 
+/*`--list` read the table of contents at the length the header gives, so a
+damaged length that stayed inside the file read up to the whole archive
+before decoding failed. Now it's refused from the format data first.*/
+#[test]
+fn listing_refuses_a_toc_length_that_runs_into_the_data() {
+    let tmp = TempDir::new().unwrap();
+    let mut bytes = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/compat/v2/roms.ssmc"),
+    )
+    .unwrap();
+    let header = parse_file_header(&bytes[..36]).unwrap();
+    // enc_toc_length is the u32 at byte 28: run the TOC to the file's end.
+    let to_end = u32::try_from(bytes.len()).unwrap() - header.enc_toc_offset;
+    bytes[28..32].copy_from_slice(&to_end.to_le_bytes());
+    let archive = tmp.path().join("damaged.ssmc");
+    fs::write(&archive, &bytes).unwrap();
+
+    let printed = failure_output(&["-i", archive.to_str().unwrap(), "--list"]);
+    assert!(printed.contains("past the start of the stored data"), "output:\n{printed}");
+}
+
 #[test]
 fn library_errors_are_reported_with_their_detail() {
     let tmp = TempDir::new().unwrap();

@@ -791,6 +791,27 @@ fn opening_reads_only_the_metadata_even_with_a_gap_before_the_audio() {
     assert_eq!(archive.disc_reader(PLAIN).unwrap().read(0, 1).unwrap(), image()[..SECTOR]);
 }
 
+/*A damaged section length that kept the section inside the archive made
+opening read up to the archive's end, and the in-memory open accepted it.*/
+#[test]
+fn a_section_reaching_into_the_audio_is_refused_before_reading_it() {
+    let built = build::<u64>(HASH_TYPE_XXH3_64);
+    let mut bytes = built.bytes.clone();
+    let header = parse_file_header(&bytes[..FileHeader::HEADER_SIZE as usize]).unwrap();
+    let start = header.format_data_offset as usize;
+    let end = start + usize::try_from(SSMDFormatData::SIZE).unwrap();
+    let mut format_data = decode_ssmd_format_data(&bytes[start..end]).unwrap();
+    format_data.exception_data.length =
+        bytes.len() as u64 - format_data.exception_data.offset;
+    bytes[start..end].copy_from_slice(&format_data.to_le_bytes());
+
+    let reader = Reader::new(bytes.clone());
+    assert!(matches!(open(Open::Reader, &bytes, &reader), Err(SsStatus::InvalidArchive)));
+    // Only the header and format data were read.
+    assert_eq!(reader.furthest.load(Ordering::Relaxed), end as u64);
+    assert!(matches!(open(Open::Memory, &bytes, &reader), Err(SsStatus::InvalidArchive)));
+}
+
 #[test]
 fn a_damaged_or_cut_short_archive_is_refused_on_opening() {
     let built = build::<u64>(HASH_TYPE_XXH3_64);
