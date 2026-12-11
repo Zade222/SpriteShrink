@@ -278,6 +278,8 @@ SpriteShrink's exit status tells scripts whether a run worked:
 
 The [Helper Scripts](#helper-scripts) use this to report which games failed.
 
+Warnings, errors and the `--progress` bars are printed to standard error. Everything else, including the `--list` and `--metadata` output, goes to standard output, so a script can read the JSON from standard output even when a warning is shown.
+
 ---
 
 ## Advanced Usage & Performance Tuning
