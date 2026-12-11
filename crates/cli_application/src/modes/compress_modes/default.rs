@@ -33,7 +33,8 @@ use crate::{
         CompressionProgress, byte_bar, compression_summary, shows_progress
     },
     storage_io::{
-        parent_dir, write_archive, ExistingFile, InputFiles, entry_name
+        InputFiles, ExistingFile,
+        entry_name, parent_dir, warn_about_leftover_temps, write_archive,
     },
     utils::{process_in_memory_check, set_priority},
 };
@@ -87,6 +88,9 @@ where
         + for<'de> serde::Deserialize<'de>
 {
     debug!("Running default compression mode.");
+
+    //Before this run makes a temp file of its own.
+    warn_about_leftover_temps([final_output_path]);
 
     set_priority()?;
 

@@ -40,7 +40,8 @@ use crate::{
         count_bar, shows_progress
     },
     storage_io::{
-        ExistingFile, InputFiles, has_extension, parent_dir, write_archive
+        ExistingFile, InputFiles,
+        has_extension, parent_dir, warn_about_leftover_temps, write_archive,
     },
     utils::{process_in_memory_check, set_priority},
 };
@@ -84,6 +85,9 @@ where
         Ord
 {
     debug!("Running optical bin/cue compression mode.");
+
+    //Before this run makes a temp file of its own.
+    warn_about_leftover_temps([final_output_path]);
 
     set_priority()?;
 

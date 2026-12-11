@@ -7,17 +7,18 @@
 //! designed to be robust and provide clear error handling.
 
 use std::{
-    collections::BTreeMap,
-    fs::{self, File, metadata, read_dir, remove_file},
+    collections::{BTreeMap, HashSet},
+    fs::{self, DirEntry, File, TryLockError, metadata, read_dir, remove_file},
     io::{self, BufWriter, Seek, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::SystemTime
 };
 
+use bytesize::ByteSize;
 use directories::ProjectDirs;
 use tempfile::{Builder, NamedTempFile};
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::{
     cli_types::{APPIDENTIFIER, SpriteShrinkConfig},
@@ -232,6 +233,10 @@ pub fn files_from_dirs(
 /// can use all of them, so the temp name can't hold the whole of it.
 const TEMP_NAME_MAX: usize = 64;
 
+/// The random characters in a temp file's name, between the final name
+/// and `.tmp`.
+const TEMP_RANDOM_LEN: usize = 6;
+
 /// Writes the file at `final_path` through a temp file in the same folder,
 /// so `final_path` is either left as it was or replaced by the complete
 /// new file.
@@ -361,7 +366,7 @@ fn create_temp(final_path: &Path) -> io::Result<NamedTempFile> {
 
     let prefix = temp_prefix(final_path);
     let mut builder = Builder::new();
-    builder.prefix(&prefix).suffix(".tmp");
+    builder.prefix(&prefix).suffix(".tmp").rand_bytes(TEMP_RANDOM_LEN);
     /*tempfile creates files only the owner can read (0o600). Ask for what
     File::create asks for, so the finished file gets the usual permissions
     (0o666 less the umask).*/
@@ -370,7 +375,169 @@ fn create_temp(final_path: &Path) -> io::Result<NamedTempFile> {
         std::os::unix::fs::PermissionsExt::from_mode(0o666)
     );
 
-    builder.tempfile_in(dir)
+    let tmp = builder.tempfile_in(dir)?;
+    /*Held until the file is renamed or deleted, so `leftover_temps` in
+    another run can tell this one is still writing it. `lock` waits rather
+    than failing if such a run is probing the file at this moment; a probe
+    holds its lock only to read the size. On a file system that can't lock
+    files, only that check is lost.*/
+    if let Err(e) = tmp.as_file().lock() {
+        debug!("Couldn't lock {}: {e}", tmp.path().display());
+    }
+    Ok(tmp)
+}
+
+/// A temp file found by [`leftover_temps`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct LeftoverTemp {
+    pub path: PathBuf,
+    pub size: u64,
+    pub ownership: Ownership,
+}
+
+/// What the lock check says about a [`LeftoverTemp`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ownership {
+    /// Its lock was free, so no run on this machine is writing it.
+    Abandoned,
+    /// It couldn't be locked, so a live run may still be writing it.
+    Unknown,
+}
+
+/// The temp files [`write_via_temp`] made for any of `final_paths` that no
+/// run seems to be writing: in each path's folder, named as
+/// [`create_temp`] names them, not empty, and not locked. A run holds the
+/// lock on its temp files until it renames or deletes them, so where the
+/// file system supports locks, these were left by a run that was killed.
+/// A matching file that can't be locked at all is listed as
+/// [`Ownership::Unknown`].
+///
+/// Limits:
+/// - Temp names keep only the first [`TEMP_NAME_MAX`] bytes of the final
+///   name, so outputs whose names share those bytes match each other's
+///   temp files.
+/// - NFS mounted with `local_lock` keeps locks on each machine, so a temp
+///   file another machine is writing looks abandoned.
+/// - A temp file is locked just after it's created. Empty files are
+///   skipped, which covers that moment.
+///
+/// Call it before the run creates any temp file, so none of its own can be
+/// listed. Each folder is listed once; a folder that doesn't exist has
+/// none. A file that can't be checked is skipped (logged at debug level).
+/// The files are sorted by path.
+///
+/// # Errors
+///
+/// An I/O error if a folder that exists can't be listed.
+pub fn leftover_temps<'a>(
+    final_paths: impl IntoIterator<Item = &'a Path>,
+) -> io::Result<Vec<LeftoverTemp>> {
+    let mut prefixes: BTreeMap<&Path, HashSet<String>> = BTreeMap::new();
+    for path in final_paths {
+        prefixes.entry(parent_dir(path)).or_default().insert(temp_prefix(path));
+    }
+
+    let mut found = Vec::new();
+    for (dir, prefixes) in prefixes {
+        let entries = match read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    debug!("Couldn't read an entry in {}: {e}", dir.display());
+                    continue;
+                }
+            };
+            if let Some(temp) = check_candidate(&entry, &prefixes) {
+                found.push(temp);
+            }
+        }
+    }
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(found)
+}
+
+/// `entry` as a [`LeftoverTemp`], or `None` if it isn't a temp file for
+/// one of `prefixes`, is empty, is locked by a live run, or can't be
+/// checked (logged at debug level). See [`leftover_temps`].
+fn check_candidate(entry: &DirEntry, prefixes: &HashSet<String>) -> Option<LeftoverTemp> {
+    let name = entry.file_name();
+    let stem = name.to_str()?.strip_suffix(".tmp")?;
+    let split = stem.len().checked_sub(TEMP_RANDOM_LEN)?;
+    let (prefix, random) = (stem.get(..split)?, stem.get(split..)?);
+    if !random.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        || !prefixes.contains(prefix)
+    {
+        return None;
+    }
+
+    let path = entry.path();
+    let checked = (|| {
+        if !entry.file_type()?.is_file() {
+            return Ok(None);
+        }
+        let file = File::open(&path)?;
+        /*Shared, so the file can stay open read-only: NFS turns these locks
+        into fcntl locks, where an exclusive one needs write access. It
+        still can't be taken while the writer holds its exclusive lock. It's
+        released when `file` is dropped.*/
+        let ownership = match file.try_lock_shared() {
+            Ok(()) => Ownership::Abandoned,
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(e)) => {
+                debug!("Couldn't lock {}: {e}", path.display());
+                Ownership::Unknown
+            }
+        };
+        let size = file.metadata()?.len();
+        Ok::<_, io::Error>((size > 0).then_some((size, ownership)))
+    })();
+    match checked {
+        Ok(Some((size, ownership))) => Some(LeftoverTemp { path, size, ownership }),
+        Ok(None) => None,
+        Err(e) => {
+            debug!("Couldn't check {}: {e}", path.display());
+            None
+        }
+    }
+}
+
+/// Warns about each of [`leftover_temps`] for `final_paths`, naming it and
+/// its size. A failure to look is only logged at debug level: it doesn't
+/// stop the run.
+pub fn warn_about_leftover_temps<'a>(final_paths: impl IntoIterator<Item = &'a Path>) {
+    match leftover_temps(final_paths) {
+        Ok(found) => {
+            for temp in found {
+                warn!("{}", leftover_warning(&temp));
+            }
+        }
+        Err(e) => debug!("Couldn't look for leftover temporary files: {e}"),
+    }
+}
+
+/// The warning for `temp`.
+fn leftover_warning(temp: &LeftoverTemp) -> String {
+    let found = format!(
+        "Found {} ({}), a temporary file",
+        temp.path.display(),
+        ByteSize::b(temp.size)
+    );
+    match temp.ownership {
+        Ownership::Abandoned => format!(
+            "{found} left by an interrupted SpriteShrink run. This run isn't \
+            using it; delete it to free the space."
+        ),
+        Ownership::Unknown => format!(
+            "{found} from a SpriteShrink run. This run isn't using it, but \
+            the file couldn't be locked to tell whether another run is \
+            still writing it; delete it only if none is."
+        ),
+    }
 }
 
 /// What a write does when its final path already exists.
@@ -937,6 +1104,46 @@ mod tests {
             unknown_config_keys(&path).unwrap(),
             ["compresion_level", "optimize_dictionary"]
         );
+    }
+
+    #[test]
+    fn only_temp_files_named_for_the_output_are_leftovers() {
+        let tmp = TempDir::new().unwrap();
+        let output = tmp.path().join("game.ssmc");
+        let leftover = tmp.path().join(".game.ssmc.a1B2c3.tmp");
+        fs::write(&leftover, [0_u8; 10]).unwrap();
+        // Empty, as a temp file is just before its writer locks it.
+        fs::write(tmp.path().join(".game.ssmc.e4F5g6.tmp"), b"").unwrap();
+        // Close to the pattern, but not what `create_temp` makes for it.
+        for name in [
+            ".game.ssmc.tmp",
+            ".game.ssmc.a1B2c.tmp",
+            ".game.ssmc.a1-2c3.tmp",
+            "game.ssmc.a1B2c3.tmp",
+            ".other.ssmc.a1B2c3.tmp",
+        ] {
+            fs::write(tmp.path().join(name), b"x").unwrap();
+        }
+
+        assert_eq!(
+            leftover_temps([output.as_path()]).unwrap(),
+            [LeftoverTemp { path: leftover, size: 10, ownership: Ownership::Abandoned }]
+        );
+        // A folder that doesn't exist yet has none.
+        let missing = tmp.path().join("missing/game.ssmc");
+        assert_eq!(leftover_temps([missing.as_path()]).unwrap(), []);
+    }
+
+    #[test]
+    fn a_temp_file_a_run_is_writing_isnt_a_leftover() {
+        let tmp = TempDir::new().unwrap();
+        let output = tmp.path().join("game.ssmc");
+        let mut writing = create_temp(&output).unwrap();
+        // Not empty, so only the lock keeps it off the list.
+        writing.write_all(b"x").unwrap();
+
+        assert_eq!(leftover_temps([output.as_path()]).unwrap(), []);
+        drop(writing);
     }
 
     #[test]
