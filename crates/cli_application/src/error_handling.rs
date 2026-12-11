@@ -165,6 +165,15 @@ pub enum CliError {
     #[error("Couldn't create the configuration file {0}: {1}")]
     ConfigCreate(PathBuf, #[source] io::Error),
 
+    #[error(
+        "Not enough space in {}: {} ({needed} bytes) needed, {} ({available} \
+        bytes) free.",
+        dir.display(),
+        bytesize::ByteSize::b(*needed),
+        bytesize::ByteSize::b(*available)
+    )]
+    NotEnoughSpace { dir: PathBuf, needed: u64, available: u64 },
+
     #[error("Argument parsing error: {0}")]
     ArgumentParsing(#[from] clap::Error),
 

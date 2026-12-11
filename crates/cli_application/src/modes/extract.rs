@@ -45,7 +45,8 @@ use crate::{
     progress::{byte_bar, shows_progress},
     storage_io::{
         ArchiveFile, ExistingFile,
-        has_extension, warn_about_leftover_temps, write_split_via_temp,
+        check_free_space, has_extension, warn_about_leftover_temps,
+        write_split_via_temp,
         write_via_temp
     },
 };
@@ -258,6 +259,55 @@ fn warn_about_leftovers(out_dir: &Path, plans: &[EntryPlan]) {
         .map(|name| out_dir.join(name))
         .collect();
     warn_about_leftover_temps(paths.iter().map(PathBuf::as_path));
+}
+
+/// Checks `plans` against `out_dir` and gets the folder ready, before
+/// anything is written: [`check_plan`], a warning about leftover temp
+/// files, the folder itself (it must exist unless `existing` is
+/// `Replace`, as with `-f`), and the free space. Then creates the folder.
+///
+/// The free space needed up front is the total less what the files being
+/// replaced use now: entries are written one at a time, and each rename
+/// frees the old file before the next entry starts.
+///
+/// # Errors
+///
+/// [`check_plan`]'s errors, `CliError::InvalidOutputPath` if `out_dir`
+/// doesn't exist and may not be created, `CliError::NotEnoughSpace`, or
+/// an I/O error creating the folder.
+///
+/// # Returns
+///
+/// The bytes the entries write.
+fn prepare_out_dir(
+    out_dir: &Path,
+    plans: &[EntryPlan],
+    existing: ExistingFile,
+) -> Result<u64, CliError> {
+    let total = check_plan(out_dir, plans, existing)?;
+    warn_about_leftovers(out_dir, plans);
+
+    if !out_dir.exists() && existing == ExistingFile::Refuse {
+        return Err(CliError::InvalidOutputPath());
+    }
+    //Before anything is written, so a run that can't fit writes nothing.
+    check_free_space(out_dir, total.saturating_sub(replaced_bytes(out_dir, plans)))?;
+    create_dir_all(out_dir)?;
+    Ok(total)
+}
+
+/// The bytes the regular files `plans` will replace in `out_dir` use now.
+/// A replaced symbolic link frees nothing, so it isn't counted. Files with
+/// other hard links make this too large, so the check that uses it can
+/// only let through a run that later runs short, never refuse one that
+/// fits.
+fn replaced_bytes(out_dir: &Path, plans: &[EntryPlan]) -> u64 {
+    plans
+        .iter()
+        .flat_map(|plan| &plan.names)
+        .filter_map(|name| symlink_metadata(out_dir.join(name)).ok())
+        .filter(std::fs::Metadata::is_file)
+        .fold(0, |sum, metadata| sum.saturating_add(metadata.len()))
 }
 
 /// Executes the file extraction process from an archive.
@@ -566,14 +616,7 @@ where
             )
         })
         .collect::<Result<Vec<_>, CliError>>()?;
-    let total = check_plan(out_dir, &plans, existing)?;
-    warn_about_leftovers(out_dir, &plans);
-
-    if !out_dir.exists() && !args.force{
-        return Err(CliError::InvalidOutputPath())
-    } else {
-        create_dir_all(out_dir)?;
-    }
+    let total = prepare_out_dir(out_dir, &plans, existing)?;
 
     /*One handle serves every read. Reads give their own offsets, so the
     file has no shared position to keep in step.*/
@@ -581,13 +624,15 @@ where
     let worker_count = args.threads.unwrap_or(0);
     let bar = byte_bar(shows_progress(args), total, "Extracting files...");
 
-    for &index in rom_indices {
+    for (&index, plan) in rom_indices.iter().zip(&plans) {
         let (fmp, entry) = ssmc_entry(file_manifest, toc, index)?;
 
         /*The prefix parser has checked every name already. Check again
         here, where a bad name would write outside out_dir.*/
         check_entry_name(&entry.filename).map_err(SpriteShrinkError::from)?;
         let final_output_path = out_dir.join(&entry.filename);
+        //Again for each file, as the free space can change during the run.
+        check_free_space(out_dir, plan.size)?;
 
         /*Each file is written to a temp file and renamed once every chunk
         has passed its hash check, so a failed or cancelled run leaves no
@@ -680,14 +725,7 @@ where
         plans.push(plan);
         layouts.push((parts, split));
     }
-    let total = check_plan(out_dir, &plans, existing)?;
-    warn_about_leftovers(out_dir, &plans);
-
-    if !out_dir.exists() && !args.force{
-        return Err(CliError::InvalidOutputPath())
-    } else {
-        create_dir_all(out_dir)?;
-    }
+    let total = prepare_out_dir(out_dir, &plans, existing)?;
 
     debug!("Opening archive...");
     let archive_file = ArchiveFile::open(file_path)?;
@@ -701,8 +739,10 @@ where
     let bar = byte_bar(shows_progress(args), total, "Extracting discs...");
 
     debug!("Beginning extraction loop...");
-    for (&index, (parts, split)) in disc_indices.iter().zip(layouts) {
+    for ((&index, (parts, split)), plan) in disc_indices.iter().zip(layouts).zip(&plans) {
         let (dm, entry) = disc_entry(index)?;
+        //Again for each disc, as the free space can change during the run.
+        check_free_space(out_dir, plan.size)?;
 
         /*The prefix parser has checked every disc name already, and
         disc_parts each original file name. Check again here, where a bad
@@ -773,6 +813,22 @@ mod tests {
             size: 0,
             split: false,
         }
+    }
+
+    /*With -f, the up-front space check asked for the whole total, though
+    each rename frees the old file before the next entry is written.*/
+    #[test]
+    fn the_files_being_replaced_are_counted_as_freed() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("a.bin"), [0_u8; 10]).unwrap();
+        std::fs::write(tmp.path().join("b.bin"), [0_u8; 7]).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tmp.path().join("a.bin"), tmp.path().join("link.bin"))
+            .unwrap();
+        let plans = [plan(1, &["a.bin", "new.bin"]), plan(2, &["b.bin", "link.bin"])];
+
+        // A symbolic link frees nothing; a new name has nothing to free.
+        assert_eq!(replaced_bytes(tmp.path(), &plans), 17);
     }
 
     #[test]
