@@ -418,6 +418,53 @@ fn output_with_config_in(home: &Path, args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
+/*A log folder that couldn't be created panicked in tracing-appender,
+which is what a home directory that can't be written to does. A regular
+file where the data folder should be fails the same way, even as root.
+Linux only: `directories` reads XDG_DATA_HOME there.*/
+#[test]
+#[cfg(target_os = "linux")]
+fn a_log_folder_that_cant_be_created_is_warned_about() {
+    let tmp = TempDir::new().unwrap();
+    let not_a_folder = tmp.path().join("data");
+    fs::write(&not_a_folder, b"").unwrap();
+    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/compat/v2/roms.ssmc");
+
+    let output = cli_command()
+        .env("XDG_DATA_HOME", &not_a_folder)
+        .args(["--ignore-config", "-i", archive.to_str().unwrap(), "-l"])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr:\n{stderr}");
+    assert!(stderr.contains("nothing is logged to a file"), "stderr:\n{stderr}");
+}
+
+/*A config folder that couldn't be created stopped the run with the error's
+Debug form. The file it would have written holds only the defaults, so
+they're used, with a warning. Linux only, as above.*/
+#[test]
+#[cfg(target_os = "linux")]
+fn a_config_folder_that_cant_be_created_falls_back_to_the_defaults() {
+    let tmp = TempDir::new().unwrap();
+    let not_a_folder = tmp.path().join("config");
+    fs::write(&not_a_folder, b"").unwrap();
+    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/compat/v2/roms.ssmc");
+
+    let output = cli_command()
+        .env("XDG_CONFIG_HOME", &not_a_folder)
+        .args(["--disable-logging", "-i", archive.to_str().unwrap(), "-l"])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr:\n{stderr}");
+    assert!(stderr.contains("default settings are used"), "stderr:\n{stderr}");
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn json_output_in_the_config_lists_as_json() {

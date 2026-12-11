@@ -54,7 +54,7 @@ use crate::{
         LoadedConfig,
         entry_name, cleanup_old_logs, disc_title, duplicate_names,
         files_from_dirs, load_config, organize_paths, parent_dir,
-        config_path, unknown_key_warnings,
+        config_path, log_dir, unknown_key_warnings,
     }
 };
 mod utils;
@@ -340,6 +340,18 @@ fn finish(result: Result<(), CliError>) -> ExitCode {
     }
 }
 
+/// The warning when the config folder can't be found. Windows doesn't read
+/// `XDG_CONFIG_HOME`, so the second sentence is for other systems only.
+const NO_CONFIG_FOLDER: &str = if cfg!(windows) {
+    "Couldn't find the configuration folder (no home directory), so the \
+    default settings are used. --ignore-config turns this warning off."
+} else {
+    "Couldn't find the configuration folder (no home directory), so the \
+    default settings are used. A configuration file under $XDG_CONFIG_HOME \
+    isn't read either, as finding it needs the home directory. \
+    --ignore-config turns this warning off."
+};
+
 /// The main entry point for the command-line application.
 ///
 /// This function initializes the application by parsing and validating
@@ -370,8 +382,7 @@ fn main() -> Result<ExitCode, CliError>{
     let (file_cfg, config_warnings) = if args.ignore_config {
         debug!("Ignoring config.");
         (SpriteShrinkConfig::default(), Vec::new())
-    } else {
-        let path = config_path()?;
+    } else if let Some(path) = config_path()? {
         match load_config(&path) {
             Ok(LoadedConfig { config, unknown_keys }) => {
                 (config, unknown_key_warnings(&path, &unknown_keys))
@@ -385,12 +396,24 @@ fn main() -> Result<ExitCode, CliError>{
                 );
                 return Ok(ExitCode::FAILURE);
             }
+            Err(e @ CliError::ConfigCreate(..)) => {
+                /*There was no file, and the one that couldn't be written
+                would have held only the defaults.*/
+                (SpriteShrinkConfig::default(), vec![format!(
+                    "{e}. The default settings are used; --ignore-config \
+                    turns this warning off."
+                )])
+            }
             Err(e) => {
-                /*Due to the logger not being initialized yet, just return the
-                error.*/
-                return Err(e);
+                //The logger isn't started yet, so this goes straight to stderr.
+                eprintln!("Couldn't load the configuration file {}: {e}", path.display());
+                return Ok(ExitCode::FAILURE);
             }
         }
+    } else {
+        /*No home directory, so there is no config file to find. Use the
+        defaults, as --ignore-config does, and say why.*/
+        (SpriteShrinkConfig::default(), vec![NO_CONFIG_FOLDER.to_string()])
     };
 
     /*Determine which options supersede others between the user provided
@@ -404,15 +427,19 @@ fn main() -> Result<ExitCode, CliError>{
         file_cfg.log_level.to_string()
     };
 
+    //Found once: logging and the old-log cleanup both use it.
+    let log_dir = log_dir();
+
     //Initiate logging
     let _guard = initiate_logging(
         final_args.quiet,
-        &log_level
+        &log_level,
+        log_dir.as_deref()
     )?;
 
-    /*Unknown keys were found before logging started. They go to stderr,
-    not through the logger, whose console output is stdout: `--metadata`
-    and `--list` print JSON there that must parse.*/
+    /*These were found before logging started, so they're printed
+    directly, to stderr like the logger's warnings: `--metadata` and
+    `--list` print JSON on stdout that must parse.*/
     if !final_args.quiet {
         for warning in &config_warnings {
             eprintln!("{warning}");
@@ -420,7 +447,9 @@ fn main() -> Result<ExitCode, CliError>{
     }
 
     //Cleanup old log files according to retention policy.
-    if let Err(e) = cleanup_old_logs(file_cfg.log_retention_days){
+    if let Some(log_dir) = &log_dir
+        && let Err(e) = cleanup_old_logs(log_dir, file_cfg.log_retention_days)
+    {
         warn!("Failed to clean up old log files. Error: {}", e);
     }
 

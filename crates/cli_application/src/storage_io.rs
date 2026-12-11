@@ -836,16 +836,24 @@ pub fn write_archive(
     })
 }
 
-/// The configuration file's path, in the platform's config folder.
+/// The configuration file's path, in the platform's config folder, or
+/// `None` if there's no home directory to find that folder from.
 ///
 /// # Errors
 ///
-/// `CliError::ConfigError` if the platform has no config folder.
-pub fn config_path() -> Result<PathBuf, CliError> {
-    Ok(confy::get_configuration_file_path(
+/// `CliError::ConfigError` for any other error confy returns (none in
+/// confy 2.0).
+pub fn config_path() -> Result<Option<PathBuf>, CliError> {
+    match confy::get_configuration_file_path(
         APPIDENTIFIER.application,
         APPIDENTIFIER.config_name,
-    )?)
+    ) {
+        Ok(path) => Ok(Some(path)),
+        /*confy 2.0 returns this only when etcetera can't find the home
+        directory.*/
+        Err(confy::ConfyError::BadConfigDirectory(_)) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// The configuration file's settings, with the keys in it that no
@@ -865,16 +873,20 @@ pub struct LoadedConfig {
 ///
 /// # Errors
 ///
-/// - The configuration folder can't be created, or the default file can't
-///   be written.
+/// - `CliError::ConfigCreate` if there's no file and the configuration
+///   folder can't be created or the default file can't be written. The
+///   file would have held only the defaults.
 /// - The file can't be read, or isn't valid TOML, or a setting has a value
 ///   of the wrong type (`ConfyError::BadTomlData`).
 pub fn load_config(path: &Path) -> Result<LoadedConfig, CliError> {
     if !path.exists() {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path, DEFAULT_CONFIG_WITH_COMMENTS)?;
+        let create = || {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(path, DEFAULT_CONFIG_WITH_COMMENTS)
+        };
+        create().map_err(|e| CliError::ConfigCreate(path.to_path_buf(), e))?;
     }
 
     let config = confy::load_path(path)?;
@@ -952,17 +964,28 @@ pub fn unknown_key_warnings(path: &Path, unknown_keys: &[String]) -> Vec<String>
         .collect()
 }
 
+/// The folder log files go in: `logs` in the platform's local data folder.
+/// `None` if there is no home directory to find that folder from.
+pub fn log_dir() -> Option<PathBuf> {
+    ProjectDirs::from(
+        APPIDENTIFIER.qualifier,
+        APPIDENTIFIER.organization,
+        APPIDENTIFIER.application,
+    )
+    .map(|dirs| dirs.data_local_dir().join("logs"))
+}
+
 /// Manages log file retention by deleting old log files.
 ///
-/// This function finds the application's log directory in the
-/// platform-specific local data directory and removes the logs in it that
-/// are older than the retention period, as [`remove_old_logs`] describes.
+/// This function removes the logs in `log_dir` (see [`log_dir`]) that are
+/// older than the retention period, as [`remove_old_logs`] describes.
 ///
 /// A special value of `0` for `retention_days` will disable the cleanup
 /// process, effectively keeping all log files indefinitely.
 ///
 /// # Arguments
 ///
+/// * `log_dir`: The folder the log files are in.
 /// * `retention_days`: The maximum age of log files to keep, in days. Files
 ///   older than this will be deleted. A value of 0 disables log cleanup.
 ///
@@ -980,18 +1003,10 @@ pub fn unknown_key_warnings(path: &Path, unknown_keys: &[String]) -> Vec<String>
 /// system operations, such as a lack of permissions to read the log
 /// directory or delete files within it.
 pub fn cleanup_old_logs(
+    log_dir: &Path,
     retention_days: u16
 ) -> Result<(), CliError> {
-    let proj_dirs = ProjectDirs::from(
-        APPIDENTIFIER.qualifier,
-        APPIDENTIFIER.organization,
-        APPIDENTIFIER.application)
-    .expect("Failed to find a valid project directory.");
-
-    let mut log_dir = PathBuf::from(proj_dirs.data_local_dir());
-    log_dir.push("logs");
-
-    remove_old_logs(&log_dir, retention_days, SystemTime::now())
+    remove_old_logs(log_dir, retention_days, SystemTime::now())
 }
 
 /// Removes the log files in `log_dir` (named like `debug.log.<date>`) whose
