@@ -52,24 +52,50 @@ folding needs regex's unicode-case feature, which this crate doesn't enable;
 without it a (?i) pattern fails to build at run time. Track and file types
 are compared in upper case after matching.
 
+Digits and words are ASCII classes ([0-9], [A-Za-z0-9_]) rather than \d
+and \w, and whitespace is the WS class below rather than \s: the Unicode
+versions of \d, \w and \s need regex's unicode-perl tables, which this
+crate doesn't enable. Numbers and track or file types are only valid in
+ASCII anyway.
+
+The last field must end at whitespace or the end of the line, so a field
+with a character its class doesn't take (AUDIO\u{e9}) doesn't match a
+shorter prefix of itself. \b would do that but needs the Unicode tables.
+
 The patterns are constants, so whether they build doesn't depend on the
-input. The parser tests build every one, but cargo can enable extra regex
-features for test builds, so the CLI tests are what check the release
+input. The parser tests build every one, but in a workspace build the
+dev-dependencies turn on more regex features than a release build has, so
+only the CLI's tests run on their own (as CI does) check the release
 feature set.*/
+
+/// Unicode's `White_Space` characters, the same set `char::is_whitespace`
+/// uses, so a separator the regexes accept is one `trim` and
+/// `split_whitespace` (also used on these lines) treat the same way. Listed
+/// out because `\s` needs the unicode-perl tables.
+const WS: &str = r"[\t\n\x0B\x0C\r \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}]";
+
+/// The commands the patterns below read; any other is dropped with a
+/// warning (see [`drop_command`]).
+const PARSED_COMMANDS: [&str; 5] = ["FILE", "TRACK", "INDEX", "PREGAP", "POSTGAP"];
+
 static RE_FILE: LazyLock<Regex> = LazyLock::new(
-    || Regex::new(r#"^(?i-u:FILE)\s+"([^"]+)"\s+(\w+)"#)
+    || Regex::new(&format!(r#"^(?i-u:FILE){WS}+"([^"]+)"{WS}+([A-Za-z0-9_]+)(?:{WS}|$)"#))
         .expect("the FILE pattern is valid")
 );
 static RE_TRACK: LazyLock<Regex> = LazyLock::new(
-    || Regex::new(r"^(?i-u:TRACK)\s+(\d+)\s+([\w/]+)")
+    || Regex::new(&format!(r"^(?i-u:TRACK){WS}+([0-9]+){WS}+([A-Za-z0-9_/]+)(?:{WS}|$)"))
         .expect("the TRACK pattern is valid")
 );
 static RE_INDEX: LazyLock<Regex> = LazyLock::new(
-    || Regex::new(r"^(?i-u:INDEX)\s+(\d+)\s+(\d{2}):(\d{2}):(\d{2})")
+    || Regex::new(&format!(
+        r"^(?i-u:INDEX){WS}+([0-9]+){WS}+([0-9]{{2}}):([0-9]{{2}}):([0-9]{{2}})(?:{WS}|$)"
+    ))
         .expect("the INDEX pattern is valid")
 );
 static RE_GAP: LazyLock<Regex> = LazyLock::new(
-    || Regex::new(r"^(?i-u:(PREGAP|POSTGAP))\s+(\d{2}):(\d{2}):(\d{2})")
+    || Regex::new(&format!(
+        r"^(?i-u:(PREGAP|POSTGAP)){WS}+([0-9]{{2}}):([0-9]{{2}}):([0-9]{{2}})(?:{WS}|$)"
+    ))
         .expect("the PREGAP/POSTGAP pattern is valid")
 );
 
@@ -228,9 +254,8 @@ fn parse_cue_lines(
             &mut sessions,
             current_track.as_mut(),
         )?
-            && let Some(word) = trimmed.split_whitespace().next()
         {
-            dropped.insert(word.to_ascii_uppercase());
+            drop_command(trimmed, &mut dropped)?;
         }
     }
 
@@ -340,8 +365,29 @@ fn read_gap(
     Ok(())
 }
 
+/// Records `line`'s command in `dropped`, for the warning about commands
+/// that aren't stored.
+///
+/// # Errors
+///
+/// `ParseError::InvalidLine` if the command is one this parser reads
+/// (`PARSED_COMMANDS`): its pattern didn't match, and dropping the line
+/// would move its track or indices onto the one before.
+fn drop_command(line: &str, dropped: &mut BTreeSet<String>) -> Result<(), ParseError> {
+    let Some(word) = line.split_whitespace().next() else {
+        return Ok(());
+    };
+    let word = word.to_ascii_uppercase();
+    if PARSED_COMMANDS.contains(&word.as_str()) {
+        return Err(ParseError::InvalidLine(line.to_string()));
+    }
+    dropped.insert(word);
+    Ok(())
+}
+
 /// Reads a REM line the parser acts on: a GD-ROM area marker or a session
-/// line. Returns `false` for any other line, which the caller drops.
+/// line. Returns `false` for any other line, which the caller passes to
+/// [`drop_command`].
 ///
 /// A GD-ROM sheet marks the single-density area before its first track
 /// and the high-density area once, after at least one track. `track` is
@@ -690,6 +736,18 @@ FILE \"game (Track 2).bin\" BINARY
         ]);
     }
 
+    /// `WS` is written out by hand; it must be exactly the characters
+    /// `char::is_whitespace` accepts, as `\s` was.
+    #[test]
+    fn the_separator_class_is_unicode_whitespace() {
+        let separator = Regex::new(&format!("^{WS}$")).unwrap();
+        let mut text = [0_u8; 4];
+        let differ: Vec<char> = (char::MIN..=char::MAX)
+            .filter(|c| separator.is_match(c.encode_utf8(&mut text)) != c.is_whitespace())
+            .collect();
+        assert!(differ.is_empty(), "{differ:?}");
+    }
+
     #[test]
     fn gaps_are_kept_and_other_commands_are_dropped() {
         let (sheet, dropped) = parse_cue_lines("game.cue", "\
@@ -968,11 +1026,32 @@ FILE \"t3.bin\" BINARY
             "",
             "REM nothing here\n",
             "FILE \"game.bin\" BINARY\n",
-            // An unquoted file name isn't matched, so the TRACK has no
-            // FILE.
-            "FILE game.bin BINARY\n",
         ] {
             assert_eq!(parse(content), Err(ParseError::NoTracks), "{content:?}");
+        }
+    }
+
+    /*A FILE, TRACK, INDEX or gap line that didn't match its pattern was
+    dropped with a warning, so the indices after a bad TRACK line went to
+    the track before it.*/
+    #[test]
+    fn a_command_line_that_doesnt_parse_is_an_error() {
+        let sheet = "FILE \"a.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n  \
+                     TRACK 02 AUDIO\n    PREGAP 00:02:00\n    INDEX 01 00:02:00\n";
+        parse(sheet).unwrap();
+        for (line, bad) in [
+            ("TRACK 02 AUDIO", "TRACK \u{ff10}\u{ff12} AUDIO"),
+            ("TRACK 02 AUDIO", "TRACK 02 AUDIO\u{e9}"),
+            ("TRACK 02 AUDIO", "TRACK 2a AUDIO"),
+            ("INDEX 01 00:02:00", "INDEX 01 00:02:0\u{ff10}"),
+            ("PREGAP 00:02:00", "PREGAP 00:02"),
+            ("FILE \"a.bin\" BINARY", "FILE a.bin BINARY"),
+        ] {
+            assert_eq!(
+                parse(&sheet.replace(line, bad)),
+                Err(ParseError::InvalidLine(bad.to_string())),
+                "{bad:?}"
+            );
         }
     }
 
