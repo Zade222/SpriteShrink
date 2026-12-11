@@ -17,7 +17,6 @@ use sprite_shrink::{
     IsCancelled, SpriteShrinkError
 };
 use sprite_shrink_cd::{NO_COLLECTION, SpriteShrinkCDError};
-use directories::ProjectDirs;
 use range_parser::RangeError;
 use thiserror::Error;
 use tracing::{
@@ -27,7 +26,8 @@ use tracing::{
     warn
 };
 use tracing_appender::{
-    rolling, non_blocking::WorkerGuard,
+    non_blocking::WorkerGuard,
+    rolling::{RollingFileAppender, Rotation},
 };
 use tracing_subscriber::{
     Layer,
@@ -35,10 +35,6 @@ use tracing_subscriber::{
     fmt::{self, writer::MakeWriterExt},
     prelude::*,
     registry,
-};
-
-use crate::{
-    cli_types::APPIDENTIFIER
 };
 
 /// Represents all possible errors that can occur in the application.
@@ -166,6 +162,9 @@ pub enum CliError {
     #[error("Confy config error {0}")]
     ConfigError(#[from] confy::ConfyError),
 
+    #[error("Couldn't create the configuration file {0}: {1}")]
+    ConfigCreate(PathBuf, #[source] io::Error),
+
     #[error("Argument parsing error: {0}")]
     ArgumentParsing(#[from] clap::Error),
 
@@ -269,6 +268,9 @@ impl IsCancelled for CliError {
 ///   `INFO` and above.
 /// * `file_log_level`: `"error"`, `"warning"`, `"info"`, `"debug"` or
 ///   `"off"` (no log file). Anything else logs errors and warns about it.
+/// * `log_dir`: The folder for the log file, or `None` if there is no home
+///   directory to find it from. Then there is no log file, and a warning
+///   says so unless `file_log_level` is `"off"`.
 ///
 /// # Returns
 ///
@@ -285,17 +287,9 @@ impl IsCancelled for CliError {
 /// dispatcher.
 pub fn initiate_logging(
     quiet: bool,
-    file_log_level: &str
+    file_log_level: &str,
+    log_dir: Option<&Path>,
 ) -> Result<Option<WorkerGuard>, CliError> {
-    let proj_dirs = ProjectDirs::from(
-        APPIDENTIFIER.qualifier,
-        APPIDENTIFIER.organization,
-        APPIDENTIFIER.application)
-    .expect("Failed to find a valid project directory.");
-
-    let mut log_dir = PathBuf::from(proj_dirs.data_local_dir());
-    log_dir.push("logs");
-
     let console_level = if quiet {
         LevelFilter::OFF
     } else {
@@ -321,55 +315,74 @@ pub fn initiate_logging(
         .with_target(false)
         .with_filter(console_filter);
 
-    if file_log_level != "off"{
-            let file_appender = rolling::daily(
-                log_dir,
-                "debug.log");
-            let (non_blocking_writer, guard) = tracing_appender::non_blocking(
-                file_appender
-            );
-
-        let mut warning_flag: bool = false;
-
-        let log_file_level = match file_log_level {
-            "error" => LevelFilter::ERROR,
-            "warning" => LevelFilter::WARN,
-            "info" => LevelFilter::INFO,
-            "debug" => LevelFilter::DEBUG,
-            "off" => LevelFilter::OFF,
-            _ => {
-                warning_flag = true;
-                LevelFilter::ERROR
+    /*Decided once: no log file (off), one that can't be made (no folder,
+    or the folder or file can't be created), or one to write. `build`
+    creates the folder and the first file, and returns the error that
+    `rolling::daily` would panic with.*/
+    let appender = match (file_log_level, log_dir) {
+        ("off", _) => Ok(None),
+        (_, None) => Err("no home directory".to_owned()),
+        (_, Some(dir)) => RollingFileAppender::builder()
+            .rotation(Rotation::DAILY)
+            .filename_prefix("debug.log")
+            .build(dir)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", dir.display())),
+    };
+    let file_appender = match appender {
+        Ok(Some(file_appender)) => file_appender,
+        no_file => {
+            registry()
+                .with(console_layer)
+                .try_init()?;
+            if let Err(why) = no_file {
+                warn!(
+                    "Couldn't use a folder for the log file ({why}), so nothing \
+                    is logged to a file."
+                );
+            } else {
+                debug!("Log file disabled.");
             }
-        };
-
-        let file_layer = fmt::layer()
-            .json()
-            .with_writer(non_blocking_writer)
-            .with_filter(log_file_level);
-
-        //The console layer goes first in both branches, so it has one type.
-        registry()
-            .with(console_layer)
-            .with(file_layer)
-            .try_init()?;
-
-        if warning_flag {
-            warn!("Invalid log level provided in config. \
-            Defaulting level to ERROR.");
-        } else{
-            debug!("Log file enabled.");
+            return Ok(None);
         }
+    };
 
-        Ok(Some(guard))
-    } else {
-        registry()
-            .with(console_layer)
-            .try_init()?;
+    let (non_blocking_writer, guard) = tracing_appender::non_blocking(
+        file_appender
+    );
 
-        debug!("Log file disabled.");
-        Ok(None)
+    let mut warning_flag = false;
+
+    let log_file_level = match file_log_level {
+        "error" => LevelFilter::ERROR,
+        "warning" => LevelFilter::WARN,
+        "info" => LevelFilter::INFO,
+        "debug" => LevelFilter::DEBUG,
+        _ => {
+            warning_flag = true;
+            LevelFilter::ERROR
+        }
+    };
+
+    let file_layer = fmt::layer()
+        .json()
+        .with_writer(non_blocking_writer)
+        .with_filter(log_file_level);
+
+    //The console layer goes first in both branches, so it has one type.
+    registry()
+        .with(console_layer)
+        .with(file_layer)
+        .try_init()?;
+
+    if warning_flag {
+        warn!("Invalid log level provided in config. \
+        Defaulting level to ERROR.");
+    } else{
+        debug!("Log file enabled.");
     }
+
+    Ok(Some(guard))
 }
 
 /// The target for log events meant only for the log file, such as an

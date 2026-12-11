@@ -327,6 +327,8 @@ The configuration file is named SpriteShrink-config.toml and is stored in a stan
 
 On macOS and Linux, if `XDG_CONFIG_HOME` is set, the folder is `$XDG_CONFIG_HOME/spriteshrink` instead.
 
+If SpriteShrink can't find your home directory (for example in a container run as a user with no home), it can't find the configuration file, even one under `XDG_CONFIG_HOME`. If there's no configuration file and the folder for one can't be created or written to, it can't write the default one either. In both cases it uses the default settings, as `--ignore-config` does, and warns about it; `--ignore-config` turns that warning off.
+
 The configuration file uses the TOML format, which is designed to be easy to read and edit. Below is an example file showing all the available options with comments explaining what they do. You can edit this file to change SpriteShrink's default behavior.
 
 A setting the file leaves out takes its default. A key that isn't a setting, such as a misspelt name or one from an older version, is ignored, and SpriteShrink warns about it at the start of each run (with `--quiet`, it doesn't). If a setting has a value of the wrong type, such as `compression_level = "high"`, SpriteShrink stops before doing anything and shows the line, with a mark under the value and the reason.
@@ -446,7 +448,7 @@ The log files are stored in a standard location for your operating system, insid
 * **macOS**: `/Users/<YourUser>/Library/Application Support/spriteshrink/logs/`
 * **Linux**: `/home/<YourUser>/.local/share/spriteshrink/logs/`
 
-The log files are rotated daily, with the base name being `debug.log.YYYY-MM-DD`. If you do not need this feature, you can turn it off completely by using the `--disable-logging` flag.
+The log files are rotated daily, with the base name being `debug.log.YYYY-MM-DD`. If you do not need this feature, you can turn it off completely by using the `--disable-logging` flag. If SpriteShrink can't find or can't write to the log folder (for example when there's no home directory, or it can't be written to), it writes no log file and warns about it; `--disable-logging` turns that warning off.
 
 You can also control the verbosity of the log files by changing the log_level setting in the configuration file. Choosing the right level can help you get the exact information you need without overwhelming you with unnecessary details. The levels are hierarchical; each level includes all the messages from the levels above it.
 
