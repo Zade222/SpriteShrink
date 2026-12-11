@@ -28,8 +28,8 @@ fs4 = { version = "~1.1.0", default-features = false }
 indicatif = { version = "~0.18", default-features = false }
 human_bytes = { version = "~0.4", default-features = false }
 range-parser = { version = "~0.1.2", default-features = false }
-serde = { version = "~1.0", default-features = false }
-serde_json = { version = "~1.0", default-features = false }
+serde = { version = "~1.0", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "~1.0", default-features = false, features = ["std"] }
 sysinfo = { version = "~0.37", default-features = false, features = ["system"]}
 tempfile = { version = "~3.27", default-features = false }
 thiserror = { version = "~2.0", default-features = false }
