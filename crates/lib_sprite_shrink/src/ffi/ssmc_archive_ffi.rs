@@ -317,12 +317,15 @@ pub unsafe extern "C" fn ssmc_archive_open_memory(
 ///
 /// * `SS_STATUS_OK`, with the handle written to `out_archive`.
 /// * `SS_STATUS_NULL_ARGUMENT` if `read` or `out_archive` is null.
-/// * `SS_STATUS_ARCHIVE_TOO_LARGE` if the metadata runs past
-///   `archive_size` or doesn't fit in this platform's memory.
+/// * `SS_STATUS_ARCHIVE_TOO_LARGE` if the archive is cut short (its
+///   metadata runs past `archive_size`) or the metadata doesn't fit in
+///   this platform's memory.
 /// * `SS_STATUS_CANCELLED` or `SS_STATUS_CALLBACK_ERROR` if `read` fails.
 /// * `SS_STATUS_INVALID_ARCHIVE`, `SS_STATUS_UNSUPPORTED_VERSION`,
 ///   `SS_STATUS_UNSUPPORTED_HASH_TYPE` or `SS_STATUS_INVALID_NAME` (a
-///   file's name can't be a file name) if the archive can't be read.
+///   file's name can't be a file name) if the archive can't be read,
+///   including a metadata section that runs past the start of the stored
+///   data.
 ///
 /// # Safety
 ///
@@ -382,10 +385,11 @@ fn read_prefix(source: &Source, archive_size: u64) -> Result<Vec<u8>, SsStatus> 
         header.format_data_offset.into(),
         SSMCFormatData::SIZE,
     )?)?;
-    /*Read only as far as the metadata goes, not to `data_offset`, which
-    nothing checks. A damaged section length can still make this read up to
-    `archive_size`.*/
-    let end = format_data.metadata_end(&header).ok_or(SsStatus::InvalidArchive)?;
+    /*Read only as far as the metadata goes, not to `data_offset`.
+    metadata_end refuses a section that ends past the data, so one damaged
+    length or offset is caught before this read. A length and `data_offset`
+    damaged to match still get through, bounded by `archive_size`.*/
+    let end = format_data.metadata_end(&header)?;
     read(0, end)
 }
 

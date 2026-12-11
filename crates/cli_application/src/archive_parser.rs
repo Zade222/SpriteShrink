@@ -104,9 +104,10 @@ pub fn parse_rom_indices(range: &str, file_count: u32)
 ///
 /// # Errors
 ///
-/// Returns `CliError::DataIntegrity` if the format data says the metadata
-/// ends past the end of the file, or an error from reading the file or
-/// parsing the metadata.
+/// Returns `ParsingError::SectionOutOfBounds` (inside the library error)
+/// if a metadata section ends past the start of the stored data,
+/// `CliError::DataIntegrity` if the metadata ends past the end of the
+/// file, or an error from reading the file or parsing the metadata.
 pub fn get_ssmc_prefix<H>(
     file_path: &Path,
     header: &FileHeader,
@@ -114,17 +115,30 @@ pub fn get_ssmc_prefix<H>(
 where
     for<'de> H: Eq + Hash + Deserialize<'de> + Decode<'de>,
 {
+    let end = ssmc_metadata_end(file_path, header)?;
+    let prefix = read_archive_prefix(file_path, end)?;
+
+    Ok(parse_ssmc_prefix(&prefix)?)
+}
+
+/// Reads an SSMC archive's format data and returns where its metadata
+/// ends, checking that every metadata section ends before the stored data
+/// (`SSMCFormatData::metadata_end`). Called before any variable-length
+/// section is read.
+///
+/// # Errors
+///
+/// Returns `ParsingError::SectionOutOfBounds` (inside the library error)
+/// if a metadata section ends past the start of the stored data, or an
+/// error from reading or parsing the format data.
+pub fn ssmc_metadata_end(file_path: &Path, header: &FileHeader) -> Result<u64, CliError> {
     let bin_format_data = read_file_data(
         file_path,
         header.format_data_offset.into(),
         size_of::<SSMCFormatData>()
     )?;
     let format_data = parse_format_data(&bin_format_data)?;
-
-    let end = format_data.metadata_end(header).ok_or_else(metadata_overflow)?;
-    let prefix = read_archive_prefix(file_path, end)?;
-
-    Ok(parse_ssmc_prefix(&prefix)?)
+    Ok(format_data.metadata_end(header)?)
 }
 
 /// Reads and parses every part of an SSMD archive's metadata.
@@ -136,9 +150,10 @@ where
 ///
 /// # Errors
 ///
-/// Returns `CliError::DataIntegrity` if the format data says the metadata
-/// ends past the end of the file, or an error from reading the file or
-/// parsing the metadata.
+/// Returns `ParsingError::SectionOutOfBounds` (inside the library error)
+/// if a metadata section ends past the start of the stored data,
+/// `CliError::DataIntegrity` if the metadata ends past the end of the
+/// file, or an error from reading the file or parsing the metadata.
 pub fn get_ssmd_prefix<H>(
     file_path: &Path,
     header: &FileHeader,
@@ -146,26 +161,26 @@ pub fn get_ssmd_prefix<H>(
 where
     for<'de> H: Eq + Hash + Decode<'de>,
 {
+    let end = ssmd_metadata_end(file_path, header)?;
+    let prefix = read_archive_prefix(file_path, end)?;
+
+    Ok(parse_ssmd_prefix(&prefix)?)
+}
+
+/// [`ssmc_metadata_end`] for an SSMD archive
+/// (`SSMDFormatData::metadata_end`).
+///
+/// # Errors
+///
+/// As [`ssmc_metadata_end`].
+pub fn ssmd_metadata_end(file_path: &Path, header: &FileHeader) -> Result<u64, CliError> {
     let bin_format_data = read_file_data(
         file_path,
         header.format_data_offset.into(),
         size_of::<SSMDFormatData>()
     )?;
     let format_data = decode_ssmd_format_data(&bin_format_data)?;
-
-    let end = format_data.metadata_end(header).ok_or_else(metadata_overflow)?;
-    let prefix = read_archive_prefix(file_path, end)?;
-
-    Ok(parse_ssmd_prefix(&prefix)?)
-}
-
-/// The error for format data whose `metadata_end` is `None`: a section's
-/// end doesn't fit in a `u64`.
-fn metadata_overflow() -> CliError {
-    CliError::DataIntegrity(
-        "A metadata section of the archive ends past the largest possible \
-        file size.".to_string()
-    )
+    Ok(format_data.metadata_end(header)?)
 }
 
 /// Reads the first `prefix_end` bytes of an archive. `read_file_data`

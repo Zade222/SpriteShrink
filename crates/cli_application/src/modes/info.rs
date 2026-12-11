@@ -10,7 +10,7 @@ use std::{
 };
 
 use crate::archive_parser::{
-    get_file_header, get_toc
+    get_file_header, get_toc, ssmc_metadata_end, ssmd_metadata_end
 };
 
 use human_bytes::human_bytes;
@@ -92,6 +92,9 @@ fn dispatch_print_info(
 ) -> Result<(), CliError> {
     match format_id {
         SSMC_UID => {
+            /*Refuses a TOC length that runs into the stored data before
+            the TOC is read, as opening does.*/
+            ssmc_metadata_end(file_path, header)?;
             let toc: Vec<SSMCTocEntry> = get_toc(
                 file_path,
                 header.enc_toc_offset,
@@ -106,6 +109,9 @@ fn dispatch_print_info(
             }
         },
         SSMD_UID => {
+            /*Refuses a TOC length that runs into the audio or data before
+            the TOC is read, as opening does.*/
+            ssmd_metadata_end(file_path, header)?;
             let toc: Vec<SSMDTocEntry> = get_toc(
                 file_path,
                 header.enc_toc_offset,

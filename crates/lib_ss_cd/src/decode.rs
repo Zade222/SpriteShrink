@@ -106,7 +106,8 @@ pub fn decode_ssmd_format_data(
 /// reads the header and format data first, then calls
 /// `metadata_end(&header)` to find that length. Reading up to
 /// `metadata_prefix_end` also works but isn't safe on damaged archives:
-/// nothing checks `audio_data.offset`, so it could be the whole archive.
+/// nothing bounds `audio_data.offset` from above, so it could be the
+/// whole archive.
 /// Each section is found only through the offsets the header and format
 /// data record, and each is checked against the end of `prefix`.
 ///
@@ -117,7 +118,8 @@ pub fn decode_ssmd_format_data(
 /// # Errors
 ///
 /// Returns an error if the header is invalid or isn't for an SSMD
-/// archive, a section lies outside `prefix`, a section fails to decode, a
+/// archive, a section lies outside `prefix` or ends past
+/// the start of the stored data, a section fails to decode, a
 /// disc's name fails `check_entry_name`,
 /// a disc's manifest fails `check_manifest` (`DecodeError::Manifest`: too
 /// many sectors or files, an audio block empty, too long or past the end
@@ -147,20 +149,23 @@ where
         )).into());
     }
 
-    let toc_region = FileRegion {
-        offset: header.enc_toc_offset.into(),
-        length: header.enc_toc_length.into(),
-    };
-    let toc = parse_ssmd_toc(
-        toc_region.bytes_in(prefix, "table of contents")?
-    )?;
-
     let format_data_region = FileRegion {
         offset: header.format_data_offset.into(),
         length: SSMDFormatData::SIZE,
     };
     let format_data = decode_ssmd_format_data(
         format_data_region.bytes_in(prefix, "format data")?
+    )?;
+    /*The same check readers make before loading the prefix, made before
+    any variable-length section is decoded.*/
+    format_data.metadata_end(&header)?;
+
+    let toc_region = FileRegion {
+        offset: header.enc_toc_offset.into(),
+        length: header.enc_toc_length.into(),
+    };
+    let toc = parse_ssmd_toc(
+        toc_region.bytes_in(prefix, "table of contents")?
     )?;
 
     let disc_manifests = decode_disc_manifests(

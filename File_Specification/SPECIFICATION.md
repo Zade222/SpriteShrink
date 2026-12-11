@@ -23,6 +23,13 @@ Both formats use a common **Header** and **Table of Contents (TOC)** structure, 
 |          Data Blob(s)             | Compressed chunks/streams
 +-----------------------------------+
 
+The metadata comes before the data. Every metadata section must end at or before the start of the stored data. The metadata sections are the header, the TOC, the Format Data and every section in §4: every `FileRegion` in the Format Data except SSMD's `audio_data`, which is stored data. The start of the stored data is:
+
+*   SSMC: `data_offset`.
+*   SSMD: the smaller of `audio_data.offset` and `data_offset`. An `audio_data` whose `offset` and `length` are both 0 means the archive has no audio, and then only `data_offset` counts. An empty `audio_data` at any other offset still counts; the reference writer stores it at the end of the metadata.
+
+The metadata sections may be in any order among themselves, and there may be gaps; the reference writer stores them in the order above with none. A reader rejects an archive whose metadata ends past the start of the stored data, before it reads the metadata.
+
 ## 2. Common Structures
 
 All multi-byte integers in the fixed-size structures (the File Header, File Region and Format Data blocks) are stored little-endian, and padding bytes are written as zero. The variable-length sections in §4 (TOC, manifests and indexes) are encoded with bitcode 0.6, which also stores integers little-endian. A change of bitcode version therefore counts as a change to the archive format. The dictionary, subheader table, exception data and data blobs are raw bytes.
@@ -220,6 +227,7 @@ Lengths and counts in an archive are untrusted: a reader sizes buffers from them
 | A disc's sector count (the sum of `rle_sector_map`) | at most 549,150 sectors (`MAX_DISC_SECTORS`) | a GD-ROM's size, larger than a 99-minute CD's 450,000 |
 | `SSAChunkMeta.offset` (SSMC) | the previous chunk's `offset + length`, starting at 0 | readers pick chunks by offset, so a gap or overlap returns the wrong bytes |
 | `FileManifestParent.chunk_count` and the TOC's `uncompressed_size` (SSMC) | the number of chunks listed, and the sum of their lengths | they repeat what the chunk list already says |
+| The end (`offset + length`) of every metadata section | at most the start of the stored data (§1) | the metadata comes before the data, so one damaged length or offset is caught before the metadata is read |
 
 Each stored item must also decode to exactly the length its record gives: an SSMC chunk to its `length`, an SSMD data chunk to its `uncomp_len`, and an audio block to `sector_count` × 2352 bytes. A reader stops decoding one byte past that length and rejects the item, so a damaged or hostile frame can't make it decode more. Every `ChunkLocation` must lie inside the file: `offset` (made absolute by adding `data_offset`, or `audio_data`'s offset for an audio block) plus `compressed_length` must not exceed the file's length. The host, which reads the file, checks this before allocating.
 
@@ -232,6 +240,7 @@ The metadata sections (the TOC, the manifests and the indexes) are bitcode-encod
 1.  **Read Header (0-36 bytes)**.
 2.  Check `format_id`.
 3.  Read **Format Data** at `format_data_offset`. Cast to `SSMCFormatData` or `SSMDFormatData` based on ID.
+    *   Check that every metadata section ends at or before the start of the stored data (§1). Reject the archive if one doesn't, before reading any other section.
 4.  **To List Files:**
     *   Go to `enc_toc_offset`, read `enc_toc_length` bytes.
     *   Decompress/Deserialize to get file list.
@@ -258,6 +267,6 @@ The functions below write and read the layout in this document. They are the ref
 
 The **prefix** is every byte from offset 0 up to the Format Data's `metadata_prefix_end()`: the header, TOC, Format Data and every section in §4. The writers return it, and the host appends the compressed data after it. For SSMC that is the chunk data blob. For SSMD it is the audio blob, then the data chunk blob. The readers check every section's offset and length against the end of the bytes they're given.
 
-A host that reads the header and Format Data first, to learn how many bytes to read, can use `sprite_shrink::parse_file_header`, then `sprite_shrink::parse_format_data` (SSMC) or `sprite_shrink_cd::decode_ssmd_format_data` (SSMD), then `metadata_end(&header)` on the Format Data: the furthest end of the sections the reader parses. For an archive the reference writer made, that equals `metadata_prefix_end()`. Readers should still use `metadata_end`, because nothing checks that `data_offset` (SSMC) or `audio_data.offset` (SSMD) follows the metadata, and a damaged one could make them read the whole archive. The fixed-size structures convert to and from their on-disk bytes with `to_le_bytes` and `from_le_bytes` on `FileHeader`, `SSMCFormatData` and `SSMDFormatData`.
+A host that reads the header and Format Data first, to learn how many bytes to read, can use `sprite_shrink::parse_file_header`, then `sprite_shrink::parse_format_data` (SSMC) or `sprite_shrink_cd::decode_ssmd_format_data` (SSMD), then `metadata_end(&header)` on the Format Data: the furthest end of the sections the reader parses. It returns an error if that end is past the start of the stored data (§1). For an archive the reference writer made, it equals `metadata_prefix_end()`. Readers should still use `metadata_end`: with `metadata_prefix_end()`, a damaged `data_offset` (SSMC) or `audio_data.offset` (SSMD) could make them read the whole archive. The fixed-size structures convert to and from their on-disk bytes with `to_le_bytes` and `from_le_bytes` on `FileHeader`, `SSMCFormatData` and `SSMDFormatData`.
 
 C hosts write an SSMC prefix with `build_ssmc_prefix_u64`/`_u128`, declared in the generated `sprite_shrink.h`; the `_u64` and `_u128` suffixes match `hash_type` 1 and 2. To read an archive, C hosts don't parse the prefix themselves: they open it as a handle (`ssmc_archive_open_memory` or `ssmc_archive_open_reader` in `sprite_shrink.h`, `ssmd_archive_open_memory` or `ssmd_archive_open_reader` in `sprite_shrink_cd.h`), which reads the header, Format Data and prefix and hides the hash width.

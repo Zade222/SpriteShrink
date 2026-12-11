@@ -110,7 +110,7 @@ fn build_ssmc_prefix_length_equals_metadata_prefix_end() {
 
         assert_eq!(prefix.len() as u64, format_data.metadata_prefix_end());
         // Readers load this far; the writer leaves no gap before the data.
-        assert_eq!(format_data.metadata_end(&header), Some(prefix.len() as u64));
+        assert_eq!(format_data.metadata_end(&header).unwrap(), prefix.len() as u64);
     }
 }
 
@@ -403,6 +403,33 @@ fn parse_ssmc_prefix_section_past_the_end_returns_error() {
         header.enc_toc_length = u32::MAX;
     });
     assert_parse_error(&longer_toc, "TOC past the end");
+}
+
+/// A damaged length that keeps a section inside the archive but reaches
+/// into the stored data is refused, by `metadata_end` before a reader
+/// loads anything and by the parser given the whole archive.
+#[test]
+fn a_section_reaching_into_the_data_is_refused() {
+    let prefix = build_ssmc_prefix(
+        &sample_toc(),
+        &sample_manifests([1_u64, 2, 3]),
+        &sample_comp([1_u64, 2, 3]),
+        HASH_TYPE_XXH3_64,
+    ).unwrap();
+    // The whole archive: the prefix, then sample_comp's 980 bytes of data.
+    let archive_len = prefix.len() as u64 + 980;
+    let mut archive = with_format_data(&prefix, |format_data| {
+        format_data.data_dictionary.length =
+            archive_len - format_data.data_dictionary.offset;
+    });
+    archive.resize(prefix.len() + 980, 0);
+
+    let (header, format_data) = read_layout(&archive);
+    assert!(matches!(
+        format_data.metadata_end(&header),
+        Err(SpriteShrinkError::Parsing(_))
+    ));
+    assert_parse_error(&archive, "dictionary into the data");
 }
 
 #[test]

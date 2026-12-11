@@ -425,13 +425,27 @@ impl FileRegion {
         }
     }
 
-    /// The furthest end of `regions`, or `None` if one's end doesn't fit
-    /// in a `u64`. 0 for no regions.
-    #[must_use]
-    pub fn furthest_end(regions: &[Self]) -> Option<u64> {
-        regions.iter().try_fold(0, |end, region| {
+    /// The furthest end of `regions`, the metadata sections of an archive
+    /// whose stored data starts at `data_start`. 0 for no regions.
+    ///
+    /// # Errors
+    ///
+    /// `ParsingError::SectionOutOfBounds` if a region's end doesn't fit in
+    /// a `u64` or is past `data_start`: the metadata comes before the data.
+    pub fn metadata_end(regions: &[Self], data_start: u64) -> Result<u64, SpriteShrinkError> {
+        let end = regions.iter().try_fold(0, |end, region| {
             Some(end.max(region.offset.checked_add(region.length)?))
-        })
+        }).ok_or_else(|| ParsingError::SectionOutOfBounds(
+            "A metadata section ends past the largest possible file size."
+                .to_string()
+        ))?;
+        if end > data_start {
+            return Err(ParsingError::SectionOutOfBounds(format!(
+                "The metadata ends at {end}, past the start of the stored \
+                data at {data_start}."
+            )).into());
+        }
+        Ok(end)
     }
 
     /// Returns the bytes this region covers in `bytes`, which must start at
@@ -691,20 +705,24 @@ impl SSMCFormatData {
     /// How much of the archive a reader loads to open it: the furthest end
     /// of the sections [`parse_ssmc_prefix`] reads (the header, the table
     /// of contents `header` records, the format data, the manifest, the
-    /// dictionary and the chunk index). `None` if a section's end doesn't
-    /// fit in a `u64`.
+    /// dictionary and the chunk index).
     ///
     /// The writer puts the data straight after these, so this equals
     /// [`Self::metadata_prefix_end`] for an archive it wrote. Readers use
-    /// this instead because nothing checks that `data_offset` follows the
-    /// metadata: a damaged one could make a reader load the whole archive.
-    /// The sections' own lengths aren't capped here, so a damaged length
-    /// can still make this as large as the archive.
+    /// this instead, so a damaged `data_offset` can't make them load the
+    /// whole archive. Every section must end by `data_offset`, so one
+    /// damaged section length or offset is refused here, before anything
+    /// is read. A length and `data_offset` damaged to match still pass, and
+    /// the read is then bounded only by the archive's size.
+    ///
+    /// # Errors
+    ///
+    /// `ParsingError::SectionOutOfBounds` if a section's end doesn't fit in
+    /// a `u64` or is past `data_offset`.
     ///
     /// [`parse_ssmc_prefix`]: crate::parse_ssmc_prefix
-    #[must_use]
-    pub fn metadata_end(&self, header: &FileHeader) -> Option<u64> {
-        FileRegion::furthest_end(&[
+    pub fn metadata_end(&self, header: &FileHeader) -> Result<u64, SpriteShrinkError> {
+        FileRegion::metadata_end(&[
             FileRegion { offset: 0, length: FileHeader::HEADER_SIZE.into() },
             FileRegion {
                 offset: header.enc_toc_offset.into(),
@@ -714,7 +732,7 @@ impl SSMCFormatData {
             self.enc_manifest,
             self.data_dictionary,
             self.enc_chunk_index,
-        ])
+        ], self.data_offset)
     }
 
     /// Returns the format data as it's stored in an archive, with every
