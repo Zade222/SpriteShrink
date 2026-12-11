@@ -56,6 +56,14 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_PANIC: unwind
 
+      # Run alone, the CLI's tests build its dependencies with only the
+      # features the shipped binary gets. In the workspace runs above, the
+      # libraries' dev-dependencies can turn on more (regex's Unicode
+      # tables, through proptest and criterion), hiding a feature the CLI
+      # needs but doesn't have.
+      - name: Test (CLI alone)
+        run: cargo test -p sprite_shrink_application
+
   c-header:
     name: C header compiles
     runs-on: ubuntu-latest

@@ -982,6 +982,42 @@ fn an_audio_only_disc_is_archived_and_extracted() {
     );
 }
 
+/*Built without regex's unicode-perl tables, the CUE patterns spell out
+Unicode whitespace; a no-break or ideographic space between words still
+separates them. A dropped PREGAP would be missing from the extracted CUE.
+Only a run of the CLI's tests on their own (as CI does) builds regex with
+the release features; a workspace run adds the Unicode tables.*/
+#[test]
+fn unicode_spaces_separate_cue_words() {
+    let tmp = TempDir::new().unwrap();
+    let input_dir = tmp.path().join("input");
+    let out_dir = tmp.path().join("extract");
+    let archive = tmp.path().join("audio.ssmd");
+    fs::create_dir_all(&input_dir).unwrap();
+    fs::create_dir_all(&out_dir).unwrap();
+
+    let image = tiled_bytes(0xA0D1_0002, 300 * 2352);
+    let spaced = "FILE \"disc.bin\"\u{A0}BINARY\n\
+                  \x20 TRACK 01 AUDIO\n\
+                  \x20   INDEX 01 00:00:00\n\
+                  \x20 TRACK\u{3000}02 AUDIO\n\
+                  \x20   PREGAP\u{A0}00:02:00\n\
+                  \x20   INDEX 01\u{2003}00:02:00\n";
+    let plain = spaced.replace(|c: char| c.is_whitespace() && !c.is_ascii(), " ");
+    fs::write(input_dir.join("disc.bin"), &image).unwrap();
+    fs::write(input_dir.join("disc.cue"), spaced).unwrap();
+
+    run_cli(&[
+        "--mode", "optical",
+        "-i", input_dir.to_str().unwrap(),
+        "-o", archive.to_str().unwrap(),
+    ]);
+    extract_first(&archive, &out_dir);
+
+    assert_bytes_eq(&fs::read(out_dir.join("disc.bin")).unwrap(), &image, "disc.bin");
+    assert_eq!(fs::read_to_string(out_dir.join("disc.cue")).unwrap(), crlf(&plain));
+}
+
 /// An Enhanced CD: audio in the first session, data in the second, each
 /// in its own file.
 const TWO_SESSION_CUE: &str = "REM SESSION 01\n\
