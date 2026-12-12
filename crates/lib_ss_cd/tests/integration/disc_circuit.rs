@@ -639,7 +639,7 @@ fn a_disc_split_into_one_file_per_track_maps_as_one_file() {
 #[test]
 fn the_generated_cue_has_the_same_layout() {
     let disc = archive(full_disc(), FULL_DISC_CUE);
-    let generated = generate_cue_string(&disc.manifest, BIN_NAME).unwrap();
+    let generated = generate_cue_string(&disc.manifest, BIN_NAME);
     let reparsed = parse(&generated, disc.bin.len() as u64);
     assert_eq!(reparsed.files, disc.sheet.files);
 }
@@ -1030,7 +1030,7 @@ fn a_gdrom_keeps_its_areas_and_gaps() {
     );
     assert_reads_back(&disc);
     assert_eq!(
-        generate_cue_string(&disc.manifest, BIN_NAME).unwrap(),
+        generate_cue_string(&disc.manifest, BIN_NAME),
         "REM SINGLE-DENSITY AREA\n\
          FILE \"disc.bin\" BINARY\n\
          \x20 TRACK 01 MODE1/2352\n\
@@ -1094,7 +1094,7 @@ fn a_second_session_s_data_keeps_its_addresses_after_the_gap() {
     assert_reads_back(&disc);
     assert!(disc.manifest.keeps_layout());
     assert_eq!(
-        generate_split_cue_string(&disc.manifest).unwrap(),
+        generate_split_cue_string(&disc.manifest),
         TWO_SESSION_CUE.replace('\n', "\r\n")
     );
 }

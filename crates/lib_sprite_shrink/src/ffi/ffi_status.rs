@@ -59,8 +59,9 @@ pub enum SsStatus {
     FileOutOfRange = -13,
     /// The read runs past the end of the file or disc.
     ReadOutOfRange = -14,
-    /// The disc was archived before archives stored discs' files, so it
-    /// can only be written as one file.
+    /// No longer returned. Format 2.0 archives, whose discs had no stored
+    /// files, aren't read any more; the value stays reserved so the others
+    /// keep theirs.
     NoFileLayout = -15,
     /// The disc is a GD-ROM or has sessions, so it can only be written as
     /// its original files.

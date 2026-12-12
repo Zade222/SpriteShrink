@@ -64,9 +64,8 @@ const DISC_SECTORS: usize = 5;
 /// The discs in the test archive, by index.
 const PLAIN: usize = 0;
 const GDROM: usize = 1;
-const OLD: usize = 2;
-const CLASH: usize = 3;
-const FOLDER: usize = 4;
+const CLASH: usize = 2;
+const FOLDER: usize = 3;
 
 /// Five sectors of audio that don't repeat.
 fn image() -> Vec<u8> {
@@ -127,9 +126,9 @@ fn manifest<H: Copy>(files: Vec<DiscFile>, hash: H, image: &[u8]) -> DiscManifes
 /// The test archive's discs, all holding `image()`:
 /// - `PLAIN`, a CD in three files, the second empty;
 /// - `GDROM`, the same with a high-density track;
-/// - `OLD`, with no file layout, as before format 2.1;
 /// - `CLASH`, whose file names differ only in case;
-/// - `FOLDER`, with a file name that has a folder in it.
+/// - `FOLDER`, with a file name that has a folder in it, and in no
+///   collection.
 struct TestArchive<H> {
     bytes: Vec<u8>,
     /// The length of the metadata before the audio.
@@ -152,8 +151,8 @@ fn build_with<H: Hashable + Encode>(
     let flac = AUDIO_BLOCK;
     let flac_len = u32::try_from(flac.len()).unwrap();
 
-    let names = ["plain.bin", "gdrom.bin", "old.bin", "clash.bin", "folder.bin"];
-    let collections = [0, 0, NO_COLLECTION, 1, 2];
+    let names = ["plain.bin", "gdrom.bin", "clash.bin", "folder.bin"];
+    let collections = [0, 0, 1, NO_COLLECTION];
     let mut toc: Vec<SSMDTocEntry> = names.iter().zip(collections)
         .map(|(name, collection_id)| SSMDTocEntry {
             filename: (*name).to_string(),
@@ -164,7 +163,6 @@ fn build_with<H: Hashable + Encode>(
     let mut manifests = vec![
         manifest(three_files(["a.bin", "empty.bin", "b.bin"], DiscArea::SingleDensity), hash, &image),
         manifest(three_files(["g1.bin", "g0.bin", "g2.bin"], DiscArea::HighDensity), hash, &image),
-        manifest(Vec::new(), hash, &image),
         manifest(three_files(["Track.bin", "empty.bin", "track.BIN"], DiscArea::SingleDensity), hash, &image),
         manifest(three_files(["a.bin", "empty.bin", "sub/b.bin"], DiscArea::SingleDensity), hash, &image),
     ];
@@ -543,15 +541,14 @@ fn with_u64_hash(manifest: &DiscManifest<u128>) -> DiscManifest<u64> {
 #[test]
 fn an_archive_opened_either_way_describes_its_discs() {
     for_each_archive(|archive, _| {
-        assert_eq!(archive.disc_count(), Ok(5));
+        assert_eq!(archive.disc_count(), Ok(FOLDER + 1));
         assert_eq!(archive.name(CLASH), Ok("clash.bin".into()));
         assert_eq!(archive.size(PLAIN), Ok(image().len() as u64));
-        assert_eq!(archive.collection(OLD), Ok(NO_COLLECTION));
         assert_eq!(archive.collection(CLASH), Ok(1));
+        assert_eq!(archive.collection(FOLDER), Ok(NO_COLLECTION));
         assert_eq!(archive.keeps_layout(PLAIN), Ok(false));
         assert_eq!(archive.keeps_layout(GDROM), Ok(true));
         assert_eq!(archive.file_count(PLAIN), Ok(3));
-        assert_eq!(archive.file_count(OLD), Ok(0));
 
         let names: Vec<_> = (0..3).map(|file| archive.file_name(PLAIN, file)).collect();
         assert_eq!(names, [Ok("a.bin".into()), Ok("empty.bin".into()), Ok("b.bin".into())]);
@@ -560,7 +557,7 @@ fn an_archive_opened_either_way_describes_its_discs() {
 
         assert_eq!(archive.file_name(FOLDER, 2), Err(SsStatus::InvalidName));
         assert_eq!(archive.file_size(PLAIN, 3), Err(SsStatus::FileOutOfRange));
-        assert_eq!(archive.size(5), Err(SsStatus::DiscOutOfRange));
+        assert_eq!(archive.size(FOLDER + 1), Err(SsStatus::DiscOutOfRange));
     });
 }
 
@@ -583,14 +580,13 @@ fn cue_sheets_are_the_library_s_for_the_layout_asked_for() {
     for_each_archive(|archive, manifests| {
         assert_eq!(
             archive.cue_sheet(PLAIN, false),
-            Ok(generate_cue_string(&manifests[PLAIN], "plain.bin").unwrap())
+            Ok(generate_cue_string(&manifests[PLAIN], "plain.bin"))
         );
         assert_eq!(
             archive.cue_sheet(PLAIN, true),
-            Ok(generate_split_cue_string(&manifests[PLAIN]).unwrap())
+            Ok(generate_split_cue_string(&manifests[PLAIN]))
         );
         assert_eq!(archive.cue_sheet(GDROM, false), Err(SsStatus::SplitRequired));
-        assert_eq!(archive.cue_sheet(OLD, true), Err(SsStatus::NoFileLayout));
     });
 }
 
@@ -687,9 +683,9 @@ fn a_disc_past_the_table_of_contents_or_whose_files_dont_add_up_isnt_opened() {
     for disc in [PLAIN, CLASH] {
         assert!(matches!(archive.disc_reader(disc), Err(SsStatus::DamagedData)), "disc {disc}");
     }
-    // Discs without files, or with names that can't be file names, are
-    // read by sector number alone.
-    for disc in [GDROM, OLD, FOLDER] {
+    // Discs with names that can't be file names are read by sector number
+    // alone.
+    for disc in [GDROM, FOLDER] {
         assert!(archive.disc_reader(disc).is_ok(), "disc {disc}");
     }
 }
@@ -727,10 +723,9 @@ fn discs_that_cant_be_written_as_asked_are_refused_before_any_write() {
 
     for (disc, split, expected) in [
         (GDROM, false, SsStatus::SplitRequired),
-        (OLD, true, SsStatus::NoFileLayout),
         (CLASH, true, SsStatus::InvalidName),
         (FOLDER, true, SsStatus::InvalidName),
-        (5, false, SsStatus::DiscOutOfRange),
+        (FOLDER + 1, false, SsStatus::DiscOutOfRange),
     ] {
         let writer = Writer::default();
         assert_eq!(write(&archive, disc, split, &writer), expected, "disc {disc}");

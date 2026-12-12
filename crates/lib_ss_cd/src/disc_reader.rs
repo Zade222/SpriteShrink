@@ -104,8 +104,9 @@ where
     /// gets an error, not an allocation of its sector count.
     ///
     /// # Errors
-    /// - [`ReconstructionError::Manifest`] when the manifest has more
-    ///   sectors than a disc, or an audio block or subheader run that's
+    /// - [`ReconstructionError::Manifest`] when the manifest lists no
+    ///   files or more than `MAX_DISC_FILES`, has more sectors than a
+    ///   disc, or has an audio block or subheader run that's
     ///   empty, too long, out of order or past the end of the disc.
     /// - [`ReconstructionError::ExceptionSectorOutOfRange`] when the
     ///   manifest's exception index names a sector past the end of the
@@ -537,7 +538,7 @@ mod tests {
     #[test]
     fn tables_out_of_order_are_refused() {
         let manifest = DiscManifest {
-            files: Vec::new(),
+            files: crate::lib_structs::one_file(100),
             lba_map: vec![(0, 150), (50, 150)],
             rle_sector_map: RleSectorMap { runs: vec![(100, SectorType::Audio)] },
             audio_block_map: vec![block(0, 16), block(16, 16)],
@@ -580,7 +581,7 @@ mod tests {
     #[test]
     fn a_manifest_with_more_sectors_than_a_disc_is_refused() {
         let manifest = DiscManifest::<u64> {
-            files: Vec::new(),
+            files: crate::lib_structs::one_file(u32::MAX),
             lba_map: Vec::new(),
             rle_sector_map: RleSectorMap { runs: vec![(u32::MAX, SectorType::Mode1)] },
             audio_block_map: Vec::new(),
@@ -626,7 +627,7 @@ mod tests {
             data_stream_layout.push(DataChunkLayout { hash, uncomp_len: CHUNK_LEN });
         }
         let manifest = DiscManifest {
-            files: Vec::new(),
+            files: crate::lib_structs::one_file(0),
             lba_map: Vec::new(),
             rle_sector_map: RleSectorMap { runs: Vec::new() },
             audio_block_map: Vec::new(),

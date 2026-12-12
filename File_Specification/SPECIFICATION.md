@@ -41,7 +41,7 @@ The header appears at offset 0. It identifies the file type, version, and the fo
 | Offset | Type | Field | Description |
 | :--- | :--- | :--- | :--- |
 | 0 | `[u8; 8]` | `magic_num` | Magic bytes. Default: `b"SSARCHV1"` |
-| 8 | `u32` | `file_version` | Archive format version: major in the high 16 bits, minor in the low 16 (e.g., `0x00020001` = 2.1). Readers accept the versions from their major version's x.0 up to their own, and reject a newer version or a different major version. |
+| 8 | `u32` | `file_version` | Archive format version: major in the high 16 bits, minor in the low 16 (e.g., `0x00020001` = 2.1). Readers accept the versions from 2.1 up to their own, and reject an older or newer version or a different major version. Format 2.0, whose disc manifests have no `files`, is no longer read. |
 | 12 | `u32` | `file_count` | Total number of files/discs in the archive. |
 | 16 | `u16` | `algorithm` | Compression algorithm ID (e.g., 98 = Zstd). |
 | 18 | `u8` | `hash_type` | Hash type ID (e.g., 1 = xxhash3_64, 2 = xxhash3_128). |
@@ -149,7 +149,7 @@ SSMD uses a complex manifest to reconstruct CD sectors.
 
 *   **Disc Manifest:** Serialized `Vec<DiscManifest<H>>`.
   struct DiscManifest<H> {
-      files: Vec<DiscFile>,               // CUE sheet layout (2.1 and later)
+      files: Vec<DiscFile>,               // CUE sheet layout (at least one file)
       lba_map: Vec<(u32, u32)>,           // Logical Block Address mapping
       rle_sector_map: RleSectorMap,       // Run-Length Encoded Sector Types
       audio_block_map: Vec<ContentBlock<H>>, // CD-DA Audio tracks
@@ -196,14 +196,11 @@ SSMD uses a complex manifest to reconstruct CD sectors.
     checks it after rebuilding the disc; a mismatch means the archive is
     damaged or a sector was rebuilt wrongly.
 
-*   **Manifest layout by version:** `files` was added in format 2.1.
-    bitcode stores no field names, so a reader picks the layout from the
-    header's `file_version`: from `0x00020001` the manifest starts with
-    `files`, and before it the manifest has every other field in the same
-    order. A reader rebuilds the CUE sheet from `files`, joining the files
-    into one image and moving each file's indices to where it starts. For
-    archives before 2.1, which have no layout, it infers the sheet from
-    the sector map.
+*   **File layout:** `files` lists the source CUE sheet's files, with
+    at least one; a disc with none is damaged. A reader rebuilds the CUE
+    sheet from `files`, joining the files into one image and moving each
+    file's indices to where it starts. (`files` was added in format 2.1;
+    2.0 manifests lacked it and are no longer read.)
 
 *   **Sector Types:**
     Common types include `Audio` (2352 bytes), `Mode1` (2048 bytes data), `Mode2Form1`, `Mode2Form2`.
@@ -224,6 +221,7 @@ Lengths and counts in an archive are untrusted: a reader sizes buffers from them
 | `DataChunkLayout.uncomp_len` (SSMD) | at most 16,777,216 bytes (`MAX_CHUNK_LEN`) | same chunker |
 | `ContentBlock.sector_count` | at most 1,024 sectors (2,408,448 bytes, `MAX_AUDIO_BLOCK_SECTORS`) | the reference writer uses 16; the rest is room to change that without a format change |
 | `ContentBlock.start_sector + sector_count` | at most the disc's sector count (the sum of `rle_sector_map`) | a block must lie inside its disc |
+| A disc's `files` (SSMD) | 1 to 99 files (`MAX_DISC_FILES`) | every writer stores the CUE sheet's files, and readers rebuild the sheet from them and open a file for each when extracting |
 | A disc's sector count (the sum of `rle_sector_map`) | at most 549,150 sectors (`MAX_DISC_SECTORS`) | a GD-ROM's size, larger than a 99-minute CD's 450,000 |
 | `SSAChunkMeta.offset` (SSMC) | the previous chunk's `offset + length`, starting at 0 | readers pick chunks by offset, so a gap or overlap returns the wrong bytes |
 | `FileManifestParent.chunk_count` and the TOC's `uncompressed_size` (SSMC) | the number of chunks listed, and the sum of their lengths | they repeat what the chunk list already says |

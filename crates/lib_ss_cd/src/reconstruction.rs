@@ -1895,7 +1895,7 @@ mod tests {
 
     fn empty_manifest() -> DiscManifest<u64> {
         DiscManifest {
-            files: Vec::new(),
+            files: crate::lib_structs::one_file(0),
             lba_map: Vec::new(),
             rle_sector_map: RleSectorMap { runs: Vec::new() },
             audio_block_map: Vec::new(),
@@ -1912,6 +1912,7 @@ mod tests {
         // empty. Verification used to index `lba_map[0]` and panic.
         let audio: Vec<u8> = (0..2 * SECTOR_SIZE).map(|i| u8::try_from(i % 251).unwrap()).collect();
         let manifest = DiscManifest {
+            files: crate::lib_structs::one_file(2),
             rle_sector_map: RleSectorMap { runs: vec![(2, SectorType::Audio)] },
             audio_block_map: vec![ContentBlock {
                 start_sector: 0,
@@ -1939,6 +1940,7 @@ mod tests {
         subheader_id: u16,
     ) -> SpriteShrinkCDError {
         let manifest = DiscManifest {
+            files: crate::lib_structs::one_file(1),
             rle_sector_map: RleSectorMap {
                 runs: vec![(1, SectorType::Mode1Exception)]
             },

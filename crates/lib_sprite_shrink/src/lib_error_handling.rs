@@ -51,6 +51,18 @@ pub enum SpriteShrinkError {
     Cancelled,
 }
 
+impl SpriteShrinkError {
+    /// The archive's format version, if this is the error for an archive
+    /// whose format version this library doesn't read.
+    #[must_use]
+    pub fn unsupported_version(&self) -> Option<u32> {
+        match self {
+            Self::Parsing(ParsingError::InvalidFileVersion(version)) => Some(*version),
+            _ => None,
+        }
+    }
+}
+
 /// Converts an `ArchiveError` into a `SpriteShrinkError`.
 ///
 /// This implementation allows for the ergonomic propagation of errors from
