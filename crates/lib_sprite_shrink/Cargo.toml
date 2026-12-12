@@ -4,6 +4,10 @@ version = "0.9.9-beta2"
 edition = "2024"
 publish = true
 license = "MPL-2.0"
+description = "Deduplicates and compresses a game's ROM revisions and regional variants into one archive, and reads files back from it."
+repository.workspace = true
+keywords = ["rom", "deduplication", "compression", "zstd", "emulation"]
+categories = ["compression", "emulators"]
 
 [lib]
 name = "sprite_shrink"

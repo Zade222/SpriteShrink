@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 publish = true
 license = "MPL-2.0"
+description = "Compresses BIN/CUE CD and GD-ROM images for SpriteShrink and rebuilds them byte for byte, CUE sheets included."
+repository.workspace = true
+keywords = ["cue", "cd-rom", "compression", "emulation", "rom"]
+categories = ["compression", "emulators"]
 
 [lib]
 name = "sprite_shrink_cd"

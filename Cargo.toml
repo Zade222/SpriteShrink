@@ -7,6 +7,9 @@ members = [
     "crates/test_support",
 ]
 
+[workspace.package]
+repository = "https://github.com/Zade222/SpriteShrink"
+
 [profile.release]
 opt-level = 3
 lto = true
@@ -29,6 +32,12 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [workspace.lints.clippy]
 cargo       = { level = "warn", priority = -1 }
+# Two versions of `spin` are built: `flume` uses 0.9 (still in flume 0.12)
+# and `crc-fast` 0.10. Below 1.0 those are incompatible versions, so Cargo
+# can't unify them, and a Cargo-level lint can't be scoped with `#[expect]`.
+# Revisit when `flume` moves to `spin` 0.10; check `cargo tree -d` for any
+# other duplicate this hides.
+multiple_crate_versions = "allow"
 complexity  = { level = "warn", priority = -1 }
 correctness = { level = "warn", priority = -1 }
 pedantic    = { level = "warn", priority = -1 }
@@ -102,7 +111,6 @@ if_then_some_else_none      = "warn"
 redundant_type_annotations  = "warn"
 renamed_function_params     = "warn"
 semicolon_outside_block     = "warn"
-string_to_string            = "warn"
 unneeded_field_pattern      = "warn"
 
 #Suppress this one — it conflicts with structured logging patterns
