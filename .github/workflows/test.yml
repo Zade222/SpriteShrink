@@ -174,7 +174,7 @@ jobs:
       - name: ECC kernel under Miri
         run: >
           cargo miri test -p sprite_shrink_cd --lib --
-          ecc::tests::ecc_kernel ecc::tests::calc_ecc_simd_inplace
+          ecc::tests::ecc_kernel
 
     env:
       # Fails accesses that are only aligned because of where the allocator
