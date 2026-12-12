@@ -3,6 +3,10 @@ name = "sprite_shrink_application"
 version = "0.9.9-beta2"
 edition = "2024"
 license = "GPL-3.0-only"
+description = "Command-line tool that deduplicates and compresses a game's ROMs and disc images into SpriteShrink archives, and extracts them."
+repository.workspace = true
+keywords = ["rom", "deduplication", "compression", "emulation", "cli"]
+categories = ["command-line-utilities", "compression", "emulators"]
 
 [[bin]]
 name = "sprite-shrink"
