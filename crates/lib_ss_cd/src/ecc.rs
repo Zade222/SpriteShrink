@@ -1,6 +1,4 @@
-use crate::{
-    lib_structs::{SectorType}
-};
+use crate::disc_reader::SECTOR_LEN;
 
 use crc_fast::{checksum, CrcAlgorithm};
 use fearless_simd::{Bytes, Level, Simd, SimdBase, SimdMask, dispatch};
@@ -12,18 +10,9 @@ pub enum EccError {
 }
 
 
-/// Computes the P and Q parity of a 2352-byte sector in place, with the
-/// SIMD level `ecc_level` picks.
-///
-/// # Panics
-///
-/// If `sector` isn't 2352 bytes long.
-pub fn calc_ecc_simd_inplace(sector: &mut [u8]) {
-    assert_eq!(sector.len(), SECTOR_LEN, "ECC needs a full 2352-byte sector");
-    // The assert above makes this the whole sector, so the else never runs.
-    let Some(sector) = sector.first_chunk_mut::<SECTOR_LEN>() else {
-        return;
-    };
+/// Computes the P and Q parity of a sector in place, with the SIMD level
+/// `ecc_level` picks.
+pub(crate) fn calc_ecc_simd_inplace(sector: &mut [u8; SECTOR_LEN]) {
     calc_ecc_at_level(ecc_level(), sector);
 }
 
@@ -57,7 +46,6 @@ fn calc_ecc_at_level(level: Level, sector: &mut [u8; SECTOR_LEN]) {
     dispatch!(level, simd => ecc_kernel(simd, sector));
 }
 
-const SECTOR_LEN: usize = 2352;
 
 /// Bytes 12..2248 of a sector, as the ECC sees them: 26 rows of 86 bytes
 /// (43 little-endian words). Rows 0..24 are the header and user data,
@@ -65,7 +53,7 @@ const SECTOR_LEN: usize = 2352;
 const ROW_START: usize = 12;
 const ROW_LEN: usize = 86;
 const DATA_ROWS: usize = 24;
-const ROWS: usize = 26;
+const ROWS: usize = DATA_ROWS + 2;
 const WORDS_PER_ROW: usize = ROW_LEN / 2;
 
 const P_START: usize = ROW_START + DATA_ROWS * ROW_LEN;
@@ -252,118 +240,115 @@ fn fill_q_column(sector: &[u8; SECTOR_LEN], c: usize, col: &mut [u8; Q_COL_LEN])
     partly.copy_from_slice(&words[..partly.len()]);
 }
 
-pub fn calculate_edc(sector_data: &[u8], sector_type: SectorType) -> [u8; 4] {
-    let range = match sector_type {
-        SectorType::Mode1 => 0..2064,
-        SectorType::Mode2Form1 => 16..2072,
-        SectorType::Mode2Form2 => 16..2348,
-        _ => {
-            0..0 //Possibly throw an error instead.
-        },
-    };
-
-    let edc_val = checksum(CrcAlgorithm::Crc32CdRomEdc, &sector_data[range]);
-    (edc_val as u32).to_le_bytes()
+/// Which bytes a sector's EDC covers, by layout. Pregap and exception
+/// types use these too, so the caller names the layout, not the type.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum EdcSpan {
+    /// Bytes 0 to 2064: sync, header and user data.
+    Mode1,
+    /// Bytes 16 to 2072: subheader and user data.
+    Mode2Form1,
+    /// Bytes 16 to 2348: subheader and user data.
+    Mode2Form2,
 }
 
+/// The EDC of a sector laid out as `span`: the CD-ROM CRC-32 of the bytes
+/// it covers, little-endian.
+pub(crate) fn calculate_edc(sector: &[u8; SECTOR_LEN], span: EdcSpan) -> [u8; 4] {
+    let covered = match span {
+        EdcSpan::Mode1 => &sector[..2064],
+        EdcSpan::Mode2Form1 => &sector[16..2072],
+        EdcSpan::Mode2Form2 => &sector[16..2348],
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "crc-fast returns every CRC as a u64; a CRC-32 fits in u32"
+    )]
+    let edc = checksum(CrcAlgorithm::Crc32CdRomEdc, covered) as u32;
+    edc.to_le_bytes()
+}
 
-pub fn gen_all_p_par_bitwise(sector_data: &[u8]) -> [u8; 172] {
-    let mut p1_low = [0u8; 43];
-    let mut p0_low = [0u8; 43];
-    let mut p1_high = [0u8; 43];
-    let mut p0_high = [0u8; 43];
+/// The part of a sector P and Q cover as its `ROWS` rows of two-byte
+/// words.
+fn parity_rows(sector: &[u8; SECTOR_LEN]) -> &[[[u8; 2]; WORDS_PER_ROW]] {
+    sector[ROW_START..Q_START].as_chunks::<2>().0.as_chunks::<WORDS_PER_ROW>().0
+}
 
-    let data_slice = &sector_data[12..2076];
+/// One step of a parity word's two-register shift: feeds `value` in, with
+/// `s1` the register whose output is the first parity word and `s0` the
+/// second.
+#[inline]
+fn lfsr_step(s1: &mut u8, s0: &mut u8, value: u8) {
+    let (x2, x3) = gf_mul_scalar(*s1 ^ value);
+    *s1 = *s0 ^ x3;
+    *s0 = x2;
+}
 
-    for row_chunk in data_slice.chunks_exact(86) {
-        for col in 0..43 {
-            let val_low = row_chunk[col * 2];
-            let val_high = row_chunk[col * 2 + 1];
+/// The P parity of a sector: for each of the 43 word columns, two parity
+/// words over the column's first 24 rows. Low and high bytes take the same
+/// math, so each row is handled as its 86 bytes, which lets the compiler
+/// vectorize the loop.
+fn gen_all_p_par_bitwise(sector: &[u8; SECTOR_LEN]) -> [u8; 2 * ROW_LEN] {
+    let mut s1 = [0_u8; ROW_LEN];
+    let mut s0 = [0_u8; ROW_LEN];
 
-            let (x2_l, x3_l) = gf_mul_scalar(p1_low[col] ^ val_low);
-            p1_low[col] = p0_low[col] ^ x3_l;
-            p0_low[col] = x2_l;
-
-            let (x2_h, x3_h) = gf_mul_scalar(p1_high[col] ^ val_high);
-            p1_high[col] = p0_high[col] ^ x3_h;
-            p0_high[col] = x2_h;
+    for row in sector[ROW_START..P_START].as_chunks::<ROW_LEN>().0 {
+        for ((&value, s1), s0) in row.iter().zip(&mut s1).zip(&mut s0) {
+            lfsr_step(s1, s0, value);
         }
     }
 
-    let mut p_parity = [0u8; 172];
-    for col in 0..43 {
-        p_parity[col * 2]     = p1_low[col];
-        p_parity[col * 2 + 1] = p1_high[col];
-
-        p_parity[86 + col * 2]     = p0_low[col];
-        p_parity[86 + col * 2 + 1] = p0_high[col];
-    }
-
+    let mut p_parity = [0_u8; 2 * ROW_LEN];
+    p_parity[..ROW_LEN].copy_from_slice(&s1);
+    p_parity[ROW_LEN..].copy_from_slice(&s0);
     p_parity
 }
 
+/// The Q parity of a sector: for each of the 26 diagonals, two parity
+/// words over its 43 words. Diagonal `d` takes word column `c` from row
+/// `(d + c) % 26`, so it needs the P parity already in rows 24 and 25.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "row < ROWS and col < WORDS_PER_ROW index the ROWS x WORDS_PER_ROW \
+              grid `parity_rows` returns"
+)]
+fn gen_all_q_par_bitwise(sector: &[u8; SECTOR_LEN]) -> [u8; 2 * Q_LEN] {
+    let rows = parity_rows(sector);
+    let mut q1_words = [[0_u8; 2]; ROWS];
+    let mut q0_words = [[0_u8; 2]; ROWS];
 
-pub fn gen_all_q_par_bitwise(sector_data: &[u8]) -> [u8; 104] {
-    let mut q_parity = [0u8; 104];
-
-    for d in 0..26 {
-        let mut q1_low = 0u8;
-        let mut q0_low = 0u8;
-        let mut q1_high = 0u8;
-        let mut q0_high = 0u8;
-
-        let mut row = d;
-
-        for col in 0..43 {
-            let val_low;
-            let val_high;
-
-            if row < 24 {
-                let idx = 12 + row * 86 + col * 2;
-                val_low = sector_data[idx];
-                val_high = sector_data[idx + 1];
-            } else if row == 24 {
-                let idx = 2076 + col * 2;
-                val_low = sector_data[idx];
-                val_high = sector_data[idx + 1];
-            } else {
-                let idx = 2162 + col * 2;
-                val_low = sector_data[idx];
-                val_high = sector_data[idx + 1];
+    for (d, (q1_word, q0_word)) in q1_words.iter_mut().zip(&mut q0_words).enumerate() {
+        //Locals, so the running parity stays in registers.
+        let (mut s1, mut s0) = ([0_u8; 2], [0_u8; 2]);
+        for col in 0..WORDS_PER_ROW {
+            let word = rows[(d + col) % ROWS][col];
+            for ((&value, s1), s0) in word.iter().zip(&mut s1).zip(&mut s0) {
+                lfsr_step(s1, s0, value);
             }
-
-            let (x2_l, x3_l) = gf_mul_scalar(q1_low ^ val_low);
-            q1_low = q0_low ^ x3_l;
-            q0_low = x2_l;
-
-            let (x2_h, x3_h) = gf_mul_scalar(q1_high ^ val_high);
-            q1_high = q0_high ^ x3_h;
-            q0_high = x2_h;
-
-            row += 1;
-            if row >= 26 { row = 0; }
         }
-
-        q_parity[d * 2]     = q1_low;
-        q_parity[d * 2 + 1] = q1_high;
-        q_parity[52 + d * 2]     = q0_low;
-        q_parity[52 + d * 2 + 1] = q0_high;
+        (*q1_word, *q0_word) = (s1, s0);
     }
 
+    let mut q_parity = [0_u8; 2 * Q_LEN];
+    q_parity[..Q_LEN].copy_from_slice(q1_words.as_flattened());
+    q_parity[Q_LEN..].copy_from_slice(q0_words.as_flattened());
     q_parity
 }
 
 
-pub fn calc_ecc_bitwise(sector_data: &mut [u8]) {
-    let ecc_p = gen_all_p_par_bitwise(sector_data);
-    sector_data[2076..2248].copy_from_slice(&ecc_p);
+/// Computes the P and Q parity of a sector in place, one byte at a time:
+/// the fallback without SIMD, and the tests' reference. P is written first
+/// because Q covers it.
+pub(crate) fn calc_ecc_bitwise(sector: &mut [u8; SECTOR_LEN]) {
+    let ecc_p = gen_all_p_par_bitwise(sector);
+    sector[P_START..Q_START].copy_from_slice(&ecc_p);
 
-    let ecc_q = gen_all_q_par_bitwise(sector_data);
-    sector_data[2248..].copy_from_slice(&ecc_q);
+    let ecc_q = gen_all_q_par_bitwise(sector);
+    sector[Q_START..].copy_from_slice(&ecc_q);
 }
 
 
-#[inline(always)]
+#[inline]
 fn gf_mul_scalar(feedback: u8) -> (u8, u8) {
     let mask = if (feedback & 0x80) != 0 { 0x1D } else { 0 };
     let x2 = (feedback << 1) ^ mask;
@@ -392,7 +377,6 @@ mod tests {
 
     use super::*;
 
-    const SECTOR_SIZE: usize = 2352;
 
     /// Sectors from a fixed-seed xorshift generator, plus solid fills. The
     /// 0x80 and 0xFF fills set the top bit of every byte, which is the case
@@ -401,17 +385,17 @@ mod tests {
     /// Miri gets one generated sector instead of 64. It checks memory
     /// accesses, which are the same for any sector, and with all 67 sectors
     /// the kernel tests took it about 6 minutes instead of 20 seconds.
-    fn test_sectors() -> Vec<[u8; SECTOR_SIZE]> {
+    fn test_sectors() -> Vec<[u8; SECTOR_LEN]> {
         let generated = if cfg!(miri) { 1 } else { 64 };
         let mut sectors = vec![
-            [0x00; SECTOR_SIZE],
-            [0x80; SECTOR_SIZE],
-            [0xFF; SECTOR_SIZE],
+            [0x00; SECTOR_LEN],
+            [0x80; SECTOR_LEN],
+            [0xFF; SECTOR_LEN],
         ];
 
         let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
         for _ in 0..generated {
-            let mut sector = [0_u8; SECTOR_SIZE];
+            let mut sector = [0_u8; SECTOR_LEN];
             for byte in &mut sector {
                 state ^= state << 13;
                 state ^= state >> 7;
@@ -430,11 +414,15 @@ mod tests {
         let best = Level::new();
         let mut levels = vec![("best", best), ("fallback", Level::fallback())];
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        {
-            levels.extend(best.as_sse2().map(|simd| ("sse2", simd.level())));
-            levels.extend(best.as_sse4_2().map(|simd| ("sse4.2", simd.level())));
-            levels.extend(best.as_avx2().map(|simd| ("avx2", simd.level())));
-        }
+        levels.extend(
+            [
+                best.as_sse2().map(|simd| ("sse2", simd.level())),
+                best.as_sse4_2().map(|simd| ("sse4.2", simd.level())),
+                best.as_avx2().map(|simd| ("avx2", simd.level())),
+            ]
+            .into_iter()
+            .flatten(),
+        );
         levels
     }
 
@@ -458,13 +446,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    #[should_panic(expected = "ECC needs a full 2352-byte sector")]
-    fn calc_ecc_simd_inplace_short_sector_panics() {
-        let mut sector = [0_u8; 2300];
-        calc_ecc_simd_inplace(&mut sector);
     }
 
     /// The CD-ROM EDC computed one bit at a time: CRC-32 with the reflected
@@ -519,34 +500,20 @@ mod tests {
         }
     }
 
-    #[test]
-    fn edc_of_an_unsupported_type_is_the_crc_of_nothing() {
-        let sector = [0xA5_u8; SECTOR_SIZE];
-        for sector_type in [
-            SectorType::Audio,
-            SectorType::Mode1Exception,
-            SectorType::PregapMode1,
-            SectorType::ZeroedMode1Data,
-            SectorType::None,
-        ] {
-            assert_eq!(calculate_edc(&sector, sector_type), [0; 4]);
-        }
-    }
-
     proptest! {
         #[test]
         fn calculate_edc_matches_the_bitwise_crc(
-            body in proptest::collection::vec(any::<u8>(), SECTOR_SIZE),
+            body in proptest::collection::vec(any::<u8>(), SECTOR_LEN),
         ) {
-            for (sector_type, range) in [
-                (SectorType::Mode1, 0..2064),
-                (SectorType::Mode2Form1, 16..2072),
-                (SectorType::Mode2Form2, 16..2348),
+            for (span, range) in [
+                (EdcSpan::Mode1, 0..2064),
+                (EdcSpan::Mode2Form1, 16..2072),
+                (EdcSpan::Mode2Form2, 16..2348),
             ] {
                 prop_assert_eq!(
-                    calculate_edc(&body, sector_type),
+                    calculate_edc(body.as_array().unwrap(), span),
                     edc_reference(&body[range]),
-                    "{:?}", sector_type
+                    "{:?}", span
                 );
             }
         }

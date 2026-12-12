@@ -11,7 +11,8 @@ use std::{
 
 use crate::{
     analyze::SYNC_PATTERN,
-    ecc::{calc_ecc_simd_inplace, calc_ecc_bitwise, calculate_edc},
+    disc_reader::SECTOR_LEN,
+    ecc::{EdcSpan, calc_ecc_simd_inplace, calc_ecc_bitwise, calculate_edc},
     flac::{audio_block_len, decompress_flac_block},
     lib_error_handling::SpriteShrinkCDError,
     manifest_check::{ManifestError, check_manifest},
@@ -225,6 +226,7 @@ impl<'a> MsfOffsets<'a> {
 }
 
 
+#[must_use]
 pub fn expand_sector_map(rle_map: &RleSectorMap) -> Vec<SectorType> {
     let mut sectors = Vec::new();
     for (count, s_type) in &rle_map.runs {
@@ -234,6 +236,7 @@ pub fn expand_sector_map(rle_map: &RleSectorMap) -> Vec<SectorType> {
 }
 
 
+#[must_use]
 pub fn expand_subheader_map(
     index: &[SubHeaderEntry],
     total_sectors: usize
@@ -346,8 +349,11 @@ where
     let mut audio_buffer:VecDeque<Vec<u8>> = VecDeque::new();
     let mut current_audio_buf_size = 0usize;
 
-    for (i, sector_type) in expanded_sector_types.iter().enumerate() {
-        let sector_idx = i as u32;
+    /*`check_manifest` caps a disc at MAX_DISC_SECTORS, so a u32 counter
+    can't overflow.*/
+    for ((i, sector_type), sector_idx) in
+        expanded_sector_types.iter().enumerate().zip(0_u32..)
+    {
 
         let result = match sector_type {
             SectorType::Audio | SectorType::PregapAudio |
@@ -356,7 +362,8 @@ where
                 while current_audio_buf_size < 2352 {
                     let batch = audio_rx
                         .recv()
-                        .map_err(|_| ReconstructionError::InternalError(
+                        //The only receive error is a closed channel.
+                        .map_err(|_disconnected| ReconstructionError::InternalError(
                             "Audio fetcher failed".to_string()
                         ))??;
                     for chunk in batch {
@@ -376,7 +383,8 @@ where
                 while current_data_buf_size < needed as usize {
                     let batch = data_rx
                         .recv()
-                        .map_err(|_| ReconstructionError::InternalError(
+                        //The only receive error is a closed channel.
+                        .map_err(|_disconnected| ReconstructionError::InternalError(
                             "Data fetcher failed".to_string()
                         ))??;
                     for chunk in batch {
@@ -432,10 +440,10 @@ where
         progress((left * 2352) as u64);
     }
 
-    data_fetch_handle.join().map_err(|_| ReconstructionError::ThreadPanic(
+    data_fetch_handle.join().map_err(|_panic| ReconstructionError::ThreadPanic(
         "Chunk fetching thread panicked.".to_string()))?;
 
-    audio_fetch_handle.join().map_err(|_| ReconstructionError::ThreadPanic(
+    audio_fetch_handle.join().map_err(|_panic| ReconstructionError::ThreadPanic(
         "Audio fetching thread panicked.".to_string()))?;
 
     check_integrity_hash(manifest.integrity_hash, hasher.finish())
@@ -481,381 +489,260 @@ fn drain_buffer(buf: &mut VecDeque<Vec<u8>>, n: usize) -> Vec<u8> {
 }
 
 
-fn rebuild_mode1_sec(
-    sector_buf: &mut [u8],
-    user_data: &[u8],
-    metadata_bytes: &[u8; 8],
-    sector_num: u32,
-) -> Result<(), ReconstructionError> {
-    if user_data.len() != 2048 {
-        return Err(ReconstructionError::DataLengthMismatch {
-            sector_type: "Mode1".to_string(),
-            expected: 2048,
-            actual: user_data.len()
-        });
-    }
-    sector_buf[0..12].copy_from_slice(&SYNC_PATTERN);
+/// `data` as the array a sector of `sector_type` needs, or the error for
+/// data of the wrong length.
+fn sized<const N: usize>(
+    data: &[u8],
+    sector_type: SectorType,
+) -> Result<&[u8; N], ReconstructionError> {
+    data.as_array().ok_or_else(|| ReconstructionError::DataLengthMismatch {
+        sector_type: format!("{sector_type:?}"),
+        expected: N,
+        actual: data.len(),
+    })
+}
 
-    let msf_time: MsfTime = MsfTime::from_total_frames(sector_num);
+/// `exception_data`, which a sector of `sector_type` must have, as an array
+/// of the length it needs.
+fn sized_exception<const N: usize>(
+    exception_data: Option<&[u8]>,
+    sector_type: SectorType,
+) -> Result<&[u8; N], ReconstructionError> {
+    sized(exception_data.ok_or(ReconstructionError::MissingExceptionData)?, sector_type)
+}
+
+/// Writes the header for `sector_num`, its MSF time in BCD and `mode`,
+/// into bytes 12 to 16.
+fn write_header(sector_buf: &mut [u8; SECTOR_LEN], sector_num: u32, mode: u8) {
+    let msf_time = MsfTime::from_total_frames(sector_num);
     sector_buf[12] = to_bcd(msf_time.minute);
     sector_buf[13] = to_bcd(msf_time.second);
     sector_buf[14] = to_bcd(msf_time.frame);
+    sector_buf[15] = mode;
+}
 
-    sector_buf[15] = 0x01; //mode1 byte
+
+fn rebuild_mode1_sec(
+    sector_buf: &mut [u8; SECTOR_LEN],
+    user_data: &[u8; 2048],
+    metadata_bytes: [u8; 8],
+    sector_num: u32,
+) {
+    sector_buf[0..12].copy_from_slice(&SYNC_PATTERN);
+    write_header(sector_buf, sector_num, 0x01);
     sector_buf[16..2064].copy_from_slice(user_data);
-    let edc_bytes = calculate_edc(
-        sector_buf,
-        SectorType::Mode1
-    );
+    let edc_bytes = calculate_edc(sector_buf, EdcSpan::Mode1);
     sector_buf[2064..2068].copy_from_slice(&edc_bytes);
-    sector_buf[2068..2076].copy_from_slice(metadata_bytes);
-
-    Ok(())
+    sector_buf[2068..2076].copy_from_slice(&metadata_bytes);
 }
 
 
 fn rebuild_mode1_sec_excep(
-    sector_buf: &mut [u8],
-    user_data: &[u8],
-    metadata_bytes: &[u8; 8],
-    exception_data: Option<&[u8]>
-) -> Result<(), ReconstructionError> {
-    if user_data.len() != 2048 {
-        return Err(ReconstructionError::DataLengthMismatch {
-            sector_type: "Mode1Exception".to_string(),
-            expected: 2048,
-            actual: user_data.len()
-        });
-    }
-
-    let exception_data = exception_data
-        .ok_or(ReconstructionError::MissingExceptionData)?;
-    if exception_data.len() != 296 {
-        return Err(ReconstructionError::DataLengthMismatch {
-            sector_type: "Mode1".to_string(),
-            expected: 296,
-            actual: exception_data.len()
-        });
-    }
-
+    sector_buf: &mut [u8; SECTOR_LEN],
+    user_data: &[u8; 2048],
+    metadata_bytes: [u8; 8],
+    exception_data: &[u8; 296],
+) {
     //Copy the Sync and header bytes
     sector_buf[0..16].copy_from_slice(&exception_data[..16]);
     sector_buf[16..2064].copy_from_slice(user_data);
     //Copy the EDC bytes
     sector_buf[2064..2068].copy_from_slice(&exception_data[16..20]);
     //Copy the unused header bytes
-    sector_buf[2068..2076].copy_from_slice(metadata_bytes);
+    sector_buf[2068..2076].copy_from_slice(&metadata_bytes);
     //Copy the the ECC bytes
     sector_buf[2076..].copy_from_slice(&exception_data[20..]);
-
-    Ok(())
 }
 
 
+/// Form 1 data and EDC, with the header left zeroed: the ECC is computed
+/// that way, and the caller writes the header after it.
 fn rebuild_mode2form1_sec(
-    sector_buf: &mut [u8],
-    user_data: &[u8],
-    metadata_bytes: &[u8; 8],
-) -> Result<(), ReconstructionError> {
-    if user_data.len() != 2048 {
-        return Err(ReconstructionError::DataLengthMismatch {
-            sector_type: "Mode2Form1".to_string(),
-            expected: 2048,
-            actual: user_data.len()
-        });
-    }
-
+    sector_buf: &mut [u8; SECTOR_LEN],
+    user_data: &[u8; 2048],
+    metadata_bytes: [u8; 8],
+) {
     sector_buf[0..12].copy_from_slice(&SYNC_PATTERN);
-
-
-
-    sector_buf[16..24].copy_from_slice(metadata_bytes);
+    sector_buf[16..24].copy_from_slice(&metadata_bytes);
     sector_buf[24..2072].copy_from_slice(user_data);
-    let edc_bytes = calculate_edc(
-        sector_buf,
-        SectorType::Mode2Form1
-    );
+    let edc_bytes = calculate_edc(sector_buf, EdcSpan::Mode2Form1);
     sector_buf[2072..2076].copy_from_slice(&edc_bytes);
-
-    Ok(())
 }
 
 
 fn rebuild_mode2form1_sec_excep(
-    sector_buf: &mut [u8],
-    user_data: &[u8],
-    metadata_bytes: &[u8; 8],
-    exception_data: Option<&[u8]>
-) -> Result<(), ReconstructionError> {
-    if user_data.len() != 2048 {
-        return Err(ReconstructionError::DataLengthMismatch {
-            sector_type: "Mode2Form1Exception".to_string(),
-            expected: 2048,
-            actual: user_data.len()
-        });
-    }
-
-    let exception_data = exception_data
-        .ok_or(ReconstructionError::MissingExceptionData)?;
-    if exception_data.len() != 296 {
-        return Err(ReconstructionError::DataLengthMismatch {
-            sector_type: "Mode2Form1Exception".to_string(),
-            expected: 296,
-            actual: exception_data.len()
-        });
-    }
-
+    sector_buf: &mut [u8; SECTOR_LEN],
+    user_data: &[u8; 2048],
+    metadata_bytes: [u8; 8],
+    exception_data: &[u8; 296],
+) {
     //Sync and header bytes
     sector_buf[0..16].copy_from_slice(&exception_data[..16]);
     //Subheader bytes
-    sector_buf[16..24].copy_from_slice(metadata_bytes);
+    sector_buf[16..24].copy_from_slice(&metadata_bytes);
     sector_buf[24..2072].copy_from_slice(user_data);
     //EDC and ECC bytes
     sector_buf[2072..].copy_from_slice(&exception_data[16..]);
-
-    Ok(())
 }
 
 
 fn rebuild_mode2form2_sec(
-    sector_buf: &mut [u8],
-    user_data: &[u8],
-    metadata_bytes: &[u8; 8],
+    sector_buf: &mut [u8; SECTOR_LEN],
+    user_data: &[u8; 2324],
+    metadata_bytes: [u8; 8],
     sector_num: u32,
-) -> Result<(), ReconstructionError> {
-    if user_data.len() != 2324 {
-        return Err(ReconstructionError::DataLengthMismatch {
-            sector_type: "Mode2Form2".to_string(),
-            expected: 2324,
-            actual: user_data.len()
-        });
-    }
-
+) {
     sector_buf[0..12].copy_from_slice(&SYNC_PATTERN);
-
-    let msf_time: MsfTime = MsfTime::from_total_frames(sector_num);
-    sector_buf[12] = to_bcd(msf_time.minute);
-    sector_buf[13] = to_bcd(msf_time.second);
-    sector_buf[14] = to_bcd(msf_time.frame);
-
-    sector_buf[15] = 0x02; //mode2 byte
+    write_header(sector_buf, sector_num, 0x02);
     //Subheader bytes
-    sector_buf[16..24].copy_from_slice(metadata_bytes);
+    sector_buf[16..24].copy_from_slice(&metadata_bytes);
     sector_buf[24..2348].copy_from_slice(user_data);
-    let edc_bytes = calculate_edc(
-        sector_buf,
-        SectorType::Mode2Form2
-    );
+    let edc_bytes = calculate_edc(sector_buf, EdcSpan::Mode2Form2);
     sector_buf[2348..].copy_from_slice(&edc_bytes);
-
-
-
-    Ok(())
 }
 
 
 fn rebuild_mode2form2_sec_excep(
-    sector_buf: &mut [u8],
-    user_data: &[u8],
-    metadata_bytes: &[u8; 8],
-    exception_data: Option<&[u8]>
-) -> Result<(), ReconstructionError> {
-    if user_data.len() != 2324 {
-        return Err(ReconstructionError::DataLengthMismatch {
-            sector_type: "Mode2Form2Exception".to_string(),
-            expected: 2324,
-            actual: user_data.len()
-        });
-    }
-    let exception_data = exception_data
-        .ok_or(ReconstructionError::MissingExceptionData)?;
-    if exception_data.len() != 20 {
-        return Err(ReconstructionError::DataLengthMismatch {
-            sector_type: "Mode2Form2Exception".to_string(),
-            expected: 20,
-            actual: exception_data.len()
-        });
-    }
-
+    sector_buf: &mut [u8; SECTOR_LEN],
+    user_data: &[u8; 2324],
+    metadata_bytes: [u8; 8],
+    exception_data: &[u8; 20],
+) {
     //Sync and header bytes
     sector_buf[0..16].copy_from_slice(&exception_data[..16]);
     //Subheader bytes
-    sector_buf[16..24].copy_from_slice(metadata_bytes);
+    sector_buf[16..24].copy_from_slice(&metadata_bytes);
     sector_buf[24..2348].copy_from_slice(user_data);
-    //EDC and ECC bytes
+    //EDC bytes
     sector_buf[2348..].copy_from_slice(&exception_data[16..]);
-
-    Ok(())
 }
 
 
+/// Rebuilds a sector, computing P and Q parity with `calc_ecc`.
+/// `calc_ecc` is a type parameter, not a function pointer, so each public
+/// caller gets its own copy with a direct, inlinable call instead of an
+/// indirect one.
+fn rebuild_sector_with(
+    user_data: &[u8],
+    metadata_bytes: [u8; 8],
+    sector_type: SectorType,
+    sector_num: u32,
+    exception_data: Option<&[u8]>,
+    calc_ecc: impl Fn(&mut [u8; SECTOR_LEN]),
+) -> Result<[u8; SECTOR_LEN], ReconstructionError> {
+    let mut sector_buf = [0u8; SECTOR_LEN];
+
+    match sector_type {
+        SectorType::Mode1 | SectorType::PregapMode1 => {
+            rebuild_mode1_sec(
+                &mut sector_buf,
+                sized(user_data, sector_type)?,
+                metadata_bytes,
+                sector_num
+            );
+            calc_ecc(&mut sector_buf);
+        }
+        SectorType::Mode1Exception | SectorType::PregapMode1Exception => {
+            rebuild_mode1_sec_excep(
+                &mut sector_buf,
+                sized(user_data, sector_type)?,
+                metadata_bytes,
+                sized_exception(exception_data, sector_type)?
+            );
+        }
+        SectorType::Mode2Form1 | SectorType::PregapMode2 => {
+            rebuild_mode2form1_sec(
+                &mut sector_buf,
+                sized(user_data, sector_type)?,
+                metadata_bytes,
+            );
+            calc_ecc(&mut sector_buf);
+            write_header(&mut sector_buf, sector_num, 0x02);
+        }
+        SectorType::Mode2Form1Exception | SectorType::PregapMode2Exception => {
+            rebuild_mode2form1_sec_excep(
+                &mut sector_buf,
+                sized(user_data, sector_type)?,
+                metadata_bytes,
+                sized_exception(exception_data, sector_type)?
+            );
+        }
+        SectorType::Mode2Form2 => {
+            rebuild_mode2form2_sec(
+                &mut sector_buf,
+                sized(user_data, sector_type)?,
+                metadata_bytes,
+                sector_num
+            );
+            //No P/Q bytes for Form2
+        }
+        SectorType::Mode2Form2Exception => {
+            rebuild_mode2form2_sec_excep(
+                &mut sector_buf,
+                sized(user_data, sector_type)?,
+                metadata_bytes,
+                sized_exception(exception_data, sector_type)?
+            );
+        }
+        SectorType::ZeroedMode1Data | SectorType::ZeroedMode2Data => {
+            sector_buf = *sized(user_data, sector_type)?;
+        }
+        _ => return Err(ReconstructionError::UnsupportedType(sector_type)),
+    }
+
+    Ok(sector_buf)
+}
+
+
+/// Rebuilds a 2352-byte sector of `sector_type` from its user data, its
+/// subheader or reserved bytes (`metadata_bytes`), its frame number
+/// `sector_num` for the header, and, for an exception type, the bytes stored
+/// for it. P and Q parity are computed one byte at a time.
+///
+/// # Errors
+///
+/// [`ReconstructionError::DataLengthMismatch`] if `user_data` or
+/// `exception_data` isn't the length the type needs,
+/// [`ReconstructionError::MissingExceptionData`] if an exception type has
+/// none, and [`ReconstructionError::UnsupportedType`] for audio and other
+/// types that aren't rebuilt.
 pub fn rebuild_sector_bitwise(
     user_data: &[u8],
     metadata_bytes: &[u8; 8], //reserved or subheader bytes
     sector_type: SectorType,
     sector_num: u32,
     exception_data: Option<&[u8]>,
-) -> Result<[u8; 2352], ReconstructionError> {
-    let mut sector_buf = [0u8; 2352];
-
-    match sector_type {
-        SectorType::Mode1 | SectorType::PregapMode1 => {
-            rebuild_mode1_sec(
-                &mut sector_buf,
-                user_data,
-                metadata_bytes,
-                sector_num
-            )?;
-
-            calc_ecc_bitwise(&mut sector_buf);
-        }
-        SectorType::Mode1Exception | SectorType::PregapMode1Exception => {
-            rebuild_mode1_sec_excep(
-                &mut sector_buf,
-                user_data,
-                metadata_bytes,
-                exception_data
-            )?;
-        }
-        SectorType::Mode2Form1 | SectorType::PregapMode2 => {
-            rebuild_mode2form1_sec(
-                &mut sector_buf,
-                user_data,
-                metadata_bytes,
-            )?;
-
-            calc_ecc_bitwise(&mut sector_buf);
-
-            let msf_time: MsfTime = MsfTime::from_total_frames(sector_num);
-            sector_buf[12] = to_bcd(msf_time.minute);
-            sector_buf[13] = to_bcd(msf_time.second);
-            sector_buf[14] = to_bcd(msf_time.frame);
-            sector_buf[15] = 0x02; //mode2 byte
-        }
-        SectorType::Mode2Form1Exception | SectorType::PregapMode2Exception => {
-            rebuild_mode2form1_sec_excep(
-                &mut sector_buf,
-                user_data,
-                metadata_bytes,
-                exception_data
-            )?;
-        }
-        SectorType::Mode2Form2 => {
-            rebuild_mode2form2_sec(
-                &mut sector_buf,
-                user_data,
-                metadata_bytes,
-                sector_num
-            )?;
-            //No P/Q bytes for Form2
-        }
-        SectorType::Mode2Form2Exception => {
-            rebuild_mode2form2_sec_excep(
-                &mut sector_buf,
-                user_data,
-                metadata_bytes,
-                exception_data
-            )?;
-        }
-        SectorType::ZeroedMode1Data | SectorType::ZeroedMode2Data => {
-            if user_data.len() != 2352 {
-                return Err(ReconstructionError::DataLengthMismatch {
-                    sector_type: "ZeroedData".to_string(),
-                    expected: 2352,
-                    actual: user_data.len()
-                });
-            }
-            sector_buf.copy_from_slice(user_data);
-        }
-        _ => return Err(ReconstructionError::UnsupportedType(sector_type)),
-    };
-
-    Ok(sector_buf)
+) -> Result<[u8; SECTOR_LEN], ReconstructionError> {
+    rebuild_sector_with(
+        user_data, *metadata_bytes, sector_type, sector_num, exception_data,
+        calc_ecc_bitwise,
+    )
 }
 
 
+/// Rebuilds a 2352-byte sector of `sector_type` from its user data, its
+/// subheader or reserved bytes (`metadata_bytes`), its frame number
+/// `sector_num` for the header, and, for an exception type, the bytes stored
+/// for it. P and Q parity are computed with the best SIMD level the CPU has.
+///
+/// # Errors
+///
+/// [`ReconstructionError::DataLengthMismatch`] if `user_data` or
+/// `exception_data` isn't the length the type needs,
+/// [`ReconstructionError::MissingExceptionData`] if an exception type has
+/// none, and [`ReconstructionError::UnsupportedType`] for audio and other
+/// types that aren't rebuilt.
 pub fn rebuild_sector_simd(
     user_data: &[u8],
     metadata_bytes: &[u8; 8], //reserved or subheader bytes
     sector_type: SectorType,
     sector_num: u32,
     exception_data: Option<&[u8]>,
-) -> Result<[u8; 2352], ReconstructionError> {
-    let mut sector_buf = [0u8; 2352];
-
-    match sector_type {
-        SectorType::Mode1 | SectorType::PregapMode1 => {
-            rebuild_mode1_sec(
-                &mut sector_buf,
-                user_data,
-                metadata_bytes,
-                sector_num
-            )?;
-
-            calc_ecc_simd_inplace(&mut sector_buf);
-        }
-        SectorType::Mode1Exception | SectorType::PregapMode1Exception => {
-            rebuild_mode1_sec_excep(
-                &mut sector_buf,
-                user_data,
-                metadata_bytes,
-                exception_data
-            )?;
-        }
-        SectorType::Mode2Form1 | SectorType::PregapMode2 => {
-            rebuild_mode2form1_sec(
-                &mut sector_buf,
-                user_data,
-                metadata_bytes,
-            )?;
-
-            calc_ecc_simd_inplace(&mut sector_buf);
-
-            let msf_time: MsfTime = MsfTime::from_total_frames(sector_num);
-            sector_buf[12] = to_bcd(msf_time.minute);
-            sector_buf[13] = to_bcd(msf_time.second);
-            sector_buf[14] = to_bcd(msf_time.frame);
-            sector_buf[15] = 0x02; //mode2 byte
-        }
-        SectorType::Mode2Form1Exception | SectorType::PregapMode2Exception => {
-            rebuild_mode2form1_sec_excep(
-                &mut sector_buf,
-                user_data,
-                metadata_bytes,
-                exception_data
-            )?;
-        }
-        SectorType::Mode2Form2 => {
-            rebuild_mode2form2_sec(
-                &mut sector_buf,
-                user_data,
-                metadata_bytes,
-                sector_num
-            )?;
-            //No P/Q bytes for Form2
-        }
-        SectorType::Mode2Form2Exception => {
-            rebuild_mode2form2_sec_excep(
-                &mut sector_buf,
-                user_data,
-                metadata_bytes,
-                exception_data
-            )?;
-        }
-        SectorType::ZeroedMode1Data | SectorType::ZeroedMode2Data => {
-            if user_data.len() != 2352 {
-                return Err(ReconstructionError::DataLengthMismatch {
-                    sector_type: "ZeroedData".to_string(),
-                    expected: 2352,
-                    actual: user_data.len()
-                });
-            }
-            sector_buf.copy_from_slice(user_data);
-        }
-        _ => return Err(ReconstructionError::UnsupportedType(sector_type)),
-    };
-
-    Ok(sector_buf)
+) -> Result<[u8; SECTOR_LEN], ReconstructionError> {
+    rebuild_sector_with(
+        user_data, *metadata_bytes, sector_type, sector_num, exception_data,
+        calc_ecc_simd_inplace,
+    )
 }
 
 
@@ -1120,12 +1007,14 @@ where
         let mut spare: Vec<RebuildBatch> = Vec::new();
         let mut batch = RebuildBatch::with_capacity();
 
-        for (i, sector_type) in expanded_sector_types.iter().enumerate() {
+        /*`check_manifest` above caps the disc at MAX_DISC_SECTORS, so the
+        u32 counter can't overflow.*/
+        for ((i, sector_type), sector_idx) in
+            expanded_sector_types.iter().enumerate().zip(0_u32..)
+        {
             if is_cancelled() {
                 return Err(SpriteShrinkError::Cancelled.into());
             }
-
-            let sector_idx = i as u32;
 
             match sector_type {
                 SectorType::Audio | SectorType::PregapAudio |
@@ -1206,11 +1095,11 @@ where
         drop(audio_stream);
 
         for worker in data_workers {
-            worker.join().map_err(|_| ReconstructionError::ThreadPanic(
+            worker.join().map_err(|_panic| ReconstructionError::ThreadPanic(
                 "A chunk decoding thread panicked.".to_string()))?;
         }
         for worker in audio_workers {
-            worker.join().map_err(|_| ReconstructionError::ThreadPanic(
+            worker.join().map_err(|_panic| ReconstructionError::ThreadPanic(
                 "An audio decoding thread panicked.".to_string()))?;
         }
 
@@ -1301,7 +1190,7 @@ mod tests {
                 sector[12..15].copy_from_slice(&header);
                 sector[15] = 1;
                 sector[16..2064].copy_from_slice(user_data);
-                let edc = calculate_edc(&sector, SectorType::Mode1);
+                let edc = calculate_edc(&sector, EdcSpan::Mode1);
                 sector[2064..2068].copy_from_slice(&edc);
                 sector[2068..2076].copy_from_slice(&metadata);
                 calc_ecc_bitwise(&mut sector);
@@ -1311,7 +1200,7 @@ mod tests {
                 subheader[2] &= !FORM2_BIT;
                 sector[16..24].copy_from_slice(&subheader);
                 sector[24..2072].copy_from_slice(user_data);
-                let edc = calculate_edc(&sector, SectorType::Mode2Form1);
+                let edc = calculate_edc(&sector, EdcSpan::Mode2Form1);
                 sector[2072..2076].copy_from_slice(&edc);
                 // Form 1 parity is computed with the header zeroed.
                 calc_ecc_bitwise(&mut sector);
@@ -1325,7 +1214,7 @@ mod tests {
                 subheader[2] |= FORM2_BIT;
                 sector[16..24].copy_from_slice(&subheader);
                 sector[24..2348].copy_from_slice(user_data);
-                let edc = calculate_edc(&sector, SectorType::Mode2Form2);
+                let edc = calculate_edc(&sector, EdcSpan::Mode2Form2);
                 sector[2348..].copy_from_slice(&edc);
             }
         }
@@ -1676,7 +1565,7 @@ mod tests {
     }
 
     #[test]
-    fn rebuild_of_an_exception_type_needs_exception_data() {
+    fn rebuild_of_an_exception_type_needs_exception_data_of_its_length() {
         for (name, rebuild) in REBUILDERS {
             for sector_type in [
                 SectorType::Mode1Exception,
@@ -1690,6 +1579,18 @@ mod tests {
                 assert!(
                     matches!(result, Err(ReconstructionError::MissingExceptionData)),
                     "{name} {sector_type:?}"
+                );
+
+                let result = rebuild(
+                    &user_data, &[0; 8], sector_type, LEAD_IN_FRAMES, Some(&[0; 1])
+                );
+                assert!(
+                    matches!(
+                        result,
+                        Err(ReconstructionError::DataLengthMismatch { expected, actual: 1, .. })
+                            if expected == sector_type.excep_size()
+                    ),
+                    "{name} {sector_type:?} with 1 byte of exception data"
                 );
             }
         }
