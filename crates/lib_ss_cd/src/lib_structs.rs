@@ -202,6 +202,13 @@ pub struct DiscFile {
     pub tracks: Vec<DiscTrack>,
 }
 
+/// A test manifest's file layout: one file of `sector_count` sectors, the
+/// disc's length, with no tracks.
+#[cfg(test)]
+pub(crate) fn one_file(sector_count: u32) -> Vec<DiscFile> {
+    vec![DiscFile { name: "disc.bin".into(), sector_count, tracks: Vec::new() }]
+}
+
 
 /// One track of a disc.
 #[derive(Clone, Deserialize, Debug, Decode, Encode, Eq, PartialEq, Serialize)]
@@ -281,8 +288,8 @@ pub struct DiscIndex {
 #[derive(Clone, Deserialize, Debug, Decode, Encode, Eq, PartialEq, Serialize)]
 pub struct DiscManifest<H> {
     /// The disc's files, tracks and indices, as its CUE sheet gave them.
-    /// Empty for archives written before format version 2.1, whose CUE
-    /// sheet is rebuilt from the sector map instead.
+    /// Every manifest `parse_ssmd_prefix` returns lists at least one file
+    /// and at most `MAX_DISC_FILES`.
     pub files: Vec<DiscFile>,
     pub lba_map: Vec<(u32, u32)>,
     pub rle_sector_map: RleSectorMap,
@@ -296,8 +303,7 @@ pub struct DiscManifest<H> {
 
 impl<H> DiscManifest<H> {
     /// Whether the disc is a GD-ROM: a track of its file layout is in the
-    /// high-density area. False for archives without a layout, which
-    /// predate GD-ROM support.
+    /// high-density area.
     #[must_use]
     pub fn is_gdrom(&self) -> bool {
         self.files.iter()
@@ -951,45 +957,6 @@ pub struct Track {
 pub struct TrackIndex {
     pub number: u8,
     pub position: MsfTime,
-}
-
-
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub enum TrackMode {
-    Audio,
-    Mode1,
-    Mode2,
-}
-
-impl TrackMode {
-    pub fn from_sector_type(st: SectorType) -> Option<Self> {
-        match st {
-            SectorType::Audio | SectorType::PregapAudio | SectorType::ZeroedAudio => {
-                Some(TrackMode::Audio)
-            }
-            SectorType::Mode1
-            | SectorType::PregapMode1
-            | SectorType::Mode1Exception
-            | SectorType::PregapMode1Exception
-            | SectorType::ZeroedMode1Data=> Some(TrackMode::Mode1),
-            SectorType::Mode2Form1
-            | SectorType::PregapMode2
-            | SectorType::Mode2Form1Exception
-            | SectorType::PregapMode2Exception
-            | SectorType::Mode2Form2
-            | SectorType::Mode2Form2Exception
-            | SectorType::ZeroedMode2Data=> Some(TrackMode::Mode2),
-            SectorType::None => None,
-        }
-    }
-
-    pub fn to_cue_type_string(self) -> &'static str {
-        match self {
-            TrackMode::Audio => "AUDIO",
-            TrackMode::Mode1 => "MODE1/2352",
-            TrackMode::Mode2 => "MODE2/2352",
-        }
-    }
 }
 
 

@@ -335,6 +335,9 @@ fn finish(result: Result<(), CliError>) -> ExitCode {
                 and has exited. Error: {}", e
             );
             eprintln!("\nError: {e}");
+            if let Some(hint) = e.recovery_hint() {
+                eprintln!("{hint}");
+            }
             ExitCode::FAILURE
         }
     }

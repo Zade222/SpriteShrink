@@ -40,11 +40,9 @@ pub enum ParsingError {
     InvalidEntryName { name: String, reason: &'static str },
 
     #[error(
-        "Archive format {} is not supported. This version reads formats \
-        {} to {}.",
+        "Archive format {} is not supported. This version reads {}.",
         format_version(*.0),
-        format_version(oldest_supported_version()),
-        format_version(SUPPORTED_VERSION)
+        supported_formats(OLDEST_SUPPORTED_VERSION, SUPPORTED_VERSION)
     )]
     InvalidFileVersion(u32),
 
@@ -72,6 +70,16 @@ pub enum ParsingError {
         supported = supported_hash_types()
     )]
     UnsupportedHashType(u8),
+}
+
+/// The versions from `oldest` to `newest`, for an error message:
+/// "format 2.1", or "formats 2.1 to 2.3" once there's more than one.
+fn supported_formats(oldest: u32, newest: u32) -> String {
+    if oldest == newest {
+        format!("format {}", format_version(newest))
+    } else {
+        format!("formats {} to {}", format_version(oldest), format_version(newest))
+    }
 }
 
 /// A `file_version` as "major.minor", for example `2.1` for `0x0002_0001`.
@@ -177,16 +185,22 @@ pub static MAGIC_NUMBER: [u8; 8] = *b"SSARCHV1";
 /// The latest archive format version that this library supports.
 ///
 /// The major version is in the high 16 bits and the minor in the low 16.
-/// Header parsing accepts every version with the same major version, up
+/// Header parsing accepts the versions from [`OLDEST_SUPPORTED_VERSION`] up
 /// to this one: a newer minor version may store data this library doesn't
 /// know, and a different major version lays the archive out differently.
-pub static SUPPORTED_VERSION: u32 = 0x0002_0001;
+pub const SUPPORTED_VERSION: u32 = 0x0002_0001;
 
-/// The first minor version of [`SUPPORTED_VERSION`]'s major version, the
-/// oldest format this library reads.
-fn oldest_supported_version() -> u32 {
-    SUPPORTED_VERSION & 0xFFFF_0000
-}
+/// The oldest archive format version this library reads. Format 2.0 is
+/// no longer read: its SSMD manifests have no file layout.
+pub const OLDEST_SUPPORTED_VERSION: u32 = 0x0002_0001;
+
+/*Header parsing trusts these two to share a major version: one bumped
+without the other would let it read archives of another layout.*/
+const _: () = assert!(
+    OLDEST_SUPPORTED_VERSION >> 16 == SUPPORTED_VERSION >> 16
+        && OLDEST_SUPPORTED_VERSION <= SUPPORTED_VERSION,
+    "the oldest readable format must share SUPPORTED_VERSION's major version",
+);
 
 /// The seed value used for deterministic chunking and hashing.
 ///
@@ -233,11 +247,11 @@ pub fn parse_file_header(
         ).into());
     }
 
-    /*Only versions with this library's major version, up to its own, share
-    the layout read here. Format 1.x archives have the same magic number
-    but a different header, so they must be stopped here.*/
+    /*Only the versions from OLDEST_SUPPORTED_VERSION up to this library's
+    own share the layout read here. Format 1.x archives have the same magic
+    number but a different header, so they must be stopped here.*/
     let version = file_header.file_version;
-    if !(oldest_supported_version()..=SUPPORTED_VERSION).contains(&version) {
+    if !(OLDEST_SUPPORTED_VERSION..=SUPPORTED_VERSION).contains(&version) {
         return Err(ParsingError::InvalidFileVersion(version).into());
     }
 
@@ -743,23 +757,12 @@ mod tests {
     }
 
     #[test]
-    fn parse_file_header_accepts_format_2_0_and_2_1() {
-        for version in [0x0002_0000, 0x0002_0001] {
-            let mut header = sample_header();
-            header.file_version = version;
-
-            let parsed = parse_file_header(&header.to_le_bytes()).unwrap();
-
-            assert_eq!(parsed.file_version, version);
-        }
-    }
-
-    #[test]
-    fn parse_file_header_rejects_other_major_and_newer_versions() {
+    fn parse_file_header_rejects_unsupported_versions() {
         let cases = [
             (0, "0.0"),
             (0x0001_0000, "1.0"),
             (0x0001_FFFF, "1.65535"),
+            (0x0002_0000, "2.0"),
             (0x0002_0002, "2.2"),
             (0x0003_0000, "3.0"),
         ];
@@ -780,10 +783,17 @@ mod tests {
                 err.to_string(),
                 format!(
                     "Archive format {shown} is not supported. This version \
-                    reads formats 2.0 to 2.1."
+                    reads format 2.1."
                 )
             );
         }
+    }
+
+    /*The range form can't show in an error until a second version is
+    read, so it's checked here.*/
+    #[test]
+    fn supported_formats_names_a_range_of_versions() {
+        assert_eq!(supported_formats(0x0002_0001, 0x0002_0003), "formats 2.1 to 2.3");
     }
 
     #[test]

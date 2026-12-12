@@ -258,12 +258,12 @@ fn discs_in_a_playlist_share_a_group() {
     );
 }
 
-/// Copies the committed v2 SSMC fixture into `dir` with the byte at
+/// Copies the committed v2.1 SSMC fixture into `dir` with the byte at
 /// `offset` set to `value`, and returns the copy's path.
 fn patched_fixture(dir: &Path, offset: usize, value: u8) -> PathBuf {
     let mut bytes = fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/compat/v2/roms.ssmc"),
+            .join("tests/fixtures/compat/v2.1/roms.ssmc"),
     )
     .unwrap();
     bytes[offset] = value;
@@ -293,7 +293,7 @@ before decoding failed. Now it's refused from the format data first.*/
 fn listing_refuses_a_toc_length_that_runs_into_the_data() {
     let tmp = TempDir::new().unwrap();
     let mut bytes = fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/compat/v2/roms.ssmc"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/compat/v2.1/roms.ssmc"),
     )
     .unwrap();
     let header = parse_file_header(&bytes[..36]).unwrap();
@@ -337,7 +337,7 @@ fn a_damaged_chunk_stops_extraction() {
     // bit 140 bytes from the end still decodes, to the wrong bytes.
     let fixture = fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/compat/v2/roms.ssmc"),
+            .join("tests/fixtures/compat/v2.1/roms.ssmc"),
     )
     .unwrap();
     let offset = fixture.len() - 140;
@@ -365,7 +365,7 @@ fn a_damaged_chunk_stops_extraction() {
 #[test]
 fn verify_passes_every_fixture_archive() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    for dir in ["baseline", "compat/v2", "compat/v2.1"] {
+    for dir in ["baseline", "compat/v2.1"] {
         for name in ["roms.ssmc", "disc.ssmd"] {
             let archive = fixtures.join(dir).join(name);
             let printed = stdout_of(&["-i", archive.to_str().unwrap(), "--verify"]);
@@ -386,7 +386,7 @@ fn a_damaged_archive_fails_verification() {
     ] {
         let mut bytes = fs::read(
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/compat/v2")
+                .join("tests/fixtures/compat/v2.1")
                 .join(name),
         )
         .unwrap();
@@ -429,7 +429,7 @@ fn a_log_folder_that_cant_be_created_is_warned_about() {
     let not_a_folder = tmp.path().join("data");
     fs::write(&not_a_folder, b"").unwrap();
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/compat/v2/roms.ssmc");
+        .join("tests/fixtures/compat/v2.1/roms.ssmc");
 
     let output = cli_command()
         .env("XDG_DATA_HOME", &not_a_folder)
@@ -452,7 +452,7 @@ fn a_config_folder_that_cant_be_created_falls_back_to_the_defaults() {
     let not_a_folder = tmp.path().join("config");
     fs::write(&not_a_folder, b"").unwrap();
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/compat/v2/roms.ssmc");
+        .join("tests/fixtures/compat/v2.1/roms.ssmc");
 
     let output = cli_command()
         .env("XDG_CONFIG_HOME", &not_a_folder)
@@ -470,7 +470,7 @@ fn a_config_folder_that_cant_be_created_falls_back_to_the_defaults() {
 fn json_output_in_the_config_lists_as_json() {
     let tmp = TempDir::new().unwrap();
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/compat/v2/roms.ssmc");
+        .join("tests/fixtures/compat/v2.1/roms.ssmc");
     let archive = archive.to_str().unwrap();
     let list = ["-i", archive, "-l"];
 
@@ -563,6 +563,7 @@ fn a_format_1_archive_is_reported_as_unsupported_by_every_read_mode() {
     let tmp = TempDir::new().unwrap();
     let out_dir = tmp.path().join("extract");
     fs::create_dir_all(&out_dir).unwrap();
+    // The major version's low byte: 2.1 becomes 1.1.
     let archive = patched_fixture(tmp.path(), 10, 1);
     let archive = archive.to_str().unwrap();
 
@@ -572,7 +573,7 @@ fn a_format_1_archive_is_reported_as_unsupported_by_every_read_mode() {
     for args in [&extract[..], &list[..], &metadata[..]] {
         let printed = failure_output(args);
         assert!(
-            printed.contains("Archive format 1.0 is not supported."),
+            printed.contains("Archive format 1.1 is not supported."),
             "sprite-shrink {args:?}:\n{printed}"
         );
     }
@@ -646,7 +647,7 @@ fn an_unknown_config_key_is_warned_about_on_stderr() {
     fs::create_dir_all(&config_dir).unwrap();
     fs::write(config_dir.join("SpriteShrink-config.toml"), "compresion_level = 5\n").unwrap();
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/compat/v2/roms.ssmc");
+        .join("tests/fixtures/compat/v2.1/roms.ssmc");
     let metadata = ["-i", archive.to_str().unwrap(), "-m"];
 
     let output = output_with_config_in(tmp.path(), &metadata);

@@ -19,6 +19,9 @@ pub enum ManifestError {
         have.", max = MAX_DISC_FILES)]
     TooManyFiles { files: usize },
 
+    #[error("The disc lists no files.")]
+    NoFiles,
+
     #[error("The disc lists an audio block of {sectors} sectors, more than \
         the {max} a block can hold.", max = MAX_AUDIO_BLOCK_SECTORS)]
     AudioBlockTooLong { sectors: u32 },
@@ -51,6 +54,8 @@ pub enum ManifestError {
 /// - The disc's sectors, and its files, are at most what a disc holds:
 ///   readers allocate a table entry for each sector, so a damaged count
 ///   could ask for gigabytes, and extraction opens a file for each file.
+/// - The disc lists at least one file: every archive writes the CUE
+///   sheet's files, and readers build the extracted CUE sheet from them.
 /// - Each audio block holds 1 to `MAX_AUDIO_BLOCK_SECTORS` sectors and
 ///   lies inside the disc, or reading it would index past the sector map.
 ///   An empty block would be skipped by a sector read but decoded by
@@ -68,6 +73,9 @@ pub(crate) fn check_manifest<H>(manifest: &DiscManifest<H>) -> Result<(), Manife
 
     if manifest.files.len() > MAX_DISC_FILES {
         return Err(ManifestError::TooManyFiles { files: manifest.files.len() });
+    }
+    if manifest.files.is_empty() {
+        return Err(ManifestError::NoFiles);
     }
 
     for block in &manifest.audio_block_map {
@@ -129,7 +137,7 @@ mod tests {
 
     fn manifest() -> DiscManifest<u64> {
         DiscManifest {
-            files: Vec::new(),
+            files: crate::lib_structs::one_file(100),
             lba_map: Vec::new(),
             rle_sector_map: RleSectorMap { runs: vec![(100, SectorType::Mode1)] },
             audio_block_map: Vec::new(),
@@ -138,6 +146,14 @@ mod tests {
             disc_exception_index: Vec::new(),
             integrity_hash: 0,
         }
+    }
+
+    /*A 2.0 archive's discs had no files and their CUE sheets were
+    inferred; 2.0 is no longer read, so a disc without files is damaged.*/
+    #[test]
+    fn a_disc_without_files_is_refused() {
+        let manifest = DiscManifest { files: Vec::new(), ..manifest() };
+        assert!(matches!(check_manifest(&manifest), Err(ManifestError::NoFiles)));
     }
 
     #[test]

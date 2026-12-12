@@ -231,6 +231,28 @@ impl From<SpriteShrinkError> for CliError {
     }
 }
 
+/// The only archive format the `2.0.0-alpha1` release wrote, which this
+/// version no longer reads.
+const FORMAT_2_0: u32 = 0x0002_0000;
+
+impl CliError {
+    /// What to do about an archive in a format this version no longer
+    /// reads, to print after the error: format 2.0, written only by
+    /// the `2.0.0-alpha1` release.
+    #[must_use]
+    pub fn recovery_hint(&self) -> Option<&'static str> {
+        let (CliError::SpriteShrinkError(error)
+        | CliError::SpriteShrinkCDError(SpriteShrinkCDError::SpriteShrink(error))) = self
+        else {
+            return None;
+        };
+        (error.unsupported_version()? == FORMAT_2_0).then_some(
+            "This archive was made by SpriteShrink 2.0.0-alpha1. Extract it \
+            with that version, then compress the files again with this one."
+        )
+    }
+}
+
 /// Checks if the error represents a user-initiated cancellation.
 ///
 /// This implementation of the `IsCancelled` trait allows the application to

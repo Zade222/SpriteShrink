@@ -155,7 +155,6 @@ impl Write for FileSplitter {
 /// * `SS_STATUS_SPLIT_REQUIRED` with `split` false, for a disc that
 ///   can only be written as its files (see `ssmd_disc_keeps_layout`).
 /// * With `split` true, before anything is written:
-///   `SS_STATUS_NO_FILE_LAYOUT` for a disc with no stored files,
 ///   `SS_STATUS_INVALID_NAME` if a file's name can't be used (see
 ///   `ssmd_disc_file_name`) or two names differ only in case, and
 ///   `SS_STATUS_DAMAGED_DATA` if the files' lengths don't add up to the

@@ -119,9 +119,7 @@ fn cue_name(bin_name: &str) -> String {
 /// named after the disc, of `size` bytes. Returns whether it's split too.
 ///
 /// A disc is split with `split_bins`, or always if it keeps its layout: a
-/// GD-ROM or a disc with sessions (see `DiscManifest::keeps_layout`). A
-/// disc without a file layout, from an archive older than format 2.1,
-/// can't be split.
+/// GD-ROM or a disc with sessions (see `DiscManifest::keeps_layout`).
 ///
 /// # Errors
 ///
@@ -137,16 +135,6 @@ fn disc_parts<H>(
     let joined = || Ok((vec![(entry.filename.clone(), size)], false));
     let keeps_layout = manifest.keeps_layout();
     let kind = if manifest.is_gdrom() { "GD-ROMs" } else { "discs with sessions" };
-    if manifest.files.is_empty() {
-        if split_bins {
-            info!(
-                "{}: the archive predates stored file layouts, so the disc \
-                is extracted as one BIN.",
-                entry.filename
-            );
-        }
-        return joined();
-    }
     if !split_bins && !keeps_layout {
         return joined();
     }
@@ -757,14 +745,9 @@ where
             .collect::<Result<Vec<_>, CliError>>()?;
 
         let cue_content = if split {
-            generate_split_cue_string(dm).ok_or_else(|| CliError::InternalError(
-                "a disc without a file layout was to be split".to_string()
-            ))?
+            generate_split_cue_string(dm)
         } else {
             generate_cue_string(dm, &entry.filename)
-                .map_err(|e| CliError::InternalError(
-                    format!("Failed to generate CUE sheet: {}", e)
-                ))?
         };
 
         /*The BIN files and then the CUE sheet are written to temp files

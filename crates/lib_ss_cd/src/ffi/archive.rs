@@ -217,18 +217,14 @@ fn disc_size<H>(manifest: &DiscManifest<H>) -> u64 {
         .saturating_mul(2352)
 }
 
-/// Why a disc can't be written as its files: no stored layout, a name that
-/// can't be a file name, two names that differ only in case (one file
-/// would replace the other on Windows and macOS), or files that don't add
-/// up to the disc.
+/// Why a disc can't be written as its files: a name that can't be a file
+/// name, two names that differ only in case (one file would replace the
+/// other on Windows and macOS), or files that don't add up to the disc.
 fn unsplittable<H>(
     manifest: &DiscManifest<H>,
     files: &[FileInfo],
     size: u64,
 ) -> Option<SsStatus> {
-    if manifest.files.is_empty() {
-        return Some(SsStatus::NoFileLayout);
-    }
     /*Damage first: a disc reader refuses only a disc whose files don't add
     up, so that must show even when a name is unusable too.*/
     let total = files.iter().fold(0_u64, |total, file| total.saturating_add(file.size));
@@ -627,10 +623,8 @@ pub unsafe extern "C" fn ssmd_disc_keeps_layout(
     }
 }
 
-/// Writes the number of files the disc was archived from to
-/// `out_count`, in the order its CUE sheet listed them. 0 for a disc
-/// archived before archives stored discs' files, which can only be written
-/// as one file.
+/// Writes the number of files the disc was archived from (at least 1) to
+/// `out_count`. Files are numbered in the order its CUE sheet listed them.
 ///
 /// # Returns
 ///
@@ -750,8 +744,6 @@ pub unsafe extern "C" fn ssmd_disc_file_size(
 /// * `SS_STATUS_DISC_OUT_OF_RANGE`.
 /// * `SS_STATUS_SPLIT_REQUIRED` with `split` false, for a disc that
 ///   can only be written as its files (see `ssmd_disc_keeps_layout`).
-/// * `SS_STATUS_NO_FILE_LAYOUT` with `split` true, for a disc with no
-///   stored files (see `ssmd_disc_file_count`).
 ///
 /// # Safety
 ///
@@ -810,14 +802,12 @@ fn cue_sheet<H: Hashable>(
     let info = archive.disc(disc)?;
     let manifest = parsed.disc_manifests.get(disc).ok_or(SsStatus::DiscOutOfRange)?;
     if split {
-        generate_split_cue_string(manifest).ok_or(SsStatus::NoFileLayout)
+        Ok(generate_split_cue_string(manifest))
     } else if info.keeps_layout {
         Err(SsStatus::SplitRequired)
     } else {
         let entry = parsed.toc.get(disc).ok_or(SsStatus::DiscOutOfRange)?;
-        /*Writing to a `String` can't fail.*/
-        generate_cue_string(manifest, &entry.filename)
-            .map_err(|_fmt_error| SsStatus::InternalError)
+        Ok(generate_cue_string(manifest, &entry.filename))
     }
 }
 
