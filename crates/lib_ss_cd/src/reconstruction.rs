@@ -1,12 +1,11 @@
 use std::{
-    collections::{VecDeque},
     fmt::Display,
     hash::Hasher,
     io::{BufWriter, Write},
     num::NonZeroUsize,
     ops::Range,
-    sync::Arc,
-    thread::{ScopedJoinHandle, scope},
+    thread::{JoinHandle, ScopedJoinHandle, scope},
+    vec,
 };
 
 use crate::{
@@ -332,7 +331,8 @@ const PROGRESS_SECTORS: usize = 256;
 ///
 /// `get_data_chunks` and `get_audio_blocks` return the uncompressed data
 /// chunks and audio blocks for a list of hashes, in order. They run on
-/// their own threads, ahead of the sectors being rebuilt.
+/// their own threads, ahead of the sectors being rebuilt, and neither runs
+/// after this function returns, even with an error.
 ///
 /// `progress` is called with the bytes rebuilt since its last call, every
 /// 256 sectors and once for the sectors left at the end. Its calls add up
@@ -360,73 +360,41 @@ where
     H: Hashable,
     P: FnMut(u64),
 {
-    /*A batch size of 64 provides a good balance between reducing the overhead
-    of the get_chunk_data callback and keeping memory usage low per
-    verification task.*/
-    const BATCH_SIZE: usize = 64;
-
     check_manifest(manifest).map_err(ReconstructionError::from)?;
-
-    let (data_tx, data_rx) = bounded(4);
-    let (audio_tx, audio_rx) = bounded(4);
-
-    let data_layout = Arc::new(manifest.data_stream_layout.clone());
-    let audio_blocks = Arc::new(manifest.audio_block_map.clone());
-
-    let chunk_hashes: Vec<H> = data_layout.iter().map(|data| {
-        data.hash
-    }).collect();
-
-    let audio_hashes: Vec<H> = audio_blocks.iter().map(|block|{
-        block.content_hash
-    }).collect();
-
-    let data_fetch_handle = spawn_data_fetcher(
-        chunk_hashes,
-        get_data_chunks,
-        data_tx,
-        BATCH_SIZE
-    );
-
-    let audio_fetch_handle = spawn_data_fetcher(
-        audio_hashes,
-        get_audio_blocks,
-        audio_tx,
-        BATCH_SIZE
-    );
 
     let tables = SectorTables::new(manifest, exception_index, exception_blob, subheader_data)?;
     let total_sectors = tables.types.len();
     let mut msf_offsets = MsfOffsets::new(&manifest.lba_map);
-    let mut data = FetchedStream::new(data_rx, "Data fetcher failed");
-    let mut audio = FetchedStream::new(audio_rx, "Audio fetcher failed");
+
+    let chunks = manifest.data_stream_layout.iter()
+        .map(|data| (data.hash, data.uncomp_len as usize))
+        .collect();
+    let audio_blocks = manifest.audio_block_map.iter()
+        .map(|block| (block.content_hash, audio_block_len(block.sector_count)))
+        .collect();
+    let mut data = FetchedStream::spawn(chunks, get_data_chunks, "Data");
+    let mut audio = FetchedStream::spawn(audio_blocks, get_audio_blocks, "Audio");
 
     let mut hasher = Xxh3::new();
 
     /*`check_manifest` caps a disc at MAX_DISC_SECTORS, so a u32 counter
     can't overflow.*/
     for ((i, sector_type), sector_idx) in tables.types.iter().enumerate().zip(0_u32..) {
-        let reconstructed_sector = match sector_type {
+        match sector_type {
             SectorType::Audio | SectorType::PregapAudio |
-            SectorType::ZeroedAudio => {
-                let mut sector = [0u8; 2352];
-                sector.copy_from_slice(&audio.take(2352)?);
-                sector
-            }
+            SectorType::ZeroedAudio => hasher.update(audio.take(2352)?),
             _ => {
                 let user_data = data.take(sector_type.data_size() as usize)?;
                 let (metadata, exception) = tables.data_sector(i, *sector_type)?;
-                rebuild_sector_simd(
-                    &user_data,
+                hasher.update(&rebuild_sector_simd(
+                    user_data,
                     metadata,
                     *sector_type,
                     msf_offsets.sector_num(sector_idx),
                     exception,
-                )?
+                )?);
             }
-        };
-
-        hasher.update(&reconstructed_sector);
+        }
 
         if (i + 1).is_multiple_of(PROGRESS_SECTORS) {
             progress((PROGRESS_SECTORS * 2352) as u64);
@@ -438,11 +406,11 @@ where
         progress((left * 2352) as u64);
     }
 
-    data_fetch_handle.join().map_err(|_panic| ReconstructionError::ThreadPanic(
-        "Chunk fetching thread panicked.".to_string()))?;
-
-    audio_fetch_handle.join().map_err(|_panic| ReconstructionError::ThreadPanic(
-        "Audio fetching thread panicked.".to_string()))?;
+    //Both closed before either is joined, so both threads stop at once.
+    data.close();
+    audio.close();
+    data.finish()?;
+    audio.finish()?;
 
     check_integrity_hash(manifest.integrity_hash, hasher.finish())
 }
@@ -470,65 +438,151 @@ fn check_integrity_hash(
 }
 
 
-/// The output of one of `verify_disc_integrity`'s fetch threads, taken a
-/// sector's worth at a time.
+/// The chunks or blocks a fetch thread of `verify_disc_integrity` gets,
+/// read as one stream.
+///
+/// It lends bytes straight from the chunk it's reading; only a take that
+/// spans chunks is copied, into `spanning`.
+///
+/// Dropping it stops the thread and joins it, so the fetch callback never
+/// runs after `verify_disc_integrity` returns. C hosts rely on that: they
+/// may free what their read callback uses.
 struct FetchedStream {
-    rx: Receiver<Result<Vec<Vec<u8>>, SpriteShrinkCDError>>,
-    /// Received chunks or blocks not taken yet, in order.
-    buffer: VecDeque<Vec<u8>>,
-    /// The bytes in `buffer`.
-    buffered: usize,
-    /// The error message for a thread that stopped before the disc's end.
-    stopped: &'static str,
+    /// Gives the chunks in batches, in order, or the fetch callback's error.
+    /// Closes when the thread ends. `None` once closed from this side.
+    batches: Option<Receiver<Result<Vec<Vec<u8>>, SpriteShrinkCDError>>>,
+    /// `None` once joined.
+    thread: Option<JoinHandle<()>>,
+    /// What the stream holds, for error messages.
+    name: &'static str,
+    /// The chunks of the last batch that haven't been read.
+    batch: vec::IntoIter<Vec<u8>>,
+    /// The chunk being read; its bytes before `start` have been taken.
+    chunk: Vec<u8>,
+    /// Never past the end of `chunk`.
+    start: usize,
+    /// Holds the bytes of a take that spans chunks.
+    spanning: Vec<u8>,
 }
 
 impl FetchedStream {
-    fn new(
-        rx: Receiver<Result<Vec<Vec<u8>>, SpriteShrinkCDError>>,
-        stopped: &'static str,
-    ) -> Self {
-        Self { rx, buffer: VecDeque::new(), buffered: 0, stopped }
+    /// Starts a thread that calls `get_data` for the hashes in `items`, in
+    /// order. Each is given with its recorded length.
+    fn spawn<H, D, E>(items: Vec<(H, usize)>, get_data: D, name: &'static str) -> Self
+    where
+        D: Fn(&[H]) -> Result<Vec<Vec<u8>>, E> + Send + Sync + 'static,
+        E: std::error::Error + Send + Sync + 'static,
+        H: Hashable,
+    {
+        let (batch_tx, batches) = bounded(4);
+        Self {
+            batches: Some(batches),
+            thread: Some(spawn_data_fetcher(items, get_data, batch_tx)),
+            name,
+            batch: Vec::new().into_iter(),
+            chunk: Vec::new(),
+            start: 0,
+            spanning: Vec::new(),
+        }
     }
 
-    /// The next `n` bytes, receiving batches until that many are buffered.
+    /// Takes the next `amount` bytes, receiving batches as needed, and
+    /// lends them until the next call.
     ///
     /// # Errors
     ///
-    /// The fetch callback's error, or `ReconstructionError::InternalError`
-    /// with `stopped` if the thread stopped first.
-    fn take(&mut self, n: usize) -> Result<Vec<u8>, SpriteShrinkCDError> {
-        while self.buffered < n {
-            let batch = self.rx
-                .recv()
-                //The only receive error is a closed channel.
-                .map_err(|_disconnected| ReconstructionError::InternalError(
-                    self.stopped.to_string()
-                ))??;
-            for chunk in batch {
-                self.buffered += chunk.len();
-                self.buffer.push_back(chunk);
-            }
+    /// The fetch callback's error, `ReconstructionError::ThreadPanic` if it
+    /// panicked, or `ReconstructionError::InternalError` if the stream ends
+    /// before `amount` bytes.
+    fn take(&mut self, amount: usize) -> Result<&[u8], SpriteShrinkCDError> {
+        /*The last take ended with the chunk, so this one starts at the next.
+        At the stream's end it's left empty, for the loop below to report.*/
+        if self.start == self.chunk.len() {
+            self.chunk = self.next_chunk()?.unwrap_or_default();
+            self.start = 0;
         }
-        self.buffered -= n;
-        Ok(drain_buffer(&mut self.buffer, n))
+
+        let start = self.start;
+        if self.chunk.len() - start >= amount {
+            self.start = start + amount;
+            return Ok(self.chunk.get(start..self.start).unwrap_or_default());
+        }
+
+        self.spanning.clear();
+        loop {
+            let wanted = amount - self.spanning.len();
+            let end = self.chunk.len().min(self.start.saturating_add(wanted));
+            self.spanning.extend_from_slice(
+                self.chunk.get(self.start..end).unwrap_or_default()
+            );
+            self.start = end;
+            if self.spanning.len() == amount {
+                return Ok(&self.spanning);
+            }
+            self.chunk = self.next_chunk()?.ok_or_else(|| {
+                ReconstructionError::InternalError(format!(
+                    "{} stream ended prematurely. Expected {amount} bytes, got {}",
+                    self.name,
+                    self.spanning.len(),
+                ))
+            })?;
+            self.start = 0;
+        }
+    }
+
+    /// The next chunk, or `None` if the thread has sent them all.
+    fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, SpriteShrinkCDError> {
+        loop {
+            if let Some(chunk) = self.batch.next() {
+                return Ok(Some(chunk));
+            }
+            let Some(batch) = self.batches.as_ref().and_then(|batches| batches.recv().ok()) else {
+                //The channel is closed, so the thread has ended or panicked.
+                join_fetcher(self.thread.take(), self.name)?;
+                return Ok(None);
+            };
+            self.batch = batch?.into_iter();
+        }
+    }
+
+    /// Closes the channel, which stops the thread once the fetch it's on
+    /// returns.
+    fn close(&mut self) {
+        drop(self.batches.take());
+    }
+
+    /// Stops the thread and joins it.
+    ///
+    /// # Errors
+    ///
+    /// `ReconstructionError::ThreadPanic` if the fetch callback panicked.
+    fn finish(mut self) -> Result<(), ReconstructionError> {
+        /*A manifest can list more than the sectors use. The thread would
+        wait forever to send the rest if the channel stayed open.*/
+        self.close();
+        join_fetcher(self.thread.take(), self.name)
     }
 }
 
-
-fn drain_buffer(buf: &mut VecDeque<Vec<u8>>, n: usize) -> Vec<u8> {
-    let mut result = Vec::with_capacity(n);
-    while result.len() < n {
-        let mut head = buf.pop_front().expect("Buffer underflow");
-        let remaining_needed = n - result.len();
-
-        if head.len() <= remaining_needed {
-            result.extend(head);
-        } else {
-            result.extend(head.drain(..remaining_needed));
-            buf.push_front(head);
+impl Drop for FetchedStream {
+    /// Does nothing after `finish`.
+    fn drop(&mut self) {
+        self.close();
+        if let Err(err) = join_fetcher(self.thread.take(), self.name) {
+            //Verification is already failing, with an error of its own.
+            tracing::debug!("While stopping a failed verification: {err}");
         }
     }
-    result
+}
+
+/// Joins the fetch thread of the stream called `name`, if it hasn't been.
+fn join_fetcher(
+    thread: Option<JoinHandle<()>>,
+    name: &str,
+) -> Result<(), ReconstructionError> {
+    thread.map_or(Ok(()), JoinHandle::join).map_err(|_panic| {
+        ReconstructionError::ThreadPanic(format!("{name} fetching thread panicked."))
+    })
 }
 
 
@@ -1188,6 +1242,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Barrier, atomic::{AtomicBool, Ordering}};
+
     use proptest::{prelude::*, sample::Index};
 
     use super::*;
@@ -1915,6 +1971,93 @@ mod tests {
             fetch_from(vec![(1, audio)]),
             |_| {},
         ).unwrap();
+    }
+
+    /// A disc of one silent audio sector, in block 1.
+    fn one_audio_sector() -> DiscManifest<u64> {
+        DiscManifest {
+            files: crate::lib_structs::one_file(1),
+            rle_sector_map: RleSectorMap { runs: vec![(1, SectorType::Audio)] },
+            audio_block_map: vec![ContentBlock {
+                start_sector: 0,
+                sector_count: 1,
+                content_hash: 1,
+                sector_type: SectorType::Audio,
+            }],
+            integrity_hash: xxhash_rust::xxh3::xxh3_64(&[0; SECTOR_SIZE]),
+            ..empty_manifest()
+        }
+    }
+
+    #[test]
+    fn a_manifest_listing_more_than_the_sectors_use_verifies() {
+        // Far more batches than a fetch thread's channel holds. Verification
+        // used to join the thread while it waited to send the rest.
+        let mut manifest = one_audio_sector();
+        let block = manifest.audio_block_map.remove(0);
+        manifest.audio_block_map = vec![block; 1000];
+        manifest.data_stream_layout = vec![DataChunkLayout { hash: 1, uncomp_len: 1 }; 1000];
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = verify_disc_integrity(
+                &manifest, &[], &[], &[],
+                fetch_from(vec![(1, vec![0])]),
+                fetch_from(vec![(1, vec![0; SECTOR_SIZE])]),
+                |_| {},
+            );
+            // Fails only if the test already gave up waiting.
+            let _unsent = done_tx.send(result);
+        });
+        done_rx.recv_timeout(std::time::Duration::from_secs(60))
+            .expect("verification hung")
+            .unwrap();
+    }
+
+    #[test]
+    fn no_fetch_outlives_a_failed_verification() {
+        // The audio fetch fails while the data fetch is running.
+        let mut manifest = one_audio_sector();
+        manifest.data_stream_layout = vec![DataChunkLayout { hash: 1, uncomp_len: 1 }];
+        let both_running = Arc::new(Barrier::new(2));
+        let data_fetched = Arc::new(AtomicBool::new(false));
+
+        let data = {
+            let both_running = Arc::clone(&both_running);
+            let data_fetched = Arc::clone(&data_fetched);
+            move |_: &[u64]| {
+                both_running.wait();
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                data_fetched.store(true, Ordering::SeqCst);
+                Ok(vec![vec![0]])
+            }
+        };
+        let audio = move |_: &[u64]| {
+            both_running.wait();
+            Err(std::io::Error::other("the read failed"))
+        };
+        verify_disc_integrity(&manifest, &[], &[], &[], data, audio, |_| {}).unwrap_err();
+
+        assert!(data_fetched.load(Ordering::SeqCst), "a fetch was still running");
+    }
+
+    /// The message verifying a one-sector audio disc fails with when
+    /// `fetch` gets its audio.
+    fn audio_fetch_error(
+        fetch: impl Fn(&[u64]) -> Result<Vec<Vec<u8>>, std::io::Error> + Send + Sync + 'static
+    ) -> String {
+        verify_disc_integrity(
+            &one_audio_sector(), &[], &[], &[], fetch_from(Vec::new()), fetch, |_| {},
+        ).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn verification_tells_missing_data_from_a_panicked_fetch() {
+        let err = audio_fetch_error(|_| Ok(vec![vec![0; 100]]));
+        assert!(err.contains("Expected 2352 bytes, got 100"), "{err}");
+
+        let err = audio_fetch_error(|_| panic!("the fetch panics"));
+        assert!(err.contains("Audio fetching thread panicked"), "{err}");
     }
 
     /// Verifies a one-sector Mode 1 Exception disc whose exception index
