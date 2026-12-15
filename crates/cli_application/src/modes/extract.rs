@@ -14,9 +14,7 @@ use std::{
     hash::Hash,
     io::Write,
     path::{Path, PathBuf},
-    sync::{
-        Arc, atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::{AtomicBool, Ordering},
 };
 use bitcode::Decode;
 use serde::{Deserialize, Serialize};
@@ -276,7 +274,7 @@ fn prepare_out_dir(
     warn_about_leftovers(out_dir, plans);
 
     if !out_dir.exists() && existing == ExistingFile::Refuse {
-        return Err(CliError::InvalidOutputPath());
+        return Err(CliError::InvalidOutputPath);
     }
     //Before anything is written, so a run that can't fit writes nothing.
     check_free_space(out_dir, total.saturating_sub(replaced_bytes(out_dir, plans)))?;
@@ -336,7 +334,7 @@ pub fn run_extraction(
     out_dir: &Path,
     rom_indices: &[usize],
     args: &Args,
-    running: Arc<AtomicBool>,
+    running: &AtomicBool,
 ) -> Result<(), CliError> {
     /*Get and store the parsed header from the target archive file.*/
     let header = get_file_header(file_path)?;
@@ -370,7 +368,7 @@ fn dispatch_extraction<H>(
     header: &FileHeader,
     rom_indices: &[usize],
     args: &Args,
-    running: Arc<AtomicBool>,
+    running: &AtomicBool,
 ) -> Result<(), CliError>
 where
     H: Hashable +
@@ -394,7 +392,7 @@ where
                 &prefix,
                 args,
                 running
-            )?
+            )?;
         },
         SSMD_UID => {
             //Read and parse all metadata before the audio and data blobs.
@@ -539,8 +537,7 @@ where
 ///   and a chunk index holding absolute file offsets.
 /// * `args`: A reference to the main `Args` struct: `force`, and `threads`
 ///   for the number of decoding threads (0 or unset uses every core).
-/// * `running`: An `Arc<AtomicBool>` used to signal and check for
-///   cancellation of the extraction process.
+/// * `running`: Cleared to cancel the extraction.
 ///
 /// # Returns
 ///
@@ -574,7 +571,7 @@ fn extract_ssmc_data<H>(
     rom_indices: &[usize],
     prefix: &ParsedSSMC<H>,
     args: &Args,
-    running: Arc<AtomicBool>,
+    running: &AtomicBool,
 ) -> Result<(), CliError>
 where
     H: Hashable +
@@ -627,7 +624,7 @@ where
         partial file.*/
         let buffer_size = FILE_WRITE_BUFFER_SIZE;
         write_via_temp(&final_output_path, existing, buffer_size, |writer| {
-            decode_ssmc_file(&archive, prefix, fmp, worker_count, &running, |data| {
+            decode_ssmc_file(&archive, prefix, fmp, worker_count, running, |data| {
                 writer.write_all(data)?;
                 bar.inc(data.len() as u64);
                 Ok(())
@@ -675,7 +672,7 @@ fn extract_ssmd_data<H> (
     disc_indices: &[usize],
     prefix: ParsedSSMD<H>,
     args: &Args,
-    running: Arc<AtomicBool>,
+    running: &AtomicBool,
 ) -> Result<(), CliError>
 where
     H: Hashable +

@@ -215,7 +215,7 @@ fn tuning_spinner(args: &Args, message: &'static str) -> Option<ProgressBar> {
     bar.enable_steady_tick(Duration::from_millis(500));
     bar.set_style(
         ProgressStyle::with_template("{msg} {spinner}")
-            .unwrap()
+            .unwrap_or_else(|_| ProgressStyle::default_spinner())
             .tick_strings(&[
                 "   ",
                 ".  ",

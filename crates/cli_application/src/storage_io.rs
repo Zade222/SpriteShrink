@@ -63,12 +63,12 @@ fn skip_reason(file_type: fs::FileType) -> Option<&'static str> {
 ///
 /// # Returns
 ///
-/// A `Result` containing a tuple with two `Vec<PathBuf>`:
+/// A tuple with two `Vec<PathBuf>`:
 /// - The first vector contains all valid paths to files.
 /// - The second vector contains all valid paths to directories.
 pub fn organize_paths(
     input_paths: &[PathBuf],
-) -> Result<(Vec<PathBuf>, Vec<PathBuf>), CliError> {
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
     //Create vector to store file paths.
     let mut file_paths = Vec::new();
 
@@ -87,7 +87,7 @@ pub fn organize_paths(
     }
 
     /*Return tuple containing the file and directory path vectors. */
-    Ok((file_paths, dir_paths))
+    (file_paths, dir_paths)
 }
 
 /// The name of the entry an input file becomes inside an SSMC archive,
@@ -838,8 +838,9 @@ fn read_exact_at(
         match file.seek_read(buf, offset) {
             Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(read) => {
+                //`seek_read` reads at most `buf.len()` bytes.
                 let rest = buf;
-                buf = &mut rest[read..];
+                buf = rest.get_mut(read..).ok_or(io::ErrorKind::InvalidData)?;
                 offset += read as u64;
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -1283,8 +1284,7 @@ mod tests {
             at("missing.bin"),
             at("a.bin"),
             tmp.path().to_path_buf(),
-        ])
-        .unwrap();
+        ]);
 
         // `validate_args` has already rejected a missing path, so one here
         // is dropped.

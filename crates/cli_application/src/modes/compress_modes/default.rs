@@ -97,8 +97,8 @@ where
     let mut paths = Vec::with_capacity(file_paths.len());
     let mut inputs = Vec::with_capacity(file_paths.len());
     let mut names = HashSet::with_capacity(file_paths.len());
-    for path in &file_paths {
-        let name = entry_name(path).ok_or_else(|| CliError::UnusableName(
+    for path in file_paths {
+        let name = entry_name(&path).ok_or_else(|| CliError::UnusableName(
             path.display().to_string(),
             "it has no file name".to_string(),
         ))?;
@@ -108,9 +108,9 @@ where
         if !names.insert(name.clone()) {
             continue;
         }
-        let size = fs::metadata(path)?.len();
+        let size = fs::metadata(&path)?.len();
         inputs.push(InputFile { name, size });
-        paths.push(path.clone());
+        paths.push(path);
     }
     let input_data_size: u64 = inputs.iter().map(|input| input.size).sum();
 
@@ -129,10 +129,7 @@ where
         let files = Arc::new(InputFiles::new(paths, InputFiles::OPEN_LIMIT));
         move |input: usize, offset: u64, buf: &mut [u8]| files.read(input, offset, buf)
     };
-    let cancelled = {
-        let running = Arc::clone(&running);
-        move || !running.load(Ordering::SeqCst)
-    };
+    let cancelled = move || !running.load(Ordering::SeqCst);
 
     let threads = args.threads.unwrap_or(0);
     let level = i32::from(args.compression_level);

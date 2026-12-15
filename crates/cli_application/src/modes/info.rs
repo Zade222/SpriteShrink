@@ -103,9 +103,9 @@ fn dispatch_print_info(
             )?;
 
             if metadata {
-                ssmc_print_info_json(toc)?;
+                ssmc_print_info_json(&toc)?;
             } else {
-                ssmc_print_info_table(toc);
+                ssmc_print_info_table(&toc);
             }
         },
         SSMD_UID => {
@@ -122,7 +122,7 @@ fn dispatch_print_info(
             if metadata {
                 ssmd_print_info_json(&toc)?;
             } else {
-                ssmd_print_info_table(toc);
+                ssmd_print_info_table(&toc);
             }
         },
         _ => {
@@ -139,7 +139,7 @@ fn dispatch_print_info(
 ///
 /// # Arguments
 ///
-/// * `file_manifest`: A vector of `FileManifestParent` structs to display.
+/// * `ssmc_toc`: The archive's table of contents.
 ///
 /// # Examples
 ///
@@ -153,7 +153,7 @@ fn dispatch_print_info(
 /// 3       | 8.00 MiB      | file_c.rom
 /// ```
 fn ssmc_print_info_table(
-    ssmc_toc: Vec<SSMCTocEntry>
+    ssmc_toc: &[SSMCTocEntry]
 ){
     println!("Index\t| Filesize\t| Filename");
     println!("----------------------------------");
@@ -164,7 +164,7 @@ fn ssmc_print_info_table(
         let file_size = toc_entry.uncompressed_size;
         println!("{}\t| {}\t| {}",
             index + 1,
-            human_bytes(file_size as f64),
+            display_size(file_size),
             toc_entry.filename
         );
     });
@@ -176,9 +176,9 @@ fn ssmc_print_info_table(
 ///
 /// # Arguments
 ///
-/// * `file_manifest`: A vector of `FileManifestParent` structs to display.
+/// * `file_manifest`: The archive's table of contents.
 fn ssmc_print_info_json(
-    file_manifest: Vec<SSMCTocEntry>
+    file_manifest: &[SSMCTocEntry]
 ) -> Result<(), CliError>{
     let files_json: Vec<Value> = file_manifest.iter()
         .enumerate()
@@ -201,14 +201,14 @@ fn ssmc_print_info_json(
             |e| CliError::InternalError(e.to_string())
         )?;
 
-    println!("{}", pretty_json);
+    println!("{pretty_json}");
 
     Ok(())
 }
 
 
 fn ssmd_print_info_table(
-    ssmd_toc: Vec<SSMDTocEntry>
+    ssmd_toc: &[SSMDTocEntry]
 ){
     println!("Index\t| Grp\t| Filesize | Filename");
     println!("-------------------------------------");
@@ -221,10 +221,20 @@ fn ssmd_print_info_table(
         println!("{}\t| {}\t| {} | {}",
             index + 1,
             collection_id,
-            human_bytes(file_size as f64),
+            display_size(file_size),
             toc_entry.filename
         );
     });
+}
+
+/// `bytes` for the info table, such as "4 MiB".
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "only sizes past 2^53 bytes lose precision, far more than the \
+              table's two decimals show"
+)]
+fn display_size(bytes: u64) -> String {
+    human_bytes(bytes as f64)
 }
 
 /// The 1-based group number of a disc in a collection, or `None` for a disc
