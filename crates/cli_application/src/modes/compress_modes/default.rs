@@ -10,7 +10,7 @@ use std::{
     collections::HashSet,
     fmt::{Debug, Display},
     fs,
-    io::{BufWriter, IntoInnerError, Write},
+    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, atomic::{AtomicBool, Ordering}},
 };
@@ -22,21 +22,15 @@ use sprite_shrink::{
     Hashable, InputFile, SpriteShrinkError,
     chunk_files,
 };
-use tempfile::tempfile_in;
-use tracing::{debug, info};
+use tracing::debug;
 
 use crate::{
     arg_handling::Args,
     auto_tune::{Search, auto_tune_dict},
     error_handling::CliError,
-    progress::{
-        CompressionProgress, byte_bar, compression_summary, shows_progress
-    },
-    storage_io::{
-        InputFiles, ExistingFile,
-        entry_name, parent_dir, warn_about_leftover_temps, write_archive,
-    },
-    utils::{process_in_memory_check, set_priority},
+    progress::{CompressionProgress, byte_bar, shows_progress},
+    storage_io::{InputFiles, entry_name, warn_about_leftover_temps},
+    utils::set_priority,
 };
 
 /// The window size without `--window` or auto-tune, in bytes.
@@ -94,33 +88,9 @@ where
 
     set_priority()?;
 
-    let mut paths = Vec::with_capacity(file_paths.len());
-    let mut inputs = Vec::with_capacity(file_paths.len());
-    let mut names = HashSet::with_capacity(file_paths.len());
-    for path in file_paths {
-        let name = entry_name(&path).ok_or_else(|| CliError::UnusableName(
-            path.display().to_string(),
-            "it has no file name".to_string(),
-        ))?;
-        /*The input check refuses two different files with one name, so a
-        name seen again is the same file given twice, such as through its
-        folder and on its own.*/
-        if !names.insert(name.clone()) {
-            continue;
-        }
-        let size = fs::metadata(&path)?.len();
-        inputs.push(InputFile { name, size });
-        paths.push(path);
-    }
+    let (paths, inputs) = unique_inputs(file_paths)?;
     let input_data_size: u64 = inputs.iter().map(|input| input.size).sum();
-
-    let storage = if !args.low_memory && process_in_memory_check(input_data_size)
-    {
-        ChunkStorage::Memory
-    } else {
-        ChunkStorage::Source
-    };
-    debug!("Keeping chunks: {storage:?}");
+    let storage = super::chunk_storage(args, input_data_size);
 
     /*Reads the inputs at an offset, so it can be called from several
     threads at once, keeping only a few open. Cloned for each auto-tune
@@ -193,13 +163,7 @@ where
     verification_bar.finish_with_message("File verification passed!");
     debug!("File verification passed!");
 
-    /*Holds the compressed data until the prefix can be built. The file has
-    no name, so the system deletes it however the run ends.*/
-    let tmp_file = tempfile_in(parent_dir(final_output_path))?;
-
-    //Batches the compressed chunks into larger writes to the temporary file.
-    let mut writer = BufWriter::with_capacity(64 * 1024, tmp_file);
-
+    let mut writer = super::temp_writer(final_output_path)?;
     let compression_progress = CompressionProgress::new(args);
     let compressed = chunked.compress(
         CompressOptions {
@@ -218,21 +182,42 @@ where
     compression_progress.finish();
     super::note_if_no_dictionary(dictionary_size, compressed.dictionary_size);
 
-    /*Every chunk is written once compress returns. into_inner flushes and
-    returns any error, which a drop would discard.*/
-    let mut tmp_file = writer.into_inner()
-        .map_err(IntoInnerError::into_error)?;
-
-    //Write the prefix, then the compressed data, to the archive.
-    let existing = ExistingFile::from_force(args.force);
-    write_archive(final_output_path, existing, &compressed.prefix, &mut tmp_file)?;
-
-    let archive_size = std::fs::metadata(final_output_path)?.len();
-    info!("{}", compression_summary(
+    super::finish_archive(
         final_output_path,
+        args,
+        writer,
+        &compressed.prefix,
         input_data_size,
-        archive_size
-    ));
+    )
+}
 
-    Ok(())
+
+/// The inputs among `file_paths`, each with its entry name and size, and
+/// their paths in the same order. A file given twice, such as through its
+/// folder and on its own, is kept once.
+///
+/// # Errors
+///
+/// Returns an error if a path has no file name or its size can't be read.
+fn unique_inputs(
+    file_paths: Vec<PathBuf>,
+) -> Result<(Vec<PathBuf>, Vec<InputFile>), CliError> {
+    let mut paths = Vec::with_capacity(file_paths.len());
+    let mut inputs = Vec::with_capacity(file_paths.len());
+    let mut names = HashSet::with_capacity(file_paths.len());
+    for path in file_paths {
+        let name = entry_name(&path).ok_or_else(|| CliError::UnusableName(
+            path.display().to_string(),
+            "it has no file name".to_string(),
+        ))?;
+        /*The input check refuses two different files with one name, so a
+        name seen again is the same file given twice.*/
+        if !names.insert(name.clone()) {
+            continue;
+        }
+        let size = fs::metadata(&path)?.len();
+        inputs.push(InputFile { name, size });
+        paths.push(path);
+    }
+    Ok((paths, inputs))
 }

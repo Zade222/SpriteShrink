@@ -86,54 +86,13 @@ pub fn analyze_and_map_disc(
     };
 
     let total_sectors = file_sec_count.iter().sum::<u32>();
-
-    let mut sectors = vec![SectorType::None; total_sectors as usize];
-
     let tracks = &normalized_sheet.files
         .first()
         .ok_or(MapperError::EmptyCueSheet)?
         .tracks;
-    let mut tracks_iter = tracks.iter().peekable();
+    let mut sectors = coarse_sector_types(tracks, total_sectors)?;
 
-    while let Some(track) = tracks_iter.next() {
-        let track_start_sector = get_track_start_sector(track)?;
-        let content_start = get_track_content_start(track)?;
-        let next_track_start = match tracks_iter.peek() {
-            Some(next_track) => get_track_start_sector(next_track)?,
-            None => total_sectors,
-        };
-
-        let coarse_pregap_type = match track.track_type {
-            TrackType::Audio => SectorType::PregapAudio,
-            TrackType::Mode1_2352 => SectorType::PregapMode1,
-            TrackType::Mode2_2352 => SectorType::PregapMode2,
-        };
-
-        for i in track_start_sector..content_start {
-            if let Some(sector) = sectors.get_mut(i as usize) {
-                *sector = coarse_pregap_type;
-            }
-        }
-
-        let coarse_type = match track.track_type {
-            TrackType::Audio => SectorType::Audio,
-            TrackType::Mode1_2352 => SectorType::Mode1,
-            TrackType::Mode2_2352 => SectorType::Mode2Form1
-        };
-
-        for i in content_start..next_track_start {
-            if let Some(sector) = sectors.get_mut(i as usize) {
-                *sector = coarse_type;
-            }
-        }
-    }
-
-    let mut subheader_index: Vec<SubHeaderEntry> = Vec::new();
-
-    let mut current_subheader_id: Option<u16> = None;
-
-    let mut current_sub_count = 0;
-    let mut current_run_start = 0;
+    let mut subheaders = SubheaderRuns::default();
     let mut lba_map: Vec<(u32, u32)> = Vec::new();
     let mut current_offset: Option<u32> = None;
     let mut excep_index: Vec<(u32, u32)> = Vec::new();
@@ -175,38 +134,8 @@ pub fn analyze_and_map_disc(
             *sector_type = analysis_result.sector_type;
 
             if let Some(val) = subheader_val {
-                let val_id = subheader_registry.get_or_register(val);
-
-                if let Some(curr_id) = current_subheader_id {
-                    if curr_id == val_id {
-                        if i == (current_run_start + current_sub_count) {
-                            current_sub_count += 1;
-                        } else {
-                            subheader_index.push(SubHeaderEntry {
-                                start_lba: current_run_start,
-                                count: current_sub_count,
-                                data_id: curr_id
-                            });
-                            current_sub_count = 1;
-                            current_run_start = i;
-                        }
-                    } else {
-                        subheader_index.push(SubHeaderEntry {
-                            start_lba: current_run_start,
-                            count: current_sub_count,
-                            data_id: curr_id
-                        });
-                        current_subheader_id = Some(val_id);
-                        current_sub_count = 1;
-                        current_run_start = i;
-                    }
-                } else {
-                    current_subheader_id = Some(val_id);
-                    current_sub_count = 1;
-                    current_run_start = i;
-                }
+                subheaders.add(i, subheader_registry.get_or_register(val));
             }
-
 
             if let Some(data) = analysis_result.exception_data {
                 let excep_type = match analysis_result.sector_type {
@@ -226,14 +155,6 @@ pub fn analyze_and_map_disc(
         }
     }
 
-    if let Some(curr_id) = current_subheader_id {
-        subheader_index.push(SubHeaderEntry {
-            start_lba: current_run_start,
-            count: current_sub_count,
-            data_id: curr_id
-        });
-    }
-
     for sector in &mut sectors {
         if *sector == SectorType::None {
             *sector = SectorType::PregapAudio;
@@ -243,9 +164,97 @@ pub fn analyze_and_map_disc(
     Ok(SectorMapResult{
         sector_map: SectorMap { sectors },
         exception_index: excep_index,
-        subheader_index,
+        subheader_index: subheaders.finish(),
         lba_map
     })
+}
+
+
+/// Each sector's type as its track gives it, before any sector is read:
+/// pregap from the track's start (INDEX 00, or INDEX 01 without one) to
+/// INDEX 01, then audio, Mode 1 or Mode 2 Form 1 up to the next track.
+/// Sectors no track covers stay `SectorType::None`.
+///
+/// # Errors
+///
+/// `MapperError::MissingIndex01` for a track without INDEX 01.
+fn coarse_sector_types(
+    tracks: &[Track],
+    total_sectors: u32,
+) -> Result<Vec<SectorType>, MapperError> {
+    let mut sectors = vec![SectorType::None; total_sectors as usize];
+    let mut tracks_iter = tracks.iter().peekable();
+
+    while let Some(track) = tracks_iter.next() {
+        let track_start_sector = get_track_start_sector(track)?;
+        let content_start = get_track_content_start(track)?;
+        let next_track_start = match tracks_iter.peek() {
+            Some(next_track) => get_track_start_sector(next_track)?,
+            None => total_sectors,
+        };
+
+        let coarse_pregap_type = match track.track_type {
+            TrackType::Audio => SectorType::PregapAudio,
+            TrackType::Mode1_2352 => SectorType::PregapMode1,
+            TrackType::Mode2_2352 => SectorType::PregapMode2,
+        };
+
+        for i in track_start_sector..content_start {
+            if let Some(sector) = sectors.get_mut(i as usize) {
+                *sector = coarse_pregap_type;
+            }
+        }
+
+        let coarse_type = match track.track_type {
+            TrackType::Audio => SectorType::Audio,
+            TrackType::Mode1_2352 => SectorType::Mode1,
+            TrackType::Mode2_2352 => SectorType::Mode2Form1
+        };
+
+        for i in content_start..next_track_start {
+            if let Some(sector) = sectors.get_mut(i as usize) {
+                *sector = coarse_type;
+            }
+        }
+    }
+    Ok(sectors)
+}
+
+
+/// Builds a disc's subheader index: runs of consecutive sectors that have
+/// the same subheader.
+#[derive(Default)]
+struct SubheaderRuns {
+    runs: Vec<SubHeaderEntry>,
+    /// The last run, which the next sector may extend.
+    open: Option<SubHeaderEntry>,
+}
+
+impl SubheaderRuns {
+    /// Adds `sector`, whose subheader is `id`. Sectors must come in
+    /// increasing order. A sector extends the last run if it directly
+    /// follows it with the same `id`, and the run's count has room;
+    /// otherwise it starts a run.
+    fn add(&mut self, sector: u32, id: u16) {
+        if let Some(run) = &mut self.open
+            && run.data_id == id
+            && run.count < u32::MAX
+            && run.start_lba.checked_add(run.count) == Some(sector)
+        {
+            run.count += 1;
+            return;
+        }
+        let run = SubHeaderEntry { start_lba: sector, count: 1, data_id: id };
+        if let Some(closed) = self.open.replace(run) {
+            self.runs.push(closed);
+        }
+    }
+
+    /// Every run, in sector order.
+    fn finish(mut self) -> Vec<SubHeaderEntry> {
+        self.runs.extend(self.open);
+        self.runs
+    }
 }
 
 
@@ -480,5 +489,15 @@ mod tests {
     #[test]
     fn an_empty_map_encodes_as_no_runs() {
         assert_eq!(encode(&[]).runs.len(), 0);
+    }
+
+    #[test]
+    fn a_subheader_run_ends_at_a_gap_or_another_id() {
+        let mut runs = SubheaderRuns::default();
+        for (sector, id) in [(0, 1), (1, 1), (3, 1), (4, 2)] {
+            runs.add(sector, id);
+        }
+        let run = |start_lba, count, data_id| SubHeaderEntry { start_lba, count, data_id };
+        assert_eq!(runs.finish(), [run(0, 2, 1), run(3, 1, 1), run(4, 1, 2)]);
     }
 }

@@ -9,7 +9,7 @@ use std::{
     collections::HashMap,
     fmt::{Debug, Display},
     fs,
-    io::{BufWriter, IntoInnerError, Write},
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
@@ -20,30 +20,23 @@ use std::{
 use bitcode::Encode;
 use indicatif::ProgressBar;
 use sprite_shrink::{
-    ChunkOptions, ChunkStorage, CompressOptions, HashType, Hashable,
+    ChunkOptions, ChunkStorage, CompressOptions, HashType, Hashable, Progress,
     SpriteShrinkError,
 };
 use sprite_shrink_cd::{
     NO_COLLECTION,
-    CueSheet, DiscInput, SsmdProgress,
+    CueSheet, DiscInput, SpriteShrinkCDError, SsmdProgress,
     analyse_discs, parse_cue_sheet, split_bins_problem,
 };
-use tempfile::tempfile_in;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 use crate::{
     arg_handling::Args,
     auto_tune::{Search, auto_tune_dict},
     error_handling::CliError,
-    progress::{
-        CompressionProgress, byte_bar, compression_summary,
-        count_bar, shows_progress
-    },
-    storage_io::{
-        ExistingFile, InputFiles,
-        has_extension, parent_dir, warn_about_leftover_temps, write_archive,
-    },
-    utils::{process_in_memory_check, set_priority},
+    progress::{CompressionProgress, byte_bar, count_bar, shows_progress},
+    storage_io::{InputFiles, has_extension, warn_about_leftover_temps},
+    utils::set_priority,
 };
 
 /// The window size without `--window` or auto-tune, in bytes.
@@ -91,66 +84,13 @@ where
 
     set_priority()?;
 
-    let collection_map = playlist_groups(&file_paths)?;
-
-    /*The library names a disc's file by the disc and its place in the
-    sheet. The files are listed one after another, so each disc's start in
-    the list finds them.*/
-    let mut discs = Vec::new();
-    let mut bin_paths = Vec::new();
-    let mut first_file = Vec::new();
-    for cue_path in file_paths.into_iter().filter(|path| has_extension(path, "cue")) {
-        /*Sheets are decoded lossily. Ones saved as Shift-JIS or Windows-1252
-        usually have non-ASCII text only in TITLE, PERFORMER or REM lines,
-        which the parser drops. A FILE name that isn't UTF-8 decodes with
-        U+FFFD and is then reported as a file that can't be found.*/
-        let bytes = fs::read(&cue_path)
-            .map_err(|err| CliError::CueRead(cue_path.clone(), err))?;
-        let name = cue_path.file_stem().ok_or_else(|| CliError::UnusableName(
-            cue_path.display().to_string(),
-            "it has no file name".to_string(),
-        ))?;
-        let sheet = parse_cue_sheet(
-            &name.to_string_lossy(),
-            &String::from_utf8_lossy(&bytes),
-        )?;
-        check_original_names(&sheet, &cue_path)?;
-
-        /*A sheet's FILE paths are relative to its CUE file's folder.*/
-        let cue_dir = cue_path.parent().ok_or_else(|| CliError::InternalError(format!(
-            "Could not determine base directory from CUE path: {}",
-            cue_path.display()
-        )))?;
-        first_file.push(bin_paths.len());
-        let mut file_sizes = Vec::with_capacity(sheet.files.len());
-        for file in &sheet.files {
-            let path = cue_dir.join(&file.name);
-            let size = fs::metadata(&path)
-                .map_err(|err| CliError::BinSize(path.clone(), err))?
-                .len();
-            file_sizes.push(size);
-            bin_paths.push(path);
-        }
-        let collection_id = collection_map.get(&playlist_key(&sheet.source_filename))
-            .copied()
-            .unwrap_or(NO_COLLECTION);
-        discs.push(DiscInput { sheet, file_sizes, collection_id });
-    }
-    if discs.is_empty() {
-        return Err(CliError::NoCueFiles);
-    }
+    let Discs { inputs: discs, bin_paths, first_file } = read_discs(file_paths)?;
     /*Only used to decide whether the discs fit in memory, which a total
     past u64::MAX doesn't.*/
     let total_data_size = discs.iter()
         .flat_map(|disc| disc.file_sizes.iter())
         .fold(0_u64, |total, &size| total.saturating_add(size));
-
-    let storage = if !args.low_memory && process_in_memory_check(total_data_size) {
-        ChunkStorage::Memory
-    } else {
-        ChunkStorage::Source
-    };
-    debug!("Keeping chunks: {storage:?}");
+    let storage = super::chunk_storage(args, total_data_size);
 
     /*Reads the disc files at an offset, so it can be called from several
     threads at once, keeping only a few open.*/
@@ -222,54 +162,12 @@ where
         chunked.toc().iter().map(|toc| toc.uncompressed_size).sum(),
         "Verifying discs..."
     );
-    match chunked.verify(threads, |bytes| verification_bar.inc(bytes)) {
-        Ok(()) => {}
-        Err(err) if err.is_integrity_mismatch() => {
-            eprintln!("Integrity check failed: {err}");
-            return Err(CliError::InternalError(
-                "Disc verification failed".to_string()
-            ));
-        }
-        Err(err) => return Err(err.into()),
-    }
+    disc_verification(chunked.verify(threads, |bytes| verification_bar.inc(bytes)))?;
     verification_bar.finish_with_message("Disc verification passed!");
     debug!("Disc verification passed!");
 
-    /*Holds the compressed audio and data until the prefix can be built.
-    The file has no name, so the system deletes it however the run ends.*/
-    let tmp_file = tempfile_in(parent_dir(final_output_path))?;
-
-    //Batches the compressed blocks and chunks into larger writes.
-    let mut writer = BufWriter::with_capacity(64 * 1024, tmp_file);
-
+    let mut writer = super::temp_writer(final_output_path)?;
     let compression_progress = CompressionProgress::new(args);
-    let progress = {
-        let audio_bar: OnceLock<ProgressBar> = OnceLock::new();
-        let data_progress = compression_progress.callback();
-        move |report| match report {
-            SsmdProgress::Audio { total_blocks } => {
-                audio_bar.get_or_init(|| count_bar(
-                    show_progress,
-                    total_blocks,
-                    "Compressing audio blocks..."
-                ));
-            }
-            SsmdProgress::AudioBlockCompressed => {
-                if let Some(bar) = audio_bar.get() {
-                    bar.inc(1);
-                }
-            }
-            SsmdProgress::Data(report) => {
-                /*The audio is compressed before any data is.*/
-                if let Some(bar) = audio_bar.get()
-                    && !bar.is_finished()
-                {
-                    bar.finish_with_message("Audio compression complete.");
-                }
-                data_progress(report);
-            }
-        }
-    };
     let compressed = chunked.compress(
         CompressOptions {
             compression_level: level,
@@ -282,28 +180,137 @@ where
         compressor passes a write error on as text, and this keeps the
         cause, such as a full disk.*/
         |bytes: &[u8]| writer.write_all(bytes).map_err(SpriteShrinkError::from),
-        progress,
+        ssmd_progress(show_progress, compression_progress.callback()),
     )?;
     compression_progress.finish();
     super::note_if_no_dictionary(dictionary_size, compressed.dictionary_size);
 
-    /*Everything is written once compress returns. into_inner flushes and
-    returns any error, which a drop would discard.*/
-    let mut tmp_file = writer.into_inner()
-        .map_err(IntoInnerError::into_error)?;
-
-    //Write the prefix, then the compressed audio and data, to the archive.
-    let existing = ExistingFile::from_force(args.force);
-    write_archive(final_output_path, existing, &compressed.prefix, &mut tmp_file)?;
-
-    let archive_size = fs::metadata(final_output_path)?.len();
-    info!("{}", compression_summary(
+    super::finish_archive(
         final_output_path,
+        args,
+        writer,
+        &compressed.prefix,
         total_data_size,
-        archive_size
-    ));
+    )
+}
 
-    Ok(())
+
+/// The discs whose CUE sheets are among the input paths, and their files.
+struct Discs {
+    /// Each disc's sheet, file sizes and playlist group.
+    inputs: Vec<DiscInput>,
+    /// Every disc's files, disc by disc.
+    bin_paths: Vec<PathBuf>,
+    /// Where each disc's files start in `bin_paths`. The library asks for a
+    /// file by its disc and its place in the sheet; this turns that into
+    /// its place in `bin_paths`.
+    first_file: Vec<usize>,
+}
+
+/// Reads the CUE sheets among `file_paths`, and the M3U playlists there
+/// that group them, and finds the size of each file a sheet lists.
+///
+/// # Errors
+///
+/// Returns an error if a sheet or playlist can't be read, a sheet is
+/// malformed, a disc's files can't be extracted under their names, a
+/// listed file's size can't be read, or there's no CUE sheet.
+fn read_discs(file_paths: Vec<PathBuf>) -> Result<Discs, CliError> {
+    let collection_map = playlist_groups(&file_paths)?;
+
+    let mut discs = Vec::new();
+    let mut bin_paths = Vec::new();
+    let mut first_file = Vec::new();
+    for cue_path in file_paths.into_iter().filter(|path| has_extension(path, "cue")) {
+        /*Sheets are decoded lossily. Ones saved as Shift-JIS or Windows-1252
+        usually have non-ASCII text only in TITLE, PERFORMER or REM lines,
+        which the parser drops. A FILE name that isn't UTF-8 decodes with
+        U+FFFD and is then reported as a file that can't be found.*/
+        let bytes = fs::read(&cue_path)
+            .map_err(|err| CliError::CueRead(cue_path.clone(), err))?;
+        let name = cue_path.file_stem().ok_or_else(|| CliError::UnusableName(
+            cue_path.display().to_string(),
+            "it has no file name".to_string(),
+        ))?;
+        let sheet = parse_cue_sheet(
+            &name.to_string_lossy(),
+            &String::from_utf8_lossy(&bytes),
+        )?;
+        check_original_names(&sheet, &cue_path)?;
+
+        /*A sheet's FILE paths are relative to its CUE file's folder.*/
+        let cue_dir = cue_path.parent().ok_or_else(|| CliError::InternalError(format!(
+            "Could not determine base directory from CUE path: {}",
+            cue_path.display()
+        )))?;
+        first_file.push(bin_paths.len());
+        let mut file_sizes = Vec::with_capacity(sheet.files.len());
+        for file in &sheet.files {
+            let path = cue_dir.join(&file.name);
+            let size = fs::metadata(&path)
+                .map_err(|err| CliError::BinSize(path.clone(), err))?
+                .len();
+            file_sizes.push(size);
+            bin_paths.push(path);
+        }
+        let collection_id = collection_map.get(&playlist_key(&sheet.source_filename))
+            .copied()
+            .unwrap_or(NO_COLLECTION);
+        discs.push(DiscInput { sheet, file_sizes, collection_id });
+    }
+    if discs.is_empty() {
+        return Err(CliError::NoCueFiles);
+    }
+    Ok(Discs { inputs: discs, bin_paths, first_file })
+}
+
+
+/// The progress callback for compressing the discs: a bar for the audio
+/// blocks, made once the library reports how many there are, and
+/// `data_progress` for the data chunks. The audio is compressed first, so
+/// the first data report finishes the audio bar.
+fn ssmd_progress(
+    show_progress: bool,
+    data_progress: impl Fn(Progress) + Send + Sync + 'static,
+) -> impl Fn(SsmdProgress) + Send + Sync + 'static {
+    let audio_bar: OnceLock<ProgressBar> = OnceLock::new();
+    move |report| match report {
+        SsmdProgress::Audio { total_blocks } => {
+            audio_bar.get_or_init(|| count_bar(
+                show_progress,
+                total_blocks,
+                "Compressing audio blocks..."
+            ));
+        }
+        SsmdProgress::AudioBlockCompressed => {
+            if let Some(bar) = audio_bar.get() {
+                bar.inc(1);
+            }
+        }
+        SsmdProgress::Data(report) => {
+            if let Some(bar) = audio_bar.get()
+                && !bar.is_finished()
+            {
+                bar.finish_with_message("Audio compression complete.");
+            }
+            data_progress(report);
+        }
+    }
+}
+
+
+/// `result`, the discs' verification, as the run reports it: for a disc
+/// that doesn't rebuild, the details are printed and the error is "Disc
+/// verification failed".
+fn disc_verification(result: Result<(), SpriteShrinkCDError>) -> Result<(), CliError> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(err) if err.is_integrity_mismatch() => {
+            eprintln!("Integrity check failed: {err}");
+            Err(CliError::InternalError("Disc verification failed".to_string()))
+        }
+        Err(err) => Err(err.into()),
+    }
 }
 
 
