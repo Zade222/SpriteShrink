@@ -11,11 +11,13 @@ use std::cmp::Reverse;
 use bitcode::{Encode, encode};
 use thiserror::Error;
 
-use crate::lib_error_handling::SpriteShrinkError;
-use crate::parsing::check_entry_name;
-use crate::lib_structs::{
-    ALGORITHM_ZSTD, SSMC_UID, ChunkMap, CompressionResult, FileHeader,
-    FileManifestParent, SerializedData, SSMCFormatData, SSMCTocEntry,
+use crate::{
+    lib_error_handling::SpriteShrinkError,
+    lib_structs::{
+        ALGORITHM_ZSTD, SSMC_UID, ChunkMap, CompressionResult, FileHeader,
+        FileManifestParent, SSMCFormatData, SSMCTocEntry, SerializedData,
+    },
+    parsing::check_entry_name,
 };
 
 #[derive(Error, Debug)]

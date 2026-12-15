@@ -6,13 +6,12 @@ use flac_codec::{
     encode::{FlacByteWriter, Options},
 };
 use thiserror::Error;
+use sprite_shrink::{ChunkLocation, IsCancelled, compress_chunks_with};
 
 use crate::{
     lib_error_handling::SpriteShrinkCDError,
     lib_structs::MAX_AUDIO_BLOCK_SECTORS,
 };
-
-use sprite_shrink::{ChunkLocation, IsCancelled, compress_chunks_with};
 
 #[derive(Error, Debug)]
 pub enum FlacError {

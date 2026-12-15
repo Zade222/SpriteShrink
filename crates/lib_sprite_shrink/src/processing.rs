@@ -16,10 +16,12 @@ use thiserror::Error;
 use xxhash_rust::xxh3::{xxh3_64_with_seed, xxh3_128_with_seed};
 use zstd_sys::{self, ZDICT_params_t};
 
-use crate::archive::{compress_chunks};
-use crate::lib_error_handling::{IsCancelled, SpriteShrinkError};
-use crate::lib_structs::SeekMetadata;
-use crate::parsing::{CheckedManifest, SS_SEED};
+use crate::{
+    archive::compress_chunks,
+    lib_error_handling::{IsCancelled, SpriteShrinkError},
+    lib_structs::SeekMetadata,
+    parsing::{SS_SEED, CheckedManifest},
+};
 
 #[derive(Error, Debug)]
 pub enum ProcessingError {

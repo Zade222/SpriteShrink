@@ -2,7 +2,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 //use thiserror::Error;
 
-use crate::lib_structs::{SectorMap};
+use crate::lib_structs::SectorMap;
 
 /// The size of a raw CD sector in bytes.
 const SECTOR_BYTES: u64 = 2352;

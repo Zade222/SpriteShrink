@@ -12,7 +12,7 @@ use std::{
 use libfuzzer_sys::fuzz_target;
 use sprite_shrink::ChunkLocation;
 use sprite_shrink_cd::{
-    DiscReconstructor, SECTOR_LEN, parse_ssmd_prefix, write_disc,
+    SECTOR_LEN, DiscReconstructor, parse_ssmd_prefix, write_disc,
 };
 
 /// Discs read per input.

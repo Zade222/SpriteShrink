@@ -1,24 +1,27 @@
-use std::fs::{self, File};
-use std::io::{BufWriter, IntoInnerError};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, atomic::AtomicBool};
+use std::{
+    fs::{self, File},
+    io::{BufWriter, IntoInnerError},
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
+};
 
-use sprite_shrink::{ChunkStorage, HashType, MIN_DICTIONARY_SIZE};
+use sprite_shrink::{MIN_DICTIONARY_SIZE, ChunkStorage, HashType};
 use tempfile::tempfile_in;
 use tracing::{debug, info};
 
-use crate::arg_handling::Args;
-use crate::auto_tune::{Search, auto_tune_win};
-use crate::error_handling::CliError;
-use crate::progress::compression_summary;
-use crate::storage_io::{ExistingFile, parent_dir, write_archive};
-use crate::utils::process_in_memory_check;
-
-use default::default_compression;
-use optical::compress_optical_mode;
+use crate::{
+    arg_handling::Args,
+    auto_tune::{Search, auto_tune_win},
+    error_handling::CliError,
+    progress::compression_summary,
+    storage_io::{ExistingFile, parent_dir, write_archive},
+    utils::process_in_memory_check,
+};
 
 mod default;
 mod optical;
+use default::default_compression;
+use optical::compress_optical_mode;
 
 /// Where to keep the unique chunks of `input_size` bytes of input: in
 /// memory when it fits, as the free-memory check decides; otherwise, or

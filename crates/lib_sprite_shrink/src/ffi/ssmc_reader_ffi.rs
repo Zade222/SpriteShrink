@@ -6,8 +6,8 @@ use std::{collections::VecDeque, fmt};
 use crate::{
     archive::ChunkDecompressor,
     ffi::{
-        ssmc_archive_ffi::{Parsed, SsmcArchive, Source},
         ffi_status::SsStatus,
+        ssmc_archive_ffi::{Parsed, Source, SsmcArchive},
     },
     lib_structs::{ChunkLocation, ChunkMap, ParsedSSMC, SSAChunkMeta},
     processing::Hashable,

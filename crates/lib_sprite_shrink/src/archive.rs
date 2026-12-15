@@ -8,9 +8,7 @@
 
 use std::{
     borrow::Cow,
-    {
-        collections::{VecDeque},
-    },
+    collections::VecDeque,
     fmt::{Debug, Display},
     hash::Hash,
     io::{self, Read},
@@ -25,11 +23,10 @@ use serde::Serialize;
 use crate::{
     IsCancelled, SpriteShrinkError,
     lib_structs::{ChunkLocation, CompressionResult, Progress, SSAChunkMeta},
-};
-
-use crate::processing::{
-    MAX_CHUNK_LEN, Hashable, ProcessingError, DictionaryTraining,
-    build_train_samples, dictionary_capacity, gen_zstd_opt_dict,
+    processing::{
+        MAX_CHUNK_LEN, DictionaryTraining, Hashable, ProcessingError,
+        build_train_samples, dictionary_capacity, gen_zstd_opt_dict,
+    },
 };
 
 #[derive(Error, Debug)]
@@ -1489,8 +1486,9 @@ mod tests {
         collections::HashMap,
         io::ErrorKind,
         sync::{
-            Arc, Mutex, OnceLock, mpsc,
+            Arc, Mutex, OnceLock,
             atomic::{AtomicUsize, Ordering as AtomicOrdering},
+            mpsc,
         },
         time::Duration,
     };

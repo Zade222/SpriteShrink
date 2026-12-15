@@ -24,24 +24,24 @@ use bitcode::Encode;
 use sprite_shrink::{
     HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_DICTIONARY_SIZE, ChunkLocation,
     ChunkOptions, ChunkStorage, CompressOptions, CompressionResult,
-    DictionaryTraining, FileHeader, Hashable, parse_file_header,
+    DictionaryTraining, FileHeader, Hashable,
     ffi::{
         SS_DICTIONARY_FAST, SS_DICTIONARY_FULL, SS_STORAGE_MEMORY,
         SS_STORAGE_SOURCE, SsChunkOptions, SsCompressOptions, SsCompressed,
         SsProgress, SsStage,
     },
+    parse_file_header,
 };
 use sprite_shrink_cd::{
     NO_COLLECTION, ContentBlock, DiscArea, DiscFile, DiscIndex, DiscInput,
     DiscManifest, DiscTrack, RleSectorMap, SSMDFormatData, SSMDPrefix,
     SSMDTocEntry, SectorType, SpriteShrinkCDError, TrackSession, TrackType,
     build_ssmd_prefix, chunk_discs, compress_audio_block,
-    decode_ssmd_format_data, decompress_flac_block, parse_cue_sheet,
-    rebuild_sector_bitwise, generate_cue_string, generate_split_cue_string,
+    decode_ssmd_format_data, decompress_flac_block,
     ffi::{
-        SsmdArchive, SsCallbackStatus, SsmdDiscReader, SsStatus,
-        SsmdCompressor, SsmdDiscInput, ssmd_archive_disc_count,
-        ssmd_archive_free, ssmd_archive_open_memory, ssmd_archive_open_reader,
+        SsCallbackStatus, SsStatus, SsmdArchive, SsmdCompressor, SsmdDiscInput,
+        SsmdDiscReader, ssmd_archive_disc_count, ssmd_archive_free,
+        ssmd_archive_open_memory, ssmd_archive_open_reader,
         ssmd_compressor_chunk, ssmd_compressor_compress, ssmd_compressor_free,
         ssmd_compressor_new, ssmd_compressor_set_progress,
         ssmd_compressor_test_compression, ssmd_compressor_unique_size,
@@ -51,6 +51,8 @@ use sprite_shrink_cd::{
         ssmd_disc_reader_open, ssmd_disc_reader_read, ssmd_disc_size,
         ssmd_disc_write, ssmd_string_free,
     },
+    generate_cue_string, generate_split_cue_string, parse_cue_sheet,
+    rebuild_sector_bitwise,
 };
 use sprite_shrink_test_support::assert_bytes_eq;
 use xxhash_rust::xxh3::xxh3_64;

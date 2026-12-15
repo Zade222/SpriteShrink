@@ -48,7 +48,7 @@ pub use decode::{decode_ssmd_format_data, parse_ssmd_prefix, parse_ssmd_toc};
 mod manifest_check;
 
 mod disc_reader;
-pub use disc_reader::{DiscReconstructor, SECTOR_LEN};
+pub use disc_reader::{SECTOR_LEN, DiscReconstructor};
 
 mod ecc;
 
@@ -66,11 +66,11 @@ pub use lib_error_handling::SpriteShrinkCDError;
 mod lib_structs;
 pub use lib_structs::{
     MAX_AUDIO_BLOCK_SECTORS, MAX_DISC_FILES, MAX_DISC_SECTORS, NO_COLLECTION,
-    SSMD_UID, CueSheet, ContentBlock, DataChunkLayout, DiscArea, DiscFile,
-    DiscIndex, DiscManifest, DiscTrack, TrackSession, TrackType, ExceptionInfo,
-    ExceptionRegistry, ExceptionTable, ExceptionType, ParsedSSMD, RleSectorMap,
-    SectorMap, SectorType, SSMDFormatData, SSMDIndices, SSMDSectionLengths,
-    SSMDTocEntry, SubHeaderEntry, SubheaderRegistry, SubheaderTable,
+    SSMD_UID, ContentBlock, CueSheet, DataChunkLayout, DiscArea, DiscFile,
+    DiscIndex, DiscManifest, DiscTrack, ExceptionInfo, ExceptionRegistry,
+    ExceptionTable, ExceptionType, ParsedSSMD, RleSectorMap, SSMDFormatData,
+    SSMDIndices, SSMDSectionLengths, SSMDTocEntry, SectorMap, SectorType,
+    SubHeaderEntry, SubheaderRegistry, SubheaderTable, TrackSession, TrackType,
 };
 
 mod mapper;

@@ -1,4 +1,4 @@
-use std::{cmp::min};
+use std::cmp::min;
 
 use sysinfo::System;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -7,9 +7,9 @@ use thread_priority::{ThreadPriority, set_current_thread_priority};
 use thread_priority::ThreadPriorityValue;
 #[cfg(target_os = "windows")]
 use thread_priority::WinAPIThreadPriority;
-use tracing::{debug};
+use tracing::debug;
 
-use crate::{error_handling::CliError};
+use crate::error_handling::CliError;
 
 /// Determines whether compression should keep the unique chunks in memory,
 /// or keep only where each was found and read it again from the inputs.

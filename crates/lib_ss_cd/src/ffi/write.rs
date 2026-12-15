@@ -11,7 +11,7 @@ use sprite_shrink::{ChunkLocation, Hashable, ffi::SsStatus};
 
 use crate::{
     ffi::{
-        archive::{Parsed, SsmdArchive, Source},
+        archive::{Parsed, Source, SsmdArchive},
         status::FfiError,
     },
     lib_error_handling::SpriteShrinkCDError,

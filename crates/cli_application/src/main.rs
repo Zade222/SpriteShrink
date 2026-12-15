@@ -24,14 +24,14 @@ use tracing::{debug, error, warn};
 
 mod modes;
 use modes::{
-    run_extraction, run_info, run_verify,
-    compress_modes::{run_default_compression},
+    compress_modes::run_default_compression, run_extraction, run_info,
+    run_verify,
 };
 
 mod archive_parser;
 use archive_parser::{get_file_header, parse_rom_indices};
 mod arg_handling;
-use arg_handling::{merge_config_and_args, validate_args, Args};
+use arg_handling::{Args, merge_config_and_args, validate_args};
 mod auto_tune;
 mod cli_types;
 mod error_handling;
@@ -44,9 +44,9 @@ use crate::{
     cli_types::SpriteShrinkConfig,
     modes::compress_modes::run_optical_compression,
     storage_io::{
-        LoadedConfig, entry_name, cleanup_old_logs, disc_title,
-        duplicate_names, files_from_dirs, load_config, organize_paths,
-        parent_dir, config_path, log_dir, unknown_key_warnings,
+        LoadedConfig, cleanup_old_logs, config_path, disc_title,
+        duplicate_names, entry_name, files_from_dirs, load_config, log_dir,
+        organize_paths, parent_dir, unknown_key_warnings,
     },
 };
 mod utils;

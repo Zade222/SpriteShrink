@@ -30,13 +30,13 @@ pub use lib_structs::{
     ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, SSMC_UID,
     ChunkHashState, ChunkHasher, ChunkLocation, ChunkMap, ChunkSet,
     CompressionResult, FileHeader, FileManifestParent, FileRegion, HashType,
-    ParsedSSMC, Progress, SeekMetadata, SSAChunkMeta, SSMCFormatData,
-    SSMCTocEntry,
+    ParsedSSMC, Progress, SSAChunkMeta, SSMCFormatData, SSMCTocEntry,
+    SeekMetadata,
 };
 
 mod parsing;
 pub use parsing::{
-    SUPPORTED_VERSION, OLDEST_SUPPORTED_VERSION, MAGIC_NUMBER, SS_SEED,
+    MAGIC_NUMBER, OLDEST_SUPPORTED_VERSION, SS_SEED, SUPPORTED_VERSION,
     CheckedManifest, check_entry_name, parse_file_chunk_index,
     parse_file_header, parse_file_metadata, parse_file_toc, parse_format_data,
     parse_ssmc_prefix,

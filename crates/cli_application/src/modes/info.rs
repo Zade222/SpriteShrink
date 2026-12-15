@@ -5,20 +5,19 @@
 //! a summary of the archive's contents, such as the names and indices of
 //! all contained files, to the console.
 
-use std::{path::Path};
-
-use crate::archive_parser::{
-    get_file_header, get_toc, ssmc_metadata_end, ssmd_metadata_end,
-};
+use std::path::Path;
 
 use human_bytes::human_bytes;
-use serde_json::{self, json, Value, to_string_pretty};
-
+use serde_json::{self, Value, json, to_string_pretty};
 use sprite_shrink::{SSMC_UID, FileHeader, SSMCTocEntry, parse_file_toc};
-
 use sprite_shrink_cd::{NO_COLLECTION, SSMD_UID, SSMDTocEntry, parse_ssmd_toc};
 
-use crate::error_handling::CliError;
+use crate::{
+    archive_parser::{
+        get_file_header, get_toc, ssmc_metadata_end, ssmd_metadata_end,
+    },
+    error_handling::CliError,
+};
 
 /// Displays metadata about the contents of an archive file.
 ///

@@ -3,7 +3,7 @@ use thiserror::Error;
 
 use crate::{
     analyze::AnalysisError, compress::CompressError, cue_parser::ParseError,
-    flac::FlacError, mapper::MapperError, decode::DecodeError,
+    decode::DecodeError, flac::FlacError, mapper::MapperError,
     reconstruction::ReconstructionError, util::UtilError,
 };
 

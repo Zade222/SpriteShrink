@@ -1,7 +1,7 @@
-use crate::disc_reader::SECTOR_LEN;
-
-use crc_fast::{checksum, CrcAlgorithm};
+use crc_fast::{CrcAlgorithm, checksum};
 use fearless_simd::{Bytes, Level, Simd, SimdBase, SimdMask, dispatch};
+
+use crate::disc_reader::SECTOR_LEN;
 
 /// Computes the P and Q parity of a sector in place, with the SIMD level
 /// `ecc_level` picks.

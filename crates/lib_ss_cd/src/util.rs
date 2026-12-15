@@ -5,10 +5,10 @@ use std::{
     thread::{Scope, ScopedJoinHandle},
 };
 
-use crate::lib_error_handling::SpriteShrinkCDError;
-
 use sprite_shrink::{ChunkLocation, ChunkMap, Hashable};
 use thiserror::Error;
+
+use crate::lib_error_handling::SpriteShrinkCDError;
 
 #[derive(Error, Debug)]
 pub enum UtilError {

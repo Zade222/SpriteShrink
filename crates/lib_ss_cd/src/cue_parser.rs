@@ -1,12 +1,13 @@
-use crate::lib_structs::{
-    MAX_DISC_FILES, CueSheet, CueFile, DiscArea, Track, TrackSession,
-    TrackType, TrackIndex, MsfTime,
-};
-
 use std::{collections::BTreeSet, sync::LazyLock};
+
 use regex::Regex;
 use thiserror::Error;
 use tracing::warn;
+
+use crate::lib_structs::{
+    MAX_DISC_FILES, CueFile, CueSheet, DiscArea, MsfTime, Track, TrackIndex,
+    TrackSession, TrackType,
+};
 
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum ParseError {

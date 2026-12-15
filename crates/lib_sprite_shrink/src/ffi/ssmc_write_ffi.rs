@@ -5,12 +5,12 @@ use std::{cell::Cell, ffi::c_void, hash::Hash};
 
 use crate::{
     archive::{ArchiveError, decompress_chunks_with},
-    lib_error_handling::SpriteShrinkError,
     ffi::{
         ffi_compress_types::SsArchiveWriteFn,
-        ssmc_archive_ffi::{Parsed, SsmcArchive, Source, archive_ref},
         ffi_status::{FfiError, SsStatus},
+        ssmc_archive_ffi::{Parsed, Source, SsmcArchive, archive_ref},
     },
+    lib_error_handling::SpriteShrinkError,
     lib_structs::{ParsedSSMC, SSAChunkMeta},
     processing::Hashable,
 };

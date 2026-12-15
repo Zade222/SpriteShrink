@@ -11,16 +11,17 @@ use std::{
     hash::{BuildHasher, Hasher},
     mem,
 };
+
 use bitcode::{Decode, Encode};
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
-use zerocopy::{Immutable, IntoBytes, FromBytes};
-
-use crate::parsing::CheckedManifest;
+use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 use crate::{
-    MAGIC_NUMBER, SUPPORTED_VERSION, lib_error_handling::SpriteShrinkError,
-    parsing::ParsingError, serialization::SerializationError,
+    MAGIC_NUMBER, SUPPORTED_VERSION,
+    lib_error_handling::SpriteShrinkError,
+    parsing::{CheckedManifest, ParsingError},
+    serialization::SerializationError,
 };
 
 pub const SSMC_UID: u16 = 0x0000;

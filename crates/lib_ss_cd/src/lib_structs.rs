@@ -6,14 +6,14 @@ use std::{
     sync::atomic::{AtomicU16, AtomicU32, Ordering},
 };
 
-use crate::{lib_error_handling::SpriteShrinkCDError, mapper::MapperError};
-
 use bitcode::{Decode, Encode};
 use bytemuck::{Pod, Zeroable};
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use sprite_shrink::{ChunkLocation, ChunkMap, FileHeader, FileRegion};
-use zerocopy::{Immutable, IntoBytes, FromBytes};
+use zerocopy::{FromBytes, Immutable, IntoBytes};
+
+use crate::{lib_error_handling::SpriteShrinkCDError, mapper::MapperError};
 
 pub const SSMD_UID: u16 = 0xd541;
 
@@ -1093,8 +1093,9 @@ impl Display for TrackType {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use proptest::prelude::*;
+
+    use super::*;
 
     /// Offset and length 0 mean no audio, so only `data_offset` bounds the
     /// metadata. An empty audio region anywhere else still bounds it.

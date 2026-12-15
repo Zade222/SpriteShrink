@@ -7,12 +7,12 @@ use std::{
 use thiserror::Error;
 
 use crate::{
+    compress::parse_cue_sheet,
+    lib_error_handling::SpriteShrinkCDError,
     lib_structs::{
         MAX_DISC_SECTORS, CueAnalysisResult, CueSheet, SectorAnalysis,
         SectorType,
     },
-    lib_error_handling::SpriteShrinkCDError,
-    compress::parse_cue_sheet,
     reconstruction::rebuild_sector_simd,
 };
 

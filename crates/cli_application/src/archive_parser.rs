@@ -9,7 +9,6 @@ use std::{hash::Hash, path::Path};
 
 use bitcode::Decode;
 use serde::Deserialize;
-
 use sprite_shrink::{
     FileHeader, ParsedSSMC, SSMCFormatData, parse_file_header,
     parse_format_data, parse_ssmc_prefix,
@@ -18,8 +17,7 @@ use sprite_shrink_cd::{
     ParsedSSMD, SSMDFormatData, decode_ssmd_format_data, parse_ssmd_prefix,
 };
 
-use crate::error_handling::CliError;
-use crate::storage_io::read_file_data;
+use crate::{error_handling::CliError, storage_io::read_file_data};
 
 /// Reads and parses the header from an archive file.
 ///

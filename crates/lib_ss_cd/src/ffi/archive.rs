@@ -9,14 +9,14 @@ use std::{
 
 use sprite_shrink::{
     HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, FileHeader, Hashable,
-    check_entry_name, parse_file_header, ffi::SsStatus,
+    check_entry_name, ffi::SsStatus, parse_file_header,
 };
 
 use crate::{
     cue_gen::{generate_cue_string, generate_split_cue_string},
     decode::{decode_ssmd_format_data, parse_ssmd_prefix},
     ffi::status::FfiError,
-    lib_structs::{DiscManifest, ParsedSSMD, SSMD_UID, SSMDFormatData},
+    lib_structs::{SSMD_UID, DiscManifest, ParsedSSMD, SSMDFormatData},
 };
 
 /// Reads `length` bytes of the archive, starting `offset` bytes from its
