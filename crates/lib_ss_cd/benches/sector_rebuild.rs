@@ -14,19 +14,22 @@
 
 use std::hint::black_box;
 
-use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use criterion::{
+    BenchmarkId, Criterion, Throughput, criterion_group, criterion_main,
+};
 use sprite_shrink_cd::{SectorType, rebuild_sector_bitwise, rebuild_sector_simd};
 
 const USER_DATA_SIZE: usize = 2048;
 const SECTOR_COUNT: usize = 1024;
 
-type RebuildFn = fn(
-    &[u8],
-    &[u8; 8],
-    SectorType,
-    u32,
-    Option<&[u8]>,
-) -> Result<[u8; 2352], sprite_shrink_cd::SpriteShrinkCDError>;
+type RebuildFn =
+    fn(
+        &[u8],
+        &[u8; 8],
+        SectorType,
+        u32,
+        Option<&[u8]>,
+    ) -> Result<[u8; 2352], sprite_shrink_cd::SpriteShrinkCDError>;
 
 /// Fixed-seed xorshift, so every run and every commit sees the same data.
 struct XorShift(u64);
@@ -73,8 +76,18 @@ fn bench_rebuild(c: &mut Criterion) {
 
     let cases: [(&str, RebuildFn, SectorType, [u8; 8]); 3] = [
         ("simd/mode1", rebuild_sector_simd, SectorType::Mode1, mode1_header),
-        ("simd/mode2form1", rebuild_sector_simd, SectorType::Mode2Form1, form1_subheader),
-        ("bitwise/mode2form1", rebuild_sector_bitwise, SectorType::Mode2Form1, form1_subheader),
+        (
+            "simd/mode2form1",
+            rebuild_sector_simd,
+            SectorType::Mode2Form1,
+            form1_subheader,
+        ),
+        (
+            "bitwise/mode2form1",
+            rebuild_sector_bitwise,
+            SectorType::Mode2Form1,
+            form1_subheader,
+        ),
     ];
 
     let mut group = c.benchmark_group("rebuild_sector");

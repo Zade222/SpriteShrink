@@ -16,33 +16,29 @@ use crate::{
     lib_error_handling::SpriteShrinkCDError,
     manifest_check::{ManifestError, check_manifest},
     lib_structs::{
-        DecodedSectorInfo, DiscManifest, MsfTime, RleSectorMap,
-        SectorType, SSMDIndices, SubHeaderEntry
+        DecodedSectorInfo, DiscManifest, MsfTime, RleSectorMap, SectorType,
+        SSMDIndices, SubHeaderEntry,
     },
     util::{
         AUDIO_READ_AHEAD, AUDIO_RUN_ITEMS, DATA_READ_AHEAD, DATA_RUN_ITEMS,
-        OrderedPool, OrderedStream,
-        read_by_hash, spawn_data_fetcher, spawn_ordered_decoders,
-        spawn_ordered_pool
+        OrderedPool, OrderedStream, read_by_hash, spawn_data_fetcher,
+        spawn_ordered_decoders, spawn_ordered_pool,
     },
 };
 
-use flume::{
-    Receiver, bounded,
-};
-use sprite_shrink::{
-    ChunkDecompressor, ChunkLocation, Hashable, SpriteShrinkError,
-};
+use flume::{Receiver, bounded};
+use sprite_shrink::{ChunkDecompressor, ChunkLocation, Hashable, SpriteShrinkError};
 use thiserror::Error;
 use xxhash_rust::xxh3::Xxh3;
 
-
 #[derive(Error, Debug)]
 pub enum ReconstructionError {
-    #[error("Verification failed.\n
+    #[error(
+        "Verification failed.\n
         Original Hash: {orig_hash}\n
-        Calculated Hash: {calc_hash}")]
-    HashMismatchError{orig_hash: String, calc_hash: String},
+        Calculated Hash: {calc_hash}"
+    )]
+    HashMismatchError { orig_hash: String, calc_hash: String },
 
     #[error("An internal logic error occurred: {0}")]
     InternalError(String),
@@ -53,8 +49,10 @@ pub enum ReconstructionError {
     #[error("Unsupported sector type for reconstruction: {0:?}")]
     UnsupportedType(SectorType),
 
-    #[error("Data length mismatch. \n
-        Type {sector_type}, Expected {expected}, got {actual}")]
+    #[error(
+        "Data length mismatch. \n
+        Type {sector_type}, Expected {expected}, got {actual}"
+    )]
     DataLengthMismatch { sector_type: String, expected: usize, actual: usize },
 
     #[error("Missing subheader data for Mode 2 sector number {0}")]
@@ -63,8 +61,10 @@ pub enum ReconstructionError {
     #[error("The disc manifest doesn't hold all the data for sector {0}")]
     MissingSectorData(u32),
 
-    #[error("Reading {count} sectors from sector {first} runs past the end \
-        of the disc, which has {total_sectors} sectors")]
+    #[error(
+        "Reading {count} sectors from sector {first} runs past the end \
+        of the disc, which has {total_sectors} sectors"
+    )]
     SectorOutOfRange { first: u32, count: usize, total_sectors: usize },
 
     #[error("The disc manifest's {0} is out of order")]
@@ -76,34 +76,37 @@ pub enum ReconstructionError {
     #[error("Missing exception data for Exception sector type")]
     MissingExceptionData,
 
-    #[error("The exception index lists sector {sector}, but the disc has \
-        {total_sectors} sectors")]
+    #[error(
+        "The exception index lists sector {sector}, but the disc has \
+        {total_sectors} sectors"
+    )]
     ExceptionSectorOutOfRange { sector: u32, total_sectors: usize },
 
     #[error("Exception id {0} isn't in the exception index")]
     UnknownException(u32),
 
-    #[error("Exception data at offset {offset} ({size} bytes) runs past the \
-        end of the {blob_len}-byte exception blob")]
+    #[error(
+        "Exception data at offset {offset} ({size} bytes) runs past the \
+        end of the {blob_len}-byte exception blob"
+    )]
     ExceptionDataOutOfRange { offset: u64, size: usize, blob_len: usize },
 
     #[error("Subheader id {0} isn't in the subheader table")]
     UnknownSubheader(u16),
 
-    #[error("Audio block failed its integrity check (expected hash \
-        {expected}, got {actual}). The archive may be damaged.")]
+    #[error(
+        "Audio block failed its integrity check (expected hash \
+        {expected}, got {actual}). The archive may be damaged."
+    )]
     AudioBlockHashMismatch { expected: String, actual: String },
 
     #[error("Reconstruction failure.")]
     ReconstructionFailure,
 }
 
-
 pub fn build_decoded_map(rle_map: &RleSectorMap) -> Vec<DecodedSectorInfo> {
-    let total_sectors: usize = rle_map.runs
-        .iter()
-        .map(|(count, _)| *count as usize)
-        .sum();
+    let total_sectors: usize =
+        rle_map.runs.iter().map(|(count, _)| *count as usize).sum();
 
     let mut map = Vec::with_capacity(total_sectors);
     let mut current_stream_offset = 0u64;
@@ -112,8 +115,9 @@ pub fn build_decoded_map(rle_map: &RleSectorMap) -> Vec<DecodedSectorInfo> {
         // Audio sectors are stored as FLAC blocks, not in the data stream
         // (`UserDataStream` skips them), so they don't move the offset.
         let stream_bytes = match run_type {
-            SectorType::Audio | SectorType::PregapAudio |
-            SectorType::ZeroedAudio => 0,
+            SectorType::Audio
+            | SectorType::PregapAudio
+            | SectorType::ZeroedAudio => 0,
             _ => u64::from(run_type.data_size()),
         };
         for _ in 0..*run_count {
@@ -128,7 +132,6 @@ pub fn build_decoded_map(rle_map: &RleSectorMap) -> Vec<DecodedSectorInfo> {
     map
 }
 
-
 /// Expands the disc's exception index into one entry per sector.
 ///
 /// # Errors
@@ -137,7 +140,7 @@ pub fn build_decoded_map(rle_map: &RleSectorMap) -> Vec<DecodedSectorInfo> {
 /// this means the archive is corrupt.
 pub fn expand_exception_index(
     excep_idx: &[(u32, u32)],
-    total_sectors: usize
+    total_sectors: usize,
 ) -> Result<Vec<Option<u32>>, SpriteShrinkCDError> {
     let mut lookup = vec![None; total_sectors];
 
@@ -145,15 +148,14 @@ pub fn expand_exception_index(
         let slot = lookup.get_mut(sector as usize).ok_or(
             ReconstructionError::ExceptionSectorOutOfRange {
                 sector,
-                total_sectors
-            }
+                total_sectors,
+            },
         )?;
         *slot = Some(excep_id);
     }
 
     Ok(lookup)
 }
-
 
 /// Returns the `size` bytes of exception data stored for `excep_id`. The id
 /// and the offset it leads to are both read from the archive, so each is
@@ -164,28 +166,29 @@ pub(crate) fn exception_data_for<'a>(
     excep_id: u32,
     size: usize,
 ) -> Result<&'a [u8], ReconstructionError> {
-    let &offset = exception_index.get(excep_id as usize)
+    let &offset = exception_index
+        .get(excep_id as usize)
         .ok_or(ReconstructionError::UnknownException(excep_id))?;
 
-    usize::try_from(offset).ok()
+    usize::try_from(offset)
+        .ok()
         .and_then(|start| exception_blob.get(start..start.checked_add(size)?))
         .ok_or(ReconstructionError::ExceptionDataOutOfRange {
             offset,
             size,
-            blob_len: exception_blob.len()
+            blob_len: exception_blob.len(),
         })
 }
-
 
 /// Returns the subheader (or Mode 1 reserved bytes) stored as `data_id`.
 pub(crate) fn subheader_for(
     subheader_table: &[[u8; 8]],
     data_id: u16,
 ) -> Result<&[u8; 8], ReconstructionError> {
-    subheader_table.get(usize::from(data_id))
+    subheader_table
+        .get(usize::from(data_id))
         .ok_or(ReconstructionError::UnknownSubheader(data_id))
 }
-
 
 /// A disc's sector types, and its subheader and exception IDs, one entry
 /// per sector, with the archive's tables the IDs point into.
@@ -213,8 +216,12 @@ impl<'a> SectorTables<'a> {
         subheader_table: &'a [[u8; 8]],
     ) -> Result<Self, SpriteShrinkCDError> {
         let types = expand_sector_map(&manifest.rle_sector_map);
-        let subheader_ids = expand_subheader_map(&manifest.subheader_index, types.len());
-        let exception_ids = expand_exception_index(&manifest.disc_exception_index, types.len())?;
+        let subheader_ids =
+            expand_subheader_map(&manifest.subheader_index, types.len());
+        let exception_ids = expand_exception_index(
+            &manifest.disc_exception_index,
+            types.len(),
+        )?;
         Ok(Self {
             types,
             subheader_ids,
@@ -239,21 +246,30 @@ impl<'a> SectorTables<'a> {
     ) -> Result<(&'a [u8; 8], Option<&'a [u8]>), ReconstructionError> {
         // `transpose` turns the `Option<Result>` from the lookup into a
         // `Result<Option>`, so `?` can return the error.
-        let exception = self.exception_ids.get(i).copied().flatten()
-            .map(|excep_id| exception_data_for(
-                self.exception_index,
-                self.exception_blob,
-                excep_id,
-                sector_type.excep_size()
-            ))
+        let exception = self
+            .exception_ids
+            .get(i)
+            .copied()
+            .flatten()
+            .map(|excep_id| {
+                exception_data_for(
+                    self.exception_index,
+                    self.exception_blob,
+                    excep_id,
+                    sector_type.excep_size(),
+                )
+            })
             .transpose()?;
 
-        let data_id = self.subheader_ids.get(i).copied().flatten()
+        let data_id = self
+            .subheader_ids
+            .get(i)
+            .copied()
+            .flatten()
             .ok_or(ReconstructionError::MissingSubheader(i))?;
         Ok((subheader_for(self.subheader_table, data_id)?, exception))
     }
 }
-
 
 /// Walks a disc's LBA map in sector order and gives each sector the frame
 /// number its header holds.
@@ -289,7 +305,6 @@ impl<'a> MsfOffsets<'a> {
     }
 }
 
-
 #[must_use]
 pub fn expand_sector_map(rle_map: &RleSectorMap) -> Vec<SectorType> {
     let mut sectors = Vec::new();
@@ -299,11 +314,10 @@ pub fn expand_sector_map(rle_map: &RleSectorMap) -> Vec<SectorType> {
     sectors
 }
 
-
 #[must_use]
 pub fn expand_subheader_map(
     index: &[SubHeaderEntry],
-    total_sectors: usize
+    total_sectors: usize,
 ) -> Vec<Option<u16>> {
     let mut metadata_map = vec![None; total_sectors];
 
@@ -319,7 +333,6 @@ pub fn expand_subheader_map(
 
     metadata_map
 }
-
 
 /// Sectors between two calls of a `progress` callback.
 const PROGRESS_SECTORS: usize = 256;
@@ -362,30 +375,44 @@ where
 {
     check_manifest(manifest).map_err(ReconstructionError::from)?;
 
-    let tables = SectorTables::new(manifest, exception_index, exception_blob, subheader_data)?;
+    let tables = SectorTables::new(
+        manifest,
+        exception_index,
+        exception_blob,
+        subheader_data,
+    )?;
     let total_sectors = tables.types.len();
     let mut msf_offsets = MsfOffsets::new(&manifest.lba_map);
 
-    let chunks = manifest.data_stream_layout.iter()
+    let chunks = manifest
+        .data_stream_layout
+        .iter()
         .map(|data| (data.hash, data.uncomp_len as usize))
         .collect();
-    let audio_blocks = manifest.audio_block_map.iter()
+    let audio_blocks = manifest
+        .audio_block_map
+        .iter()
         .map(|block| (block.content_hash, audio_block_len(block.sector_count)))
         .collect();
     let mut data = FetchedStream::spawn(chunks, get_data_chunks, "Data");
-    let mut audio = FetchedStream::spawn(audio_blocks, get_audio_blocks, "Audio");
+    let mut audio =
+        FetchedStream::spawn(audio_blocks, get_audio_blocks, "Audio");
 
     let mut hasher = Xxh3::new();
 
     /*`check_manifest` caps a disc at MAX_DISC_SECTORS, so a u32 counter
     can't overflow.*/
-    for ((i, sector_type), sector_idx) in tables.types.iter().enumerate().zip(0_u32..) {
+    for ((i, sector_type), sector_idx) in
+        tables.types.iter().enumerate().zip(0_u32..)
+    {
         match sector_type {
-            SectorType::Audio | SectorType::PregapAudio |
-            SectorType::ZeroedAudio => hasher.update(audio.take(2352)?),
+            SectorType::Audio
+            | SectorType::PregapAudio
+            | SectorType::ZeroedAudio => hasher.update(audio.take(2352)?),
             _ => {
                 let user_data = data.take(sector_type.data_size() as usize)?;
-                let (metadata, exception) = tables.data_sector(i, *sector_type)?;
+                let (metadata, exception) =
+                    tables.data_sector(i, *sector_type)?;
                 hasher.update(&rebuild_sector_simd(
                     user_data,
                     metadata,
@@ -415,7 +442,6 @@ where
     check_integrity_hash(manifest.integrity_hash, hasher.finish())
 }
 
-
 /// Checks a rebuilt disc's XXH3-64, `calculated`, against the one its
 /// manifest stores.
 ///
@@ -433,10 +459,10 @@ fn check_integrity_hash(
         Err(ReconstructionError::HashMismatchError {
             orig_hash: format!("{stored:02x}"),
             calc_hash: format!("{calculated:02x}"),
-        }.into())
+        }
+        .into())
     }
 }
-
 
 /// The chunks or blocks a fetch thread of `verify_disc_integrity` gets,
 /// read as one stream.
@@ -468,7 +494,11 @@ struct FetchedStream {
 impl FetchedStream {
     /// Starts a thread that calls `get_data` for the hashes in `items`, in
     /// order. Each is given with its recorded length.
-    fn spawn<H, D, E>(items: Vec<(H, usize)>, get_data: D, name: &'static str) -> Self
+    fn spawn<H, D, E>(
+        items: Vec<(H, usize)>,
+        get_data: D,
+        name: &'static str,
+    ) -> Self
     where
         D: Fn(&[H]) -> Result<Vec<Vec<u8>>, E> + Send + Sync + 'static,
         E: std::error::Error + Send + Sync + 'static,
@@ -513,7 +543,7 @@ impl FetchedStream {
             let wanted = amount - self.spanning.len();
             let end = self.chunk.len().min(self.start.saturating_add(wanted));
             self.spanning.extend_from_slice(
-                self.chunk.get(self.start..end).unwrap_or_default()
+                self.chunk.get(self.start..end).unwrap_or_default(),
             );
             self.start = end;
             if self.spanning.len() == amount {
@@ -536,7 +566,9 @@ impl FetchedStream {
             if let Some(chunk) = self.batch.next() {
                 return Ok(Some(chunk));
             }
-            let Some(batch) = self.batches.as_ref().and_then(|batches| batches.recv().ok()) else {
+            let Some(batch) =
+                self.batches.as_ref().and_then(|batches| batches.recv().ok())
+            else {
                 //The channel is closed, so the thread has ended or panicked.
                 join_fetcher(self.thread.take(), self.name)?;
                 return Ok(None);
@@ -581,10 +613,11 @@ fn join_fetcher(
     name: &str,
 ) -> Result<(), ReconstructionError> {
     thread.map_or(Ok(()), JoinHandle::join).map_err(|_panic| {
-        ReconstructionError::ThreadPanic(format!("{name} fetching thread panicked."))
+        ReconstructionError::ThreadPanic(format!(
+            "{name} fetching thread panicked."
+        ))
     })
 }
-
 
 /// `data` as the array a sector of `sector_type` needs, or the error for
 /// data of the wrong length.
@@ -605,7 +638,10 @@ fn sized_exception<const N: usize>(
     exception_data: Option<&[u8]>,
     sector_type: SectorType,
 ) -> Result<&[u8; N], ReconstructionError> {
-    sized(exception_data.ok_or(ReconstructionError::MissingExceptionData)?, sector_type)
+    sized(
+        exception_data.ok_or(ReconstructionError::MissingExceptionData)?,
+        sector_type,
+    )
 }
 
 /// Writes the header for `sector_num`, its MSF time in BCD and `mode`,
@@ -617,7 +653,6 @@ fn write_header(sector_buf: &mut [u8; SECTOR_LEN], sector_num: u32, mode: u8) {
     sector_buf[14] = to_bcd(msf_time.frame);
     sector_buf[15] = mode;
 }
-
 
 fn rebuild_mode1_sec(
     sector_buf: &mut [u8; SECTOR_LEN],
@@ -632,7 +667,6 @@ fn rebuild_mode1_sec(
     sector_buf[2064..2068].copy_from_slice(&edc_bytes);
     sector_buf[2068..2076].copy_from_slice(&metadata_bytes);
 }
-
 
 fn rebuild_mode1_sec_excep(
     sector_buf: &mut [u8; SECTOR_LEN],
@@ -651,7 +685,6 @@ fn rebuild_mode1_sec_excep(
     sector_buf[2076..].copy_from_slice(&exception_data[20..]);
 }
 
-
 /// Form 1 data and EDC, with the header left zeroed: the ECC is computed
 /// that way, and the caller writes the header after it.
 fn rebuild_mode2form1_sec(
@@ -665,7 +698,6 @@ fn rebuild_mode2form1_sec(
     let edc_bytes = calculate_edc(sector_buf, EdcSpan::Mode2Form1);
     sector_buf[2072..2076].copy_from_slice(&edc_bytes);
 }
-
 
 fn rebuild_mode2form1_sec_excep(
     sector_buf: &mut [u8; SECTOR_LEN],
@@ -682,7 +714,6 @@ fn rebuild_mode2form1_sec_excep(
     sector_buf[2072..].copy_from_slice(&exception_data[16..]);
 }
 
-
 fn rebuild_mode2form2_sec(
     sector_buf: &mut [u8; SECTOR_LEN],
     user_data: &[u8; 2324],
@@ -698,7 +729,6 @@ fn rebuild_mode2form2_sec(
     sector_buf[2348..].copy_from_slice(&edc_bytes);
 }
 
-
 fn rebuild_mode2form2_sec_excep(
     sector_buf: &mut [u8; SECTOR_LEN],
     user_data: &[u8; 2324],
@@ -713,7 +743,6 @@ fn rebuild_mode2form2_sec_excep(
     //EDC bytes
     sector_buf[2348..].copy_from_slice(&exception_data[16..]);
 }
-
 
 /// Rebuilds a sector, computing P and Q parity with `calc_ecc`.
 /// `calc_ecc` is a type parameter, not a function pointer, so each public
@@ -735,7 +764,7 @@ fn rebuild_sector_with(
                 &mut sector_buf,
                 sized(user_data, sector_type)?,
                 metadata_bytes,
-                sector_num
+                sector_num,
             );
             calc_ecc(&mut sector_buf);
         }
@@ -744,7 +773,7 @@ fn rebuild_sector_with(
                 &mut sector_buf,
                 sized(user_data, sector_type)?,
                 metadata_bytes,
-                sized_exception(exception_data, sector_type)?
+                sized_exception(exception_data, sector_type)?,
             );
         }
         SectorType::Mode2Form1 | SectorType::PregapMode2 => {
@@ -761,7 +790,7 @@ fn rebuild_sector_with(
                 &mut sector_buf,
                 sized(user_data, sector_type)?,
                 metadata_bytes,
-                sized_exception(exception_data, sector_type)?
+                sized_exception(exception_data, sector_type)?,
             );
         }
         SectorType::Mode2Form2 => {
@@ -769,7 +798,7 @@ fn rebuild_sector_with(
                 &mut sector_buf,
                 sized(user_data, sector_type)?,
                 metadata_bytes,
-                sector_num
+                sector_num,
             );
             //No P/Q bytes for Form2
         }
@@ -778,7 +807,7 @@ fn rebuild_sector_with(
                 &mut sector_buf,
                 sized(user_data, sector_type)?,
                 metadata_bytes,
-                sized_exception(exception_data, sector_type)?
+                sized_exception(exception_data, sector_type)?,
             );
         }
         SectorType::ZeroedMode1Data | SectorType::ZeroedMode2Data => {
@@ -789,7 +818,6 @@ fn rebuild_sector_with(
 
     Ok(sector_buf)
 }
-
 
 /// Rebuilds a 2352-byte sector of `sector_type` from its user data, its
 /// subheader or reserved bytes (`metadata_bytes`), its frame number
@@ -811,11 +839,15 @@ pub fn rebuild_sector_bitwise(
     exception_data: Option<&[u8]>,
 ) -> Result<[u8; SECTOR_LEN], SpriteShrinkCDError> {
     rebuild_sector_with(
-        user_data, *metadata_bytes, sector_type, sector_num, exception_data,
+        user_data,
+        *metadata_bytes,
+        sector_type,
+        sector_num,
+        exception_data,
         calc_ecc_bitwise,
-    ).map_err(SpriteShrinkCDError::from)
+    )
+    .map_err(SpriteShrinkCDError::from)
 }
-
 
 /// Rebuilds a 2352-byte sector of `sector_type` from its user data, its
 /// subheader or reserved bytes (`metadata_bytes`), its frame number
@@ -837,11 +869,15 @@ pub fn rebuild_sector_simd(
     exception_data: Option<&[u8]>,
 ) -> Result<[u8; SECTOR_LEN], SpriteShrinkCDError> {
     rebuild_sector_with(
-        user_data, *metadata_bytes, sector_type, sector_num, exception_data,
+        user_data,
+        *metadata_bytes,
+        sector_type,
+        sector_num,
+        exception_data,
         calc_ecc_simd_inplace,
-    ).map_err(SpriteShrinkCDError::from)
+    )
+    .map_err(SpriteShrinkCDError::from)
 }
-
 
 const fn to_bcd(v: u8) -> u8 {
     ((v / 10) << 4) | (v % 10)
@@ -929,9 +965,12 @@ impl<'a> RebuildBatch<'a> {
 
 /// Rebuilds a batch's data sectors into their slots and hands the batch
 /// back, its `sectors` ready to write.
-fn rebuild_batch(mut batch: RebuildBatch<'_>) -> Result<RebuildBatch<'_>, SpriteShrinkCDError> {
+fn rebuild_batch(
+    mut batch: RebuildBatch<'_>,
+) -> Result<RebuildBatch<'_>, SpriteShrinkCDError> {
     for job in &batch.data_jobs {
-        let user_data = batch.user_data.get(job.user_data.clone()).unwrap_or_default();
+        let user_data =
+            batch.user_data.get(job.user_data.clone()).unwrap_or_default();
         let rebuilt = rebuild_sector_simd(
             user_data,
             &job.metadata,
@@ -984,14 +1023,17 @@ where
 
     /*`check_manifest` caps the disc at MAX_DISC_SECTORS, so the u32 counter
     can't overflow.*/
-    for ((i, sector_type), sector_idx) in tables.types.iter().enumerate().zip(0_u32..) {
+    for ((i, sector_type), sector_idx) in
+        tables.types.iter().enumerate().zip(0_u32..)
+    {
         if is_cancelled() {
             return Err(SpriteShrinkError::Cancelled.into());
         }
 
         match sector_type {
-            SectorType::Audio | SectorType::PregapAudio |
-            SectorType::ZeroedAudio => {
+            SectorType::Audio
+            | SectorType::PregapAudio
+            | SectorType::ZeroedAudio => {
                 let audio_data = audio.take(2352)?;
 
                 if audio_data.len() != 2352 {
@@ -1013,7 +1055,8 @@ where
                     ).into());
                 }
 
-                let (metadata, exception) = tables.data_sector(i, *sector_type)?;
+                let (metadata, exception) =
+                    tables.data_sector(i, *sector_type)?;
                 batch.push_data(
                     *sector_type,
                     user_data,
@@ -1026,7 +1069,9 @@ where
 
         if batch.sector_count == REBUILD_BATCH_SECTORS {
             let next = spare.pop().unwrap_or_else(RebuildBatch::with_capacity);
-            if let Some(rebuilt) = rebuilds.submit(std::mem::replace(&mut batch, next))? {
+            if let Some(rebuilt) =
+                rebuilds.submit(std::mem::replace(&mut batch, next))?
+            {
                 spare.push(write(rebuilt)?);
             }
         }
@@ -1053,8 +1098,9 @@ fn join_workers(
     panicked: &str,
 ) -> Result<(), ReconstructionError> {
     for worker in workers {
-        worker.join()
-            .map_err(|_panic| ReconstructionError::ThreadPanic(panicked.to_string()))?;
+        worker.join().map_err(|_panic| {
+            ReconstructionError::ThreadPanic(panicked.to_string())
+        })?;
     }
     Ok(())
 }
@@ -1117,11 +1163,15 @@ where
 {
     check_manifest(manifest).map_err(ReconstructionError::from)?;
 
-    let chunks: Vec<(H, usize)> = manifest.data_stream_layout.iter()
+    let chunks: Vec<(H, usize)> = manifest
+        .data_stream_layout
+        .iter()
         .map(|data| (data.hash, data.uncomp_len as usize))
         .collect();
 
-    let audio_blocks: Vec<(H, usize)> = manifest.audio_block_map.iter()
+    let audio_blocks: Vec<(H, usize)> = manifest
+        .audio_block_map
+        .iter()
         .map(|block| (block.content_hash, audio_block_len(block.sector_count)))
         .collect();
 
@@ -1138,21 +1188,28 @@ where
     let decoders = match worker_count {
         0 => std::thread::available_parallelism().map_or(1, NonZeroUsize::get),
         count => count,
-    }.saturating_sub(1).max(1);
+    }
+    .saturating_sub(1)
+    .max(1);
 
-    let external = |e: SpriteShrinkError| SpriteShrinkCDError::External(Box::new(e));
+    let external =
+        |e: SpriteShrinkError| SpriteShrinkCDError::External(Box::new(e));
 
     /*One chunk decoder per worker: setting one up and loading the
     dictionary takes longer than decoding a 2 KiB chunk.*/
-    let new_decompressor = || ChunkDecompressor::new(dictionary).map_err(external);
-    let decode_chunk = |decompressor: &mut ChunkDecompressor, hash: &H, len: usize| {
+    let new_decompressor =
+        || ChunkDecompressor::new(dictionary).map_err(external);
+    let decode_chunk = |decompressor: &mut ChunkDecompressor,
+                        hash: &H,
+                        len: usize| {
         let stored = read_by_hash(&indices.chunk_index, hash, &read_stored)?;
         decompressor.decompress(&stored, len).map_err(external)
     };
 
     let no_state = || Ok(());
     let decode_block = |_state: &mut (), hash: &H, len: usize| {
-        let stored = read_by_hash(&indices.audio_block_index, hash, &read_stored)?;
+        let stored =
+            read_by_hash(&indices.audio_block_index, hash, &read_stored)?;
         decompress_flac_block(&stored, len)
     };
 
@@ -1162,7 +1219,7 @@ where
     do but would still hold cores the FLAC decoders need.*/
     let rebuilders = decoders.div_ceil(2);
 
-    scope(|scope| -> Result<(), SpriteShrinkCDError>{
+    scope(|scope| -> Result<(), SpriteShrinkCDError> {
         /*The streams and the rebuild pool are dropped on any early return
         from this closure, which closes their channels, so workers waiting
         to send or receive stop before `scope` joins them.*/
@@ -1235,10 +1292,12 @@ where
     Ok(())
 }
 
-
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Barrier, atomic::{AtomicBool, Ordering}};
+    use std::sync::{
+        Arc, Barrier,
+        atomic::{AtomicBool, Ordering},
+    };
 
     use proptest::{prelude::*, sample::Index};
 
@@ -1284,7 +1343,9 @@ mod tests {
         /// doesn't match.
         fn check_bytes(self) -> Vec<usize> {
             match self {
-                Layout::Mode1 => (2064..2068).chain(2076..SECTOR_SIZE).collect(),
+                Layout::Mode1 => {
+                    (2064..2068).chain(2076..SECTOR_SIZE).collect()
+                }
                 Layout::Mode2Form1 => (2072..SECTOR_SIZE).collect(),
                 Layout::Mode2Form2 => (2348..SECTOR_SIZE).collect(),
             }
@@ -1349,29 +1410,40 @@ mod tests {
 
     /// The bytes the stream stores for each sector type (as in
     /// `UserDataStream`).
-    fn user_data_of(sector: &[u8; SECTOR_SIZE], sector_type: SectorType) -> &[u8] {
+    fn user_data_of(
+        sector: &[u8; SECTOR_SIZE],
+        sector_type: SectorType,
+    ) -> &[u8] {
         match sector_type {
-            SectorType::Mode1 | SectorType::Mode1Exception
-            | SectorType::PregapMode1 | SectorType::PregapMode1Exception =>
-                &sector[16..2064],
-            SectorType::Mode2Form1 | SectorType::Mode2Form1Exception
-            | SectorType::PregapMode2 | SectorType::PregapMode2Exception =>
-                &sector[24..2072],
-            SectorType::Mode2Form2 | SectorType::Mode2Form2Exception =>
-                &sector[24..2348],
-            SectorType::ZeroedMode1Data | SectorType::ZeroedMode2Data =>
-                &sector[..],
+            SectorType::Mode1
+            | SectorType::Mode1Exception
+            | SectorType::PregapMode1
+            | SectorType::PregapMode1Exception => &sector[16..2064],
+            SectorType::Mode2Form1
+            | SectorType::Mode2Form1Exception
+            | SectorType::PregapMode2
+            | SectorType::PregapMode2Exception => &sector[24..2072],
+            SectorType::Mode2Form2 | SectorType::Mode2Form2Exception => {
+                &sector[24..2348]
+            }
+            SectorType::ZeroedMode1Data | SectorType::ZeroedMode2Data => {
+                &sector[..]
+            }
             other => panic!("{other:?} has no user data"),
         }
     }
 
     /// The 8 bytes the rebuild functions take as `metadata_bytes`: the
     /// reserved area for Mode 1, the subheader for Mode 2.
-    fn metadata_of(sector: &[u8; SECTOR_SIZE], sector_type: SectorType) -> [u8; 8] {
+    fn metadata_of(
+        sector: &[u8; SECTOR_SIZE],
+        sector_type: SectorType,
+    ) -> [u8; 8] {
         let range = match sector_type {
-            SectorType::Mode1 | SectorType::Mode1Exception
-            | SectorType::PregapMode1 | SectorType::PregapMode1Exception =>
-                2068..2076,
+            SectorType::Mode1
+            | SectorType::Mode1Exception
+            | SectorType::PregapMode1
+            | SectorType::PregapMode1Exception => 2068..2076,
             _ => 16..24,
         };
         sector[range].try_into().unwrap()
@@ -1403,9 +1475,9 @@ mod tests {
         let number = sector_num.unwrap_or(0);
 
         for (name, rebuild) in REBUILDERS {
-            let rebuilt = rebuild(
-                user_data, &metadata, sector_type, number, exception
-            ).unwrap();
+            let rebuilt =
+                rebuild(user_data, &metadata, sector_type, number, exception)
+                    .unwrap();
             assert!(
                 rebuilt == *raw,
                 "{sector_type:?} (hint {hint:?}): {name} rebuild differs"
@@ -1421,7 +1493,8 @@ mod tests {
         sector_num: u32,
         expected: SectorType,
     ) {
-        let sector_type = assert_rebuilds_from_analysis(raw, hint, Some(sector_num));
+        let sector_type =
+            assert_rebuilds_from_analysis(raw, hint, Some(sector_num));
         assert_eq!(sector_type, expected, "hint {hint:?}");
     }
 
@@ -1624,13 +1697,15 @@ mod tests {
     }
 
     type Rebuild = fn(
-        &[u8], &[u8; 8], SectorType, u32, Option<&[u8]>
+        &[u8],
+        &[u8; 8],
+        SectorType,
+        u32,
+        Option<&[u8]>,
     ) -> Result<[u8; SECTOR_SIZE], SpriteShrinkCDError>;
 
-    const REBUILDERS: [(&str, Rebuild); 2] = [
-        ("bitwise", rebuild_sector_bitwise),
-        ("simd", rebuild_sector_simd),
-    ];
+    const REBUILDERS: [(&str, Rebuild); 2] =
+        [("bitwise", rebuild_sector_bitwise), ("simd", rebuild_sector_simd)];
 
     #[test]
     fn rebuild_rejects_user_data_of_the_wrong_length() {
@@ -1639,19 +1714,28 @@ mod tests {
 
         for (name, rebuild) in REBUILDERS {
             for sector_type in [
-                SectorType::Mode1, SectorType::Mode1Exception,
-                SectorType::Mode2Form1, SectorType::Mode2Form1Exception,
-                SectorType::Mode2Form2, SectorType::Mode2Form2Exception,
-                SectorType::PregapMode1, SectorType::PregapMode1Exception,
-                SectorType::PregapMode2, SectorType::PregapMode2Exception,
-                SectorType::ZeroedMode1Data, SectorType::ZeroedMode2Data,
+                SectorType::Mode1,
+                SectorType::Mode1Exception,
+                SectorType::Mode2Form1,
+                SectorType::Mode2Form1Exception,
+                SectorType::Mode2Form2,
+                SectorType::Mode2Form2Exception,
+                SectorType::PregapMode1,
+                SectorType::PregapMode1Exception,
+                SectorType::PregapMode2,
+                SectorType::PregapMode2Exception,
+                SectorType::ZeroedMode1Data,
+                SectorType::ZeroedMode2Data,
             ] {
                 let expected = usize::from(sector_type.data_size());
                 let exception = &exception[..sector_type.excep_size()];
                 for len in [0, expected - 1, expected + 1] {
                     let result = rebuild(
-                        &buffer[..len], &[0; 8], sector_type,
-                        LEAD_IN_FRAMES, Some(exception),
+                        &buffer[..len],
+                        &[0; 8],
+                        sector_type,
+                        LEAD_IN_FRAMES,
+                        Some(exception),
                     );
                     assert!(
                         matches!(
@@ -1673,11 +1757,17 @@ mod tests {
     fn rebuild_rejects_types_without_a_data_layout() {
         for (name, rebuild) in REBUILDERS {
             for sector_type in [
-                SectorType::Audio, SectorType::PregapAudio,
-                SectorType::ZeroedAudio, SectorType::None,
+                SectorType::Audio,
+                SectorType::PregapAudio,
+                SectorType::ZeroedAudio,
+                SectorType::None,
             ] {
                 let result = rebuild(
-                    &[0; 2352], &[0; 8], sector_type, LEAD_IN_FRAMES, None
+                    &[0; 2352],
+                    &[0; 8],
+                    sector_type,
+                    LEAD_IN_FRAMES,
+                    None,
                 );
                 assert!(
                     matches!(
@@ -1702,7 +1792,11 @@ mod tests {
             ] {
                 let user_data = vec![0; usize::from(sector_type.data_size())];
                 let result = rebuild(
-                    &user_data, &[0; 8], sector_type, LEAD_IN_FRAMES, None
+                    &user_data,
+                    &[0; 8],
+                    sector_type,
+                    LEAD_IN_FRAMES,
+                    None,
                 );
                 assert!(
                     matches!(
@@ -1715,7 +1809,11 @@ mod tests {
                 );
 
                 let result = rebuild(
-                    &user_data, &[0; 8], sector_type, LEAD_IN_FRAMES, Some(&[0; 1])
+                    &user_data,
+                    &[0; 8],
+                    sector_type,
+                    LEAD_IN_FRAMES,
+                    Some(&[0; 1]),
                 );
                 assert!(
                     matches!(
@@ -1748,9 +1846,13 @@ mod tests {
                 let user_data = vec![0; usize::from(sector_type.data_size())];
                 for (name, rebuild) in REBUILDERS {
                     let sector = rebuild(
-                        &user_data, &[0; 8], sector_type,
-                        LEAD_IN_FRAMES + lba, None,
-                    ).unwrap();
+                        &user_data,
+                        &[0; 8],
+                        sector_type,
+                        LEAD_IN_FRAMES + lba,
+                        None,
+                    )
+                    .unwrap();
                     assert_eq!(
                         sector[12..16],
                         [msf[0], msf[1], msf[2], mode],
@@ -1789,23 +1891,28 @@ mod tests {
             .map(|info| (info.sector_type, info.stream_offset))
             .collect();
 
-        assert_eq!(offsets, [
-            (SectorType::Mode1, 0),
-            (SectorType::Mode1, 2048),
-            (SectorType::Audio, 4096),
-            (SectorType::Mode2Form2, 4096),
-            (SectorType::PregapAudio, 6420),
-            (SectorType::PregapAudio, 6420),
-            (SectorType::ZeroedMode1Data, 6420),
-            (SectorType::None, 8772),
-            (SectorType::Mode2Form1Exception, 8772),
-        ]);
+        assert_eq!(
+            offsets,
+            [
+                (SectorType::Mode1, 0),
+                (SectorType::Mode1, 2048),
+                (SectorType::Audio, 4096),
+                (SectorType::Mode2Form2, 4096),
+                (SectorType::PregapAudio, 6420),
+                (SectorType::PregapAudio, 6420),
+                (SectorType::ZeroedMode1Data, 6420),
+                (SectorType::None, 8772),
+                (SectorType::Mode2Form1Exception, 8772),
+            ]
+        );
     }
 
     #[test]
     fn subheader_entries_past_the_disc_are_skipped() {
         let entry = |start_lba, count, data_id| SubHeaderEntry {
-            start_lba, count, data_id
+            start_lba,
+            count,
+            data_id,
         };
         let map = expand_subheader_map(
             &[
@@ -1832,7 +1939,8 @@ mod tests {
             result,
             Err(SpriteShrinkCDError::Reconstruction(
                 ReconstructionError::ExceptionSectorOutOfRange {
-                    sector: 4, total_sectors: 4
+                    sector: 4,
+                    total_sectors: 4
                 }
             ))
         ));
@@ -1843,8 +1951,14 @@ mod tests {
         let blob: Vec<u8> = (0..60).collect();
         let index = [0, 20, 40];
 
-        assert_eq!(exception_data_for(&index, &blob, 1, 20).unwrap(), &blob[20..40]);
-        assert_eq!(exception_data_for(&index, &blob, 2, 20).unwrap(), &blob[40..]);
+        assert_eq!(
+            exception_data_for(&index, &blob, 1, 20).unwrap(),
+            &blob[20..40]
+        );
+        assert_eq!(
+            exception_data_for(&index, &blob, 2, 20).unwrap(),
+            &blob[40..]
+        );
     }
 
     #[test]
@@ -1859,13 +1973,16 @@ mod tests {
         assert!(matches!(
             exception_data_for(&index, &blob, 1, 20),
             Err(ReconstructionError::ExceptionDataOutOfRange {
-                offset: 50, size: 20, blob_len: 60
+                offset: 50,
+                size: 20,
+                blob_len: 60
             })
         ));
         assert!(matches!(
             exception_data_for(&index, &blob, 2, 20),
             Err(ReconstructionError::ExceptionDataOutOfRange {
-                offset: u64::MAX, ..
+                offset: u64::MAX,
+                ..
             })
         ));
     }
@@ -1918,15 +2035,22 @@ mod tests {
     /// The fetch callback `verify_disc_integrity` takes: returns `blocks`
     /// for the hashes in `hashes`, in order.
     fn fetch_from(
-        blocks: Vec<(u64, Vec<u8>)>
-    ) -> impl Fn(&[u64]) -> Result<Vec<Vec<u8>>, std::io::Error> + Send + Sync + 'static {
+        blocks: Vec<(u64, Vec<u8>)>,
+    ) -> impl Fn(&[u64]) -> Result<Vec<Vec<u8>>, std::io::Error>
+    + Send
+    + Sync
+    + 'static {
         move |hashes| {
-            hashes.iter().map(|hash| {
-                blocks.iter()
-                    .find(|(h, _)| h == hash)
-                    .map(|(_, data)| data.clone())
-                    .ok_or_else(|| std::io::Error::other("unknown hash"))
-            }).collect()
+            hashes
+                .iter()
+                .map(|hash| {
+                    blocks
+                        .iter()
+                        .find(|(h, _)| h == hash)
+                        .map(|(_, data)| data.clone())
+                        .ok_or_else(|| std::io::Error::other("unknown hash"))
+                })
+                .collect()
         }
     }
 
@@ -1947,7 +2071,9 @@ mod tests {
     fn an_audio_only_disc_verifies() {
         // An audio-only disc has no data sector headers, so its LBA map is
         // empty. Verification used to index `lba_map[0]` and panic.
-        let audio: Vec<u8> = (0..2 * SECTOR_SIZE).map(|i| u8::try_from(i % 251).unwrap()).collect();
+        let audio: Vec<u8> = (0..2 * SECTOR_SIZE)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
         let manifest = DiscManifest {
             files: crate::lib_structs::one_file(2),
             rle_sector_map: RleSectorMap { runs: vec![(2, SectorType::Audio)] },
@@ -1962,11 +2088,15 @@ mod tests {
         };
 
         verify_disc_integrity(
-            &manifest, &[], &[], &[],
+            &manifest,
+            &[],
+            &[],
+            &[],
             fetch_from(Vec::new()),
             fetch_from(vec![(1, audio)]),
             |_| {},
-        ).unwrap();
+        )
+        .unwrap();
     }
 
     /// A disc of one silent audio sector, in block 1.
@@ -1992,12 +2122,16 @@ mod tests {
         let mut manifest = one_audio_sector();
         let block = manifest.audio_block_map.remove(0);
         manifest.audio_block_map = vec![block; 1000];
-        manifest.data_stream_layout = vec![DataChunkLayout { hash: 1, uncomp_len: 1 }; 1000];
+        manifest.data_stream_layout =
+            vec![DataChunkLayout { hash: 1, uncomp_len: 1 }; 1000];
 
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let result = verify_disc_integrity(
-                &manifest, &[], &[], &[],
+                &manifest,
+                &[],
+                &[],
+                &[],
                 fetch_from(vec![(1, vec![0])]),
                 fetch_from(vec![(1, vec![0; SECTOR_SIZE])]),
                 |_| {},
@@ -2005,7 +2139,8 @@ mod tests {
             // Fails only if the test already gave up waiting.
             let _unsent = done_tx.send(result);
         });
-        done_rx.recv_timeout(std::time::Duration::from_secs(60))
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(60))
             .expect("verification hung")
             .unwrap();
     }
@@ -2014,7 +2149,8 @@ mod tests {
     fn no_fetch_outlives_a_failed_verification() {
         // The audio fetch fails while the data fetch is running.
         let mut manifest = one_audio_sector();
-        manifest.data_stream_layout = vec![DataChunkLayout { hash: 1, uncomp_len: 1 }];
+        manifest.data_stream_layout =
+            vec![DataChunkLayout { hash: 1, uncomp_len: 1 }];
         let both_running = Arc::new(Barrier::new(2));
         let data_fetched = Arc::new(AtomicBool::new(false));
 
@@ -2032,19 +2168,34 @@ mod tests {
             both_running.wait();
             Err(std::io::Error::other("the read failed"))
         };
-        verify_disc_integrity(&manifest, &[], &[], &[], data, audio, |_| {}).unwrap_err();
+        verify_disc_integrity(&manifest, &[], &[], &[], data, audio, |_| {})
+            .unwrap_err();
 
-        assert!(data_fetched.load(Ordering::SeqCst), "a fetch was still running");
+        assert!(
+            data_fetched.load(Ordering::SeqCst),
+            "a fetch was still running"
+        );
     }
 
     /// The message verifying a one-sector audio disc fails with when
     /// `fetch` gets its audio.
     fn audio_fetch_error(
-        fetch: impl Fn(&[u64]) -> Result<Vec<Vec<u8>>, std::io::Error> + Send + Sync + 'static
+        fetch: impl Fn(&[u64]) -> Result<Vec<Vec<u8>>, std::io::Error>
+        + Send
+        + Sync
+        + 'static,
     ) -> String {
         verify_disc_integrity(
-            &one_audio_sector(), &[], &[], &[], fetch_from(Vec::new()), fetch, |_| {},
-        ).unwrap_err().to_string()
+            &one_audio_sector(),
+            &[],
+            &[],
+            &[],
+            fetch_from(Vec::new()),
+            fetch,
+            |_| {},
+        )
+        .unwrap_err()
+        .to_string()
     }
 
     #[test]
@@ -2066,22 +2217,31 @@ mod tests {
         let manifest = DiscManifest {
             files: crate::lib_structs::one_file(1),
             rle_sector_map: RleSectorMap {
-                runs: vec![(1, SectorType::Mode1Exception)]
+                runs: vec![(1, SectorType::Mode1Exception)],
             },
-            data_stream_layout: vec![DataChunkLayout { hash: 1, uncomp_len: 2048 }],
+            data_stream_layout: vec![DataChunkLayout {
+                hash: 1,
+                uncomp_len: 2048,
+            }],
             subheader_index: vec![SubHeaderEntry {
-                start_lba: 0, count: 1, data_id: subheader_id
+                start_lba: 0,
+                count: 1,
+                data_id: subheader_id,
             }],
             disc_exception_index,
             ..empty_manifest()
         };
 
         verify_disc_integrity(
-            &manifest, exception_index, &[0; 296], &[[0; 8]],
+            &manifest,
+            exception_index,
+            &[0; 296],
+            &[[0; 8]],
             fetch_from(vec![(1, vec![0; 2048])]),
             fetch_from(Vec::new()),
             |_| {},
-        ).unwrap_err()
+        )
+        .unwrap_err()
     }
 
     #[test]
@@ -2089,7 +2249,10 @@ mod tests {
         assert!(matches!(
             verify_one_exception_sector(vec![(1, 0)], &[0], 0),
             SpriteShrinkCDError::Reconstruction(
-                ReconstructionError::ExceptionSectorOutOfRange { sector: 1, .. }
+                ReconstructionError::ExceptionSectorOutOfRange {
+                    sector: 1,
+                    ..
+                }
             )
         ));
         assert!(matches!(
@@ -2101,7 +2264,10 @@ mod tests {
         assert!(matches!(
             verify_one_exception_sector(vec![(0, 0)], &[100], 0),
             SpriteShrinkCDError::Reconstruction(
-                ReconstructionError::ExceptionDataOutOfRange { offset: 100, .. }
+                ReconstructionError::ExceptionDataOutOfRange {
+                    offset: 100,
+                    ..
+                }
             )
         ));
         assert!(matches!(

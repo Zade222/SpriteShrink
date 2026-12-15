@@ -12,7 +12,6 @@ use clap::{ArgMatches, Parser, parser::ValueSource};
 use sprite_shrink::{MAX_WINDOW_SIZE, MIN_DICTIONARY_SIZE, MIN_WINDOW_SIZE};
 use tracing::warn;
 
-
 use crate::{
     cli_types::{SpriteShrinkConfig, TrainingLevel},
     error_handling::CliError,
@@ -88,7 +87,8 @@ pub struct Args {
 
     #[arg(
         short,
-        long, help_heading = "Primary Options",
+        long,
+        help_heading = "Primary Options",
         help = "Specifies the index number(s) of the ROM(s) to be \nextracted, \
         as listed by the -m flag."
     )]
@@ -106,7 +106,6 @@ pub struct Args {
     pub verify: bool,
 
     //Tuning paramters
-
     #[arg(
         short = 'c',
         long = "compression-level",
@@ -197,7 +196,6 @@ pub struct Args {
     pub dictionary_training: TrainingLevel,
 
     //Behavior and Output Control
-
     #[arg(
         short,
         long,
@@ -349,7 +347,7 @@ fn given_on_command_line(matches: &ArgMatches, name: &str) -> bool {
 /// runs.
 pub fn validate_args(
     args: &Args,
-    matches: &ArgMatches
+    matches: &ArgMatches,
 ) -> Result<(), CliError> {
     let arg_was_provided = |name: &str| given_on_command_line(matches, name);
     /*Compression writes to the archive path, not to -o as typed, so that
@@ -372,10 +370,9 @@ pub fn validate_args(
         return Err(CliError::ConflictingArguments(
             "The --mode 'optical' flag is only applicable for compression and \
             cannot be used with --list, --extract, --metadata, or --verify."
-            .to_string(),
+                .to_string(),
         ));
     }
-
 
     if args.split_bins && args.extract.is_none() {
         return Err(CliError::ConflictingArguments(
@@ -394,10 +391,9 @@ pub fn validate_args(
             return Err(CliError::InvalidFormRomRange(
                 "The ROM index range format is invalid. \
                 Use a comma-separated list or a range (e.g., 1,3,5-7)."
-                .to_string(),
+                    .to_string(),
             ));
         }
-
 
         if let Some(output_path) = &args.output
             && !output_path.is_dir()
@@ -408,7 +404,6 @@ pub fn validate_args(
                     .to_string(),
             ));
         }
-
 
         if args.output.is_none() {
             return Err(CliError::MissingFlag(
@@ -435,14 +430,15 @@ pub fn validate_args(
 
     /*Check if both window and dictionary parameters are specified when
     auto-tune flag is provided.*/
-    if args.auto_tune &&
-       arg_was_provided("window") &&
-       arg_was_provided("dictionary")
+    if args.auto_tune
+        && arg_was_provided("window")
+        && arg_was_provided("dictionary")
     {
         return Err(CliError::ConflictingArguments(
-                "When using auto-tune only one, window or dictionary, \
-                    parameters can be used.".to_string(),
-            ));
+            "When using auto-tune only one, window or dictionary, \
+                    parameters can be used."
+                .to_string(),
+        ));
     }
 
     Ok(())
@@ -459,11 +455,13 @@ fn validate_compression_args(args: &Args) -> Result<(), CliError> {
     };
     if output_path.is_dir() {
         return Err(CliError::InvalidPath(
-            "The output path must be a file, not a directory.".to_string()
+            "The output path must be a file, not a directory.".to_string(),
         ));
     }
 
-    if let [only] = args.input.as_slice() && only.is_file() {
+    if let [only] = args.input.as_slice()
+        && only.is_file()
+    {
         return Err(CliError::NotEnoughFiles);
     }
 
@@ -520,7 +518,7 @@ fn dictionary_size_warning(dictionary: Option<ByteSize>) -> Option<String> {
 ///
 /// An `Args` struct where the final, merged settings are stored. This returned
 /// struct is what the application will use to control its execution.
-pub fn merge_config_and_args (
+pub fn merge_config_and_args(
     config: &SpriteShrinkConfig,
     mut args: Args,
     matches: &ArgMatches,
@@ -633,8 +631,22 @@ mod tests {
         // `-c 19` is the flag's default value, so this also checks that a
         // flag is told apart from its default by where it came from.
         let (args, matches) = parse(&[
-            "-i", "in", "-c", "19", "-w", "8kb", "-d", "64kb", "-b", "64",
-            "--autotune-timeout", "5", "-t", "2", "--dictionary-training", "full",
+            "-i",
+            "in",
+            "-c",
+            "19",
+            "-w",
+            "8kb",
+            "-d",
+            "64kb",
+            "-b",
+            "64",
+            "--autotune-timeout",
+            "5",
+            "-t",
+            "2",
+            "--dictionary-training",
+            "full",
         ]);
         let merged = merge_config_and_args(&config(), args, &matches);
 
@@ -649,9 +661,8 @@ mod tests {
 
     #[test]
     fn bool_flags_given_turn_on_what_the_config_turns_off() {
-        let (args, matches) = parse(&[
-            "-i", "in", "--auto-tune", "--low-memory", "-q",
-        ]);
+        let (args, matches) =
+            parse(&["-i", "in", "--auto-tune", "--low-memory", "-q"]);
         let merged = merge_config_and_args(
             &SpriteShrinkConfig::default(),
             args,
@@ -673,10 +684,7 @@ mod tests {
 
     #[test]
     fn auto_tune_from_the_config_tunes_sizes_not_given() {
-        let config = SpriteShrinkConfig {
-            auto_tune: true,
-            ..config()
-        };
+        let config = SpriteShrinkConfig { auto_tune: true, ..config() };
 
         let (args, matches) = parse(&["-i", "in"]);
         let merged = merge_config_and_args(&config, args, &matches);
@@ -755,26 +763,20 @@ mod tests {
     fn each_documented_rejection_is_made() {
         let inputs = Inputs::new();
         let cases: [Rejection; 16] = [
-            (
-                "compression output exists",
-                "-i {sub} -o {old.ssmc}",
-                |e| matches!(e, CliError::FileExistsError(_)),
-            ),
-            (
-                "optical with list",
-                "-i {old.ssmc} -l --mode optical",
-                |e| matches!(e, CliError::ConflictingArguments(_)),
-            ),
+            ("compression output exists", "-i {sub} -o {old.ssmc}", |e| {
+                matches!(e, CliError::FileExistsError(_))
+            }),
+            ("optical with list", "-i {old.ssmc} -l --mode optical", |e| {
+                matches!(e, CliError::ConflictingArguments(_))
+            }),
             (
                 "optical with extraction",
                 "-i {old.ssmc} -o {sub} -e 1 --mode optical",
                 |e| matches!(e, CliError::ConflictingArguments(_)),
             ),
-            (
-                "optical with metadata",
-                "-i {old.ssmc} -m --mode optical",
-                |e| matches!(e, CliError::ConflictingArguments(_)),
-            ),
+            ("optical with metadata", "-i {old.ssmc} -m --mode optical", |e| {
+                matches!(e, CliError::ConflictingArguments(_))
+            }),
             (
                 "split BINs without extraction",
                 "-i {old.ssmc} -l --split-bins",
@@ -795,41 +797,29 @@ mod tests {
                 "-i {old.ssmc} -o {a.bin} -e 1",
                 |e| matches!(e, CliError::InvalidPath(_)),
             ),
-            (
-                "extraction without output",
-                "-i {old.ssmc} -e 1",
-                |e| matches!(e, CliError::MissingFlag(_)),
-            ),
-            (
-                "compression without output",
-                "-i {sub}",
-                |e| matches!(e, CliError::MissingFlag(_)),
-            ),
+            ("extraction without output", "-i {old.ssmc} -e 1", |e| {
+                matches!(e, CliError::MissingFlag(_))
+            }),
+            ("compression without output", "-i {sub}", |e| {
+                matches!(e, CliError::MissingFlag(_))
+            }),
             (
                 "compression output is a folder",
                 "-i {a.bin} -i {b.bin} -o {sub} -f",
                 |e| matches!(e, CliError::InvalidPath(_)),
             ),
-            (
-                "compression of one file",
-                "-i {a.bin} -o {new.ssmc}",
-                |e| matches!(e, CliError::NotEnoughFiles),
-            ),
-            (
-                "window too small",
-                "-i {sub} -o {new.ssmc} -w 100",
-                |e| matches!(e, CliError::InvalidWindowSize(_)),
-            ),
-            (
-                "window too large",
-                "-i {sub} -o {new.ssmc} -w 1GiB",
-                |e| matches!(e, CliError::InvalidWindowSize(_)),
-            ),
-            (
-                "input missing",
-                "-i {missing} -l",
-                |e| matches!(e, CliError::InvalidPath(_)),
-            ),
+            ("compression of one file", "-i {a.bin} -o {new.ssmc}", |e| {
+                matches!(e, CliError::NotEnoughFiles)
+            }),
+            ("window too small", "-i {sub} -o {new.ssmc} -w 100", |e| {
+                matches!(e, CliError::InvalidWindowSize(_))
+            }),
+            ("window too large", "-i {sub} -o {new.ssmc} -w 1GiB", |e| {
+                matches!(e, CliError::InvalidWindowSize(_))
+            }),
+            ("input missing", "-i {missing} -l", |e| {
+                matches!(e, CliError::InvalidPath(_))
+            }),
             (
                 "auto-tune with window and dictionary",
                 "-i {sub} -o {new.ssmc} --auto-tune -w 4kb -d 16kb",
@@ -862,7 +852,8 @@ mod tests {
 
     #[test]
     fn only_a_dictionary_size_from_1_to_255_bytes_is_warned_about() {
-        let warned = |size| dictionary_size_warning(Some(ByteSize::b(size))).is_some();
+        let warned =
+            |size| dictionary_size_warning(Some(ByteSize::b(size))).is_some();
         assert!(!warned(0));
         assert!(warned(1));
         assert!(warned(MIN_DICTIONARY_SIZE - 1));

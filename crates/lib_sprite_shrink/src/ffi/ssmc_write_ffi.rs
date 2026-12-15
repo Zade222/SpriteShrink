@@ -72,26 +72,22 @@ pub unsafe extern "C" fn ssmc_file_write(
         Err(status) => return status,
     };
     let written = match &archive.parsed {
-        Parsed::U64(parsed) => {
-            write_with(
-                parsed,
-                &archive.source,
-                file,
-                write,
-                user_data,
-                worker_count
-            )
-        }
-        Parsed::U128(parsed) => {
-            write_with(
-                parsed,
-                &archive.source,
-                file,
-                write,
-                user_data,
-                worker_count
-            )
-        }
+        Parsed::U64(parsed) => write_with(
+            parsed,
+            &archive.source,
+            file,
+            write,
+            user_data,
+            worker_count,
+        ),
+        Parsed::U128(parsed) => write_with(
+            parsed,
+            &archive.source,
+            file,
+            write,
+            user_data,
+            worker_count,
+        ),
     };
     match written {
         Ok(()) => SsStatus::Ok,
@@ -110,7 +106,8 @@ fn write_with<H>(
 where
     H: Hashable + Hash,
 {
-    let manifest = parsed.manifests.get(file).ok_or(SsStatus::FileOutOfRange)?;
+    let manifest =
+        parsed.manifests.get(file).ok_or(SsStatus::FileOutOfRange)?;
     let chunks = &manifest.manifest().chunk_metadata;
     // Nothing to decode, so no reason to start the pipeline's threads.
     if chunks.is_empty() {
@@ -133,12 +130,16 @@ where
     };
 
     let read_chunks = |chunks: &[SSAChunkMeta<H>]| {
-        chunks.iter()
+        chunks
+            .iter()
             .map(|chunk| {
-                let location = parsed.chunk_index.get(&chunk.hash)
-                    .ok_or_else(|| FfiError::MissingChunk(format!("{:?}", chunk.hash)))?;
+                let location =
+                    parsed.chunk_index.get(&chunk.hash).ok_or_else(|| {
+                        FfiError::MissingChunk(format!("{:?}", chunk.hash))
+                    })?;
                 // The chunk index holds absolute archive offsets.
-                source.read(location.offset, location.compressed_length as usize)
+                source
+                    .read(location.offset, location.compressed_length as usize)
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(keep)
@@ -164,7 +165,9 @@ where
         panics after a callback failed is still reported as the panic.*/
         SpriteShrinkError::Cancelled
         | SpriteShrinkError::Archive(ArchiveError::External(_)) => {
-            callback_error.take().map_or_else(|| SsStatus::from(err), SsStatus::from)
+            callback_error
+                .take()
+                .map_or_else(|| SsStatus::from(err), SsStatus::from)
         }
         err => SsStatus::from(err),
     })

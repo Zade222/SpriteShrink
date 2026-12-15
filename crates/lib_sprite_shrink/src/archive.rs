@@ -8,33 +8,27 @@
 
 use std::{
     borrow::Cow,
-    {collections::{
-        VecDeque},
+    {
+        collections::{VecDeque},
     },
     fmt::{Debug, Display},
     hash::Hash,
     io::{self, Read},
     marker::PhantomData,
-    thread
+    thread,
 };
 
-use bitcode::{
-    Encode, encode
-};
+use bitcode::{Encode, encode};
 use thiserror::Error;
 use serde::Serialize;
 
-
-use crate::{IsCancelled, SpriteShrinkError,
-    lib_structs::{
-        ChunkLocation, CompressionResult, Progress, SSAChunkMeta,
-    }
+use crate::{
+    IsCancelled, SpriteShrinkError,
+    lib_structs::{ChunkLocation, CompressionResult, Progress, SSAChunkMeta},
 };
 
 use crate::processing::{
-    MAX_CHUNK_LEN,
-    Hashable, ProcessingError,
-    DictionaryTraining,
+    MAX_CHUNK_LEN, Hashable, ProcessingError, DictionaryTraining,
     build_train_samples, dictionary_capacity, gen_zstd_opt_dict,
 };
 
@@ -73,20 +67,28 @@ pub enum ArchiveError {
     #[error("An error occurred in an external callback: {0}")]
     External(String),
 
-    #[error("Chunk failed its integrity check (expected hash {expected}, \
-        got {actual}). The archive may be damaged.")]
+    #[error(
+        "Chunk failed its integrity check (expected hash {expected}, \
+        got {actual}). The archive may be damaged."
+    )]
     ChunkHashMismatch { expected: String, actual: String },
 
-    #[error("Chunk decodes to more than the {limit} bytes allowed. The \
-        archive may be damaged.")]
+    #[error(
+        "Chunk decodes to more than the {limit} bytes allowed. The \
+        archive may be damaged."
+    )]
     ChunkTooLong { limit: usize },
 
-    #[error("Chunk decodes to {actual} bytes, not the {expected} recorded \
-        for it. The archive may be damaged.")]
+    #[error(
+        "Chunk decodes to {actual} bytes, not the {expected} recorded \
+        for it. The archive may be damaged."
+    )]
     ChunkTooShort { expected: usize, actual: usize },
 
-    #[error("Stored data can't be decompressed ({0}). The archive may be \
-        damaged.")]
+    #[error(
+        "Stored data can't be decompressed ({0}). The archive may be \
+        damaged."
+    )]
     Decompression(#[source] io::Error),
 
     #[error("Operation cancelled by user.")]
@@ -152,8 +154,9 @@ fn chunk_compressor(
     compression_level: i32,
     dictionary: &[u8],
 ) -> Result<zstd::bulk::Compressor<'static>, ArchiveError> {
-    let rejected =
-        |e: io::Error| ArchiveError::Dictionary(format!("zstd rejected it: {e}"));
+    let rejected = |e: io::Error| {
+        ArchiveError::Dictionary(format!("zstd rejected it: {e}"))
+    };
 
     let mut compressor =
         zstd::bulk::Compressor::with_dictionary(compression_level, dictionary)
@@ -359,8 +362,8 @@ where
     its own.*/
     let new_archive_compressor = || {
         new_compressor()
-            .map(|mut compress| move |data: &[u8]| {
-                compress(data).map_err(compression_error)
+            .map(|mut compress| {
+                move |data: &[u8]| compress(data).map_err(compression_error)
             })
             .map_err(compression_error)
     };
@@ -371,7 +374,8 @@ where
         new_archive_compressor,
         chunk_list_read_cb,
         chunk_write_cb,
-    ).map_err(SpriteShrinkError::from)
+    )
+    .map_err(SpriteShrinkError::from)
 }
 
 /// Compresses chunks in parallel and writes them in order, recording where
@@ -420,23 +424,24 @@ where
     //Offset of the next chunk in the written data.
     let mut offset = 0u64;
 
-    let write = |data: &[u8]| -> Result<(), ArchiveError> {
-        /*The chunk index stores lengths as u32. A compressed chunk is a few
-        KiB, so this only fails if the chunker's limits change. It's checked
-        first so that a chunk the index can't describe is never written.*/
-        let compressed_length = u32::try_from(data.len())
+    let write =
+        |data: &[u8]| -> Result<(), ArchiveError> {
+            /*The chunk index stores lengths as u32. A compressed chunk is a few
+            KiB, so this only fails if the chunker's limits change. It's checked
+            first so that a chunk the index can't describe is never written.*/
+            let compressed_length = u32::try_from(data.len())
             .map_err(|_too_long| ArchiveError::CompressionError(format!(
                 "a compressed chunk is {} bytes, more than the chunk index \
                 can record",
                 data.len()
             )))?;
 
-        chunk_write_cb(data).map_err(|e| callback_error(&e))?;
+            chunk_write_cb(data).map_err(|e| callback_error(&e))?;
 
-        locations.push(ChunkLocation { offset, compressed_length });
-        offset += u64::from(compressed_length);
-        Ok(())
-    };
+            locations.push(ChunkLocation { offset, compressed_length });
+            offset += u64::from(compressed_length);
+            Ok(())
+        };
 
     //Compression doesn't know a chunk's size until it has read it.
     run_pipeline(
@@ -662,49 +667,51 @@ where
             let checked = checked_worker.take();
             /*`Builder::spawn_scoped` returns the OS's refusal, where
             `scope.spawn` panics, which would abort a C host.*/
-            let spawned = thread::Builder::new().spawn_scoped(scope, move || {
-                let mut transform = match checked
-                    .map_or_else(new_worker, Ok)
-                {
-                    Ok(transform) => transform,
-                    Err(e) => {
-                        /*A failed send means the coordinator has
-                        already stopped and doesn't need the error.*/
-                        let _ignored = from_workers_tx.send(Err(e));
-                        return;
-                    }
-                };
-
-                /*Workers loop until the queue is empty and the
-                coordinator has dropped its sender.*/
-                while let Ok((first, run)) = to_workers_rx.recv() {
-                    let mut outputs = Vec::with_capacity(run.len());
-                    let mut failure = None;
-                    for (position, data) in (first..).zip(&run) {
-                        match transform(position, data) {
-                            Ok(output) => outputs.push(output),
+            let spawned =
+                thread::Builder::new().spawn_scoped(scope, move || {
+                    let mut transform =
+                        match checked.map_or_else(new_worker, Ok) {
+                            Ok(transform) => transform,
                             Err(e) => {
-                                failure = Some(e);
-                                break;
+                                /*A failed send means the coordinator has
+                                already stopped and doesn't need the error.*/
+                                let _ignored = from_workers_tx.send(Err(e));
+                                return;
+                            }
+                        };
+
+                    /*Workers loop until the queue is empty and the
+                    coordinator has dropped its sender.*/
+                    while let Ok((first, run)) = to_workers_rx.recv() {
+                        let mut outputs = Vec::with_capacity(run.len());
+                        let mut failure = None;
+                        for (position, data) in (first..).zip(&run) {
+                            match transform(position, data) {
+                                Ok(output) => outputs.push(output),
+                                Err(e) => {
+                                    failure = Some(e);
+                                    break;
+                                }
                             }
                         }
-                    }
 
-                    /*Results before a failed item go first, so they're
-                    written as they would be one item at a time. A
-                    failed send means the coordinator has stopped, and
-                    after an error there's nothing more to do.*/
-                    if !outputs.is_empty() &&
-                        from_workers_tx.send(Ok((first, outputs))).is_err()
-                    {
-                        break;
+                        /*Results before a failed item go first, so they're
+                        written as they would be one item at a time. A
+                        failed send means the coordinator has stopped, and
+                        after an error there's nothing more to do.*/
+                        if !outputs.is_empty()
+                            && from_workers_tx
+                                .send(Ok((first, outputs)))
+                                .is_err()
+                        {
+                            break;
+                        }
+                        if let Some(e) = failure {
+                            let _ignored = from_workers_tx.send(Err(e));
+                            break;
+                        }
                     }
-                    if let Some(e) = failure {
-                        let _ignored = from_workers_tx.send(Err(e));
-                        break;
-                    }
-                }
-            });
+                });
             match spawned {
                 Ok(worker) => workers.push(worker),
                 Err(e) => {
@@ -739,9 +746,11 @@ where
         drop(from_workers_rx);
 
         for worker in workers {
-            worker.join().map_err(|_panic| ArchiveError::WorkerError(
-                "A pipeline worker thread panicked.".to_string()
-            ))?;
+            worker.join().map_err(|_panic| {
+                ArchiveError::WorkerError(
+                    "A pipeline worker thread panicked.".to_string(),
+                )
+            })?;
         }
 
         result
@@ -862,12 +871,13 @@ where
     the send's.*/
     let send_run = |run: Run| {
         to_workers_tx.send(run).map_err(|_disconnected| {
-            from_workers_rx
-                .try_iter()
-                .find_map(Result::err)
-                .unwrap_or_else(|| ArchiveError::WorkerError(
-                    "Worker pool terminated unexpectedly.".to_string()
-                ))
+            from_workers_rx.try_iter().find_map(Result::err).unwrap_or_else(
+                || {
+                    ArchiveError::WorkerError(
+                        "Worker pool terminated unexpectedly.".to_string(),
+                    )
+                },
+            )
         })
     };
 
@@ -886,8 +896,8 @@ where
                 held,
                 window.is_empty(),
             );
-            if let Some(to_read) = upcoming.get(..count) &&
-                !to_read.is_empty()
+            if let Some(to_read) = upcoming.get(..count)
+                && !to_read.is_empty()
             {
                 let data = read_items(read, to_read)?;
 
@@ -909,7 +919,7 @@ where
                     if run.len() == run_len || run_bytes >= RUN_BYTE_TARGET {
                         let full = std::mem::replace(
                             &mut run,
-                            Vec::with_capacity(run_len)
+                            Vec::with_capacity(run_len),
                         );
                         send_run((run_start, full))?;
                         run_start = read_cursor;
@@ -925,22 +935,27 @@ where
         /*Every queued item is either still with a worker or already in the
         window, so the channel only disconnects if every worker has
         stopped.*/
-        let (first, outputs) = from_workers_rx.recv()
-            .map_err(|_disconnected| ArchiveError::WorkerError(
-                "Worker pool finished but not all chunks were processed."
-                .to_string()
-            ))??;
+        let (first, outputs) =
+            from_workers_rx.recv().map_err(|_disconnected| {
+                ArchiveError::WorkerError(
+                    "Worker pool finished but not all chunks were processed."
+                        .to_string(),
+                )
+            })??;
 
         for (position, output) in (first..).zip(outputs) {
             /*The front slot is write_cursor's. Workers only return
             positions the coordinator queued, which are all in the window.*/
-            let slot = position.checked_sub(write_cursor)
+            let slot = position
+                .checked_sub(write_cursor)
                 .and_then(|index| window.get_mut(index))
                 .filter(|slot| matches!(slot, Slot::Pending(_)))
-                .ok_or_else(|| ArchiveError::WorkerError(format!(
-                    "a worker returned chunk {position}, which wasn't \
+                .ok_or_else(|| {
+                    ArchiveError::WorkerError(format!(
+                        "a worker returned chunk {position}, which wasn't \
                     waiting for a worker"
-                )))?;
+                    ))
+                })?;
             if let Slot::Pending(counted) = *slot {
                 held = held.saturating_sub(counted);
             }
@@ -966,7 +981,16 @@ where
 impl<'a, E, H, R, W> ArchiveBuilder<'a, E, H, R, W>
 where
     E: std::error::Error + IsCancelled + Send + Sync + 'static,
-    H: Copy + Debug + Encode + Eq + Hash + Serialize + Send + Sync + 'static + Display
+    H: Copy
+        + Debug
+        + Encode
+        + Eq
+        + Hash
+        + Serialize
+        + Send
+        + Sync
+        + 'static
+        + Display
         + Ord,
     R: Fn(&[H]) -> Result<Vec<Vec<u8>>, E>,
     W: FnMut(&[u8]) -> Result<(), E>,
@@ -1050,7 +1074,10 @@ where
     /// with which zstd trainer.
     ///
     /// The default is [`DictionaryTraining::Fast`].
-    pub fn dictionary_training(&mut self, training: DictionaryTraining) -> &mut Self {
+    pub fn dictionary_training(
+        &mut self,
+        training: DictionaryTraining,
+    ) -> &mut Self {
         self.dictionary_training = training;
         self
     }
@@ -1114,7 +1141,7 @@ where
             worker_threads,
             dictionary_training,
             progress_callback,
-            _error_type
+            _error_type,
         } = self;
 
         /*Borrowed or owned, the build only reads the hashes, so borrow them
@@ -1139,7 +1166,7 @@ where
             sorted_hashes,
             total_size,
             sample_limit,
-            &get_chunk_data
+            &get_chunk_data,
         )?;
 
         /*Make dictionary from sorted data. No samples means the size is
@@ -1159,15 +1186,18 @@ where
                 &sample_sizes,
                 dictionary_size,
                 worker_threads,
-                compression_level
-            ).ok()
+                compression_level,
+            )
+            .ok()
         } else {
             zstd::dict::from_continuous(
                 &samples_for_dict,
                 &sample_sizes,
                 dictionary_size, //Dictionary size in bytes
-            ).ok()
-        }.unwrap_or_default();
+            )
+            .ok()
+        }
+        .unwrap_or_default();
 
         //Samples are no longer needed.
         drop(samples_for_dict);
@@ -1185,9 +1215,7 @@ where
         };
 
         report_progress(Progress::Compressing {
-            total_chunks: (
-                sorted_hashes.len() as u64
-            )
+            total_chunks: (sorted_hashes.len() as u64),
         });
 
         let chunk_index = compress_chunks(
@@ -1196,7 +1224,7 @@ where
             sorted_hashes,
             compression_level,
             &get_chunk_data,
-            write_chunk_data_cb
+            write_chunk_data_cb,
         )?;
 
         report_progress(Progress::Finalizing);
@@ -1210,7 +1238,7 @@ where
             dictionary,
             dictionary_size,
             enc_chunk_index,
-            enc_chunk_index_size
+            enc_chunk_index_size,
         })
     }
 }
@@ -1285,8 +1313,11 @@ pub fn decompress_chunk_checked<H: Hashable>(
     expected: H,
     len: usize,
 ) -> Result<Vec<u8>, SpriteShrinkError> {
-    ChunkDecompressor::new(dictionary)?
-        .decompress_checked(comp_chunk_data, expected, len)
+    ChunkDecompressor::new(dictionary)?.decompress_checked(
+        comp_chunk_data,
+        expected,
+        len,
+    )
 }
 
 /// The largest zstd window a chunk may use, as a power of two: enough for
@@ -1324,7 +1355,9 @@ impl Debug for ChunkDecompressor {
 /// A zstd error code as an `io::Error`, as the `zstd` crate's own readers
 /// report it.
 fn zstd_error(code: usize) -> ArchiveError {
-    ArchiveError::Decompression(io::Error::other(zstd::zstd_safe::get_error_name(code)))
+    ArchiveError::Decompression(io::Error::other(
+        zstd::zstd_safe::get_error_name(code),
+    ))
 }
 
 impl ChunkDecompressor {
@@ -1385,9 +1418,13 @@ impl ChunkDecompressor {
 
         /*Read one byte more than allowed, so output past `max_len` is seen
         without decoding the rest of it.*/
-        let limit = u64::try_from(max_len).map_or(u64::MAX, |len| len.saturating_add(1));
-        let mut decompressed_chunk_data = Vec::with_capacity(capacity.min(MAX_CHUNK_LEN));
-        decoder.take(limit).read_to_end(&mut decompressed_chunk_data)
+        let limit = u64::try_from(max_len)
+            .map_or(u64::MAX, |len| len.saturating_add(1));
+        let mut decompressed_chunk_data =
+            Vec::with_capacity(capacity.min(MAX_CHUNK_LEN));
+        decoder
+            .take(limit)
+            .read_to_end(&mut decompressed_chunk_data)
             .map_err(ArchiveError::Decompression)?;
 
         if decompressed_chunk_data.len() > max_len {
@@ -1495,7 +1532,9 @@ mod tests {
     /// instead.
     fn io_error(result: Result<Vec<u8>, SpriteShrinkError>) -> io::Error {
         match result {
-            Err(SpriteShrinkError::Archive(ArchiveError::Decompression(e))) => e,
+            Err(SpriteShrinkError::Archive(ArchiveError::Decompression(e))) => {
+                e
+            }
             other => panic!("expected a decompression error, got {other:?}"),
         }
     }
@@ -1546,8 +1585,7 @@ mod tests {
     fn levels_outside_zstds_range_are_clamped() {
         let payload = tiled_bytes(0x5EED_0D1C, 2000);
         for level in [i32::MIN, 23, i32::MAX] {
-            let compressed =
-                compress(&payload, dictionary(), level).unwrap();
+            let compressed = compress(&payload, dictionary(), level).unwrap();
             assert_eq!(
                 decompress_chunk(&compressed, dictionary(), payload.len())
                     .unwrap(),
@@ -1569,7 +1607,8 @@ mod tests {
 
         // The frame records the dictionary's ID, so zstd notices.
         for dict in [&other[..], &[]] {
-            let e = io_error(decompress_chunk(&compressed, dict, payload.len()));
+            let e =
+                io_error(decompress_chunk(&compressed, dict, payload.len()));
             assert_eq!(e.to_string(), "Dictionary mismatch");
         }
     }
@@ -1592,8 +1631,11 @@ mod tests {
         let (payload, mut compressed) = compressed_payload();
         compressed.extend_from_slice(b"junk");
 
-        let e =
-            io_error(decompress_chunk(&compressed, dictionary(), payload.len()));
+        let e = io_error(decompress_chunk(
+            &compressed,
+            dictionary(),
+            payload.len(),
+        ));
         assert_eq!(e.to_string(), "Unknown frame descriptor");
     }
 
@@ -1612,15 +1654,25 @@ mod tests {
         let (payload, compressed) = compressed_payload();
         let key = u64::from_bytes_with_seed(&payload);
         assert_eq!(
-            decompress_chunk_checked(&compressed, dictionary(), key, payload.len())
-                .unwrap(),
+            decompress_chunk_checked(
+                &compressed,
+                dictionary(),
+                key,
+                payload.len()
+            )
+            .unwrap(),
             payload
         );
 
         let key = u128::from_bytes_with_seed(&payload);
         assert_eq!(
-            decompress_chunk_checked(&compressed, dictionary(), key, payload.len())
-                .unwrap(),
+            decompress_chunk_checked(
+                &compressed,
+                dictionary(),
+                key,
+                payload.len()
+            )
+            .unwrap(),
             payload
         );
     }
@@ -1629,8 +1681,12 @@ mod tests {
     fn a_checked_chunk_fails_under_the_wrong_key() {
         let (payload, compressed) = compressed_payload();
         let key = u64::from_bytes_with_seed(&payload) ^ 1;
-        let result =
-            decompress_chunk_checked(&compressed, dictionary(), key, payload.len());
+        let result = decompress_chunk_checked(
+            &compressed,
+            dictionary(),
+            key,
+            payload.len(),
+        );
         assert!(is_hash_mismatch(&result), "{result:?}");
     }
 
@@ -1668,8 +1724,12 @@ mod tests {
         let (payload, compressed) = compressed_payload();
         let key = u64::from_bytes_with_seed(&payload);
         let doubled = [compressed.as_slice(), &compressed].concat();
-        let result =
-            decompress_chunk_checked(&doubled, dictionary(), key, payload.len());
+        let result = decompress_chunk_checked(
+            &doubled,
+            dictionary(),
+            key,
+            payload.len(),
+        );
         assert!(
             matches!(
                 result,
@@ -1686,7 +1746,8 @@ mod tests {
         let (payload, compressed) = compressed_payload();
         let key = u64::from_bytes_with_seed(&payload);
         let len = payload.len() + 1;
-        let result = decompress_chunk_checked(&compressed, dictionary(), key, len);
+        let result =
+            decompress_chunk_checked(&compressed, dictionary(), key, len);
         assert!(
             matches!(
                 result,
@@ -1748,13 +1809,16 @@ mod tests {
         ];
         for (failing, len) in failures {
             assert_eq!(
-                decompressor.decompress_checked(&compressed, key, payload.len())
+                decompressor
+                    .decompress_checked(&compressed, key, payload.len())
                     .unwrap(),
                 payload
             );
             decompressor.decompress(failing, len).unwrap_err();
             assert_eq!(
-                decompressor.decompress(&other_compressed, other.len()).unwrap(),
+                decompressor
+                    .decompress(&other_compressed, other.len())
+                    .unwrap(),
                 other
             );
         }
@@ -1960,7 +2024,8 @@ mod tests {
             assert_eq!(hash, expected_hash);
             assert_eq!(location.offset, offset, "chunk {hash}");
             offset += u64::from(location.compressed_length);
-            let reversed: Vec<u8> = chunks[hash].iter().rev().copied().collect();
+            let reversed: Vec<u8> =
+                chunks[hash].iter().rev().copied().collect();
             assert_eq!(compressed, &reversed, "chunk {hash}");
         }
     }
@@ -1999,18 +2064,16 @@ mod tests {
     fn a_compressor_error_keeps_its_message() {
         let (hashes, chunks) = chunk_store(50);
         // Fails on the one chunk that is 230 bytes long.
-        let (result, _written) = compress_with_custom(
-            2,
-            hashes,
-            chunks,
-            || Ok(|data: &[u8]| {
-                if data.len() == 230 {
-                    Err(io::Error::other("block 30 is malformed"))
-                } else {
-                    Ok(data.to_vec())
-                }
-            }),
-        );
+        let (result, _written) =
+            compress_with_custom(2, hashes, chunks, || {
+                Ok(|data: &[u8]| {
+                    if data.len() == 230 {
+                        Err(io::Error::other("block 30 is malformed"))
+                    } else {
+                        Ok(data.to_vec())
+                    }
+                })
+            });
 
         assert!(
             matches!(
@@ -2025,11 +2088,10 @@ mod tests {
 
     #[test]
     fn no_chunks_compress_to_nothing() {
-        let (result, written) = compress_with(
-            2,
-            Vec::new(),
-            |_: &[u64]| -> ReadResult { panic!("nothing should be read") },
-        );
+        let (result, written) =
+            compress_with(2, Vec::new(), |_: &[u64]| -> ReadResult {
+                panic!("nothing should be read")
+            });
         assert_eq!(result.unwrap().len(), 0);
         assert_eq!(written.len(), 0);
     }
@@ -2087,19 +2149,20 @@ mod tests {
             };
             assert_eq!(
                 message,
-                format!("the read callback returned {returned} chunks for \
-                         {asked} hashes")
+                format!(
+                    "the read callback returned {returned} chunks for \
+                         {asked} hashes"
+                )
             );
         }
     }
 
     #[test]
     fn read_errors_stop_compression() {
-        let (result, written) = compress_with(
-            4,
-            (0..100).collect(),
-            |_: &[u64]| -> ReadResult { Err(SpriteShrinkError::Cancelled) },
-        );
+        let (result, written) =
+            compress_with(4, (0..100).collect(), |_: &[u64]| -> ReadResult {
+                Err(SpriteShrinkError::Cancelled)
+            });
         assert!(matches!(result, Err(ArchiveError::Cancelled)), "{result:?}");
         assert_eq!(written.len(), 0);
 
@@ -2165,9 +2228,7 @@ mod tests {
                 &corrupt,
                 &[0u64, 1, 2],
                 3,
-                |_: &[u64]| -> ReadResult {
-                    panic!("nothing should be read")
-                },
+                |_: &[u64]| -> ReadResult { panic!("nothing should be read") },
                 |_: &[u8]| -> Result<(), SpriteShrinkError> {
                     panic!("nothing should be written")
                 },
@@ -2255,9 +2316,13 @@ mod tests {
                 19,
                 |requested: &[u64]| -> ReadResult {
                     read.set(read.get() + requested.len());
-                    max_read_ahead
-                        .set(max_read_ahead.get().max(read.get() - written.get()));
-                    Ok(requested.iter().map(|hash| chunks[hash].clone()).collect())
+                    max_read_ahead.set(
+                        max_read_ahead.get().max(read.get() - written.get()),
+                    );
+                    Ok(requested
+                        .iter()
+                        .map(|hash| chunks[hash].clone())
+                        .collect())
                 },
                 |_: &[u8]| -> Result<(), SpriteShrinkError> {
                     written.set(written.get() + 1);
@@ -2282,10 +2347,15 @@ mod tests {
 
         // Known sizes: as many as fit beside what the window holds.
         assert_eq!(batch_len(&[MIB; 600], known, 0, 0, true), 64);
-        assert_eq!(batch_len(&[MIB; 600], known, 0, budget - 3 * MIB, false), 3);
+        assert_eq!(
+            batch_len(&[MIB; 600], known, 0, budget - 3 * MIB, false),
+            3
+        );
         // Small items: the batch limit, not the budget.
-        assert_eq!(batch_len(&[2048; 600], known, 0, 0, true),
-            PREFETCH_HIGH_THRESHOLD);
+        assert_eq!(
+            batch_len(&[2048; 600], known, 0, 0, true),
+            PREFETCH_HIGH_THRESHOLD
+        );
         // An item over the budget is read alone, and only into an empty
         // window.
         assert_eq!(batch_len(&[budget + 1; 2], known, 0, 0, true), 1);
@@ -2374,8 +2444,8 @@ mod tests {
         metas.push(metas[3]);
         locations.push(locations[3]);
         expected.extend_from_within(
-            usize::try_from(metas[3].offset).unwrap()..
-                usize::try_from(metas[4].offset).unwrap(),
+            usize::try_from(metas[3].offset).unwrap()
+                ..usize::try_from(metas[4].offset).unwrap(),
         );
 
         for workers in [1, 4] {
@@ -2400,10 +2470,10 @@ mod tests {
             matches!(
                 result,
                 Err(SpriteShrinkError::Archive(
-                        ArchiveError::Decompression(_)
+                    ArchiveError::Decompression(_)
                         | ArchiveError::ChunkHashMismatch { .. }
                         | ArchiveError::ChunkTooShort { .. }
-                    ))
+                ))
             ),
             "{result:?}"
         );
@@ -2425,7 +2495,10 @@ mod tests {
                 panic!("nothing should be written")
             },
         );
-        assert!(matches!(result, Err(SpriteShrinkError::Cancelled)), "{result:?}");
+        assert!(
+            matches!(result, Err(SpriteShrinkError::Cancelled)),
+            "{result:?}"
+        );
     }
 
     #[test]
@@ -2534,11 +2607,8 @@ mod tests {
             result.enc_chunk_index.len() as u64
         );
 
-        let blob: Vec<u8> = built
-            .writes
-            .iter()
-            .flat_map(|data| data.iter().copied())
-            .collect();
+        let blob: Vec<u8> =
+            built.writes.iter().flat_map(|data| data.iter().copied()).collect();
         let index =
             parse_file_chunk_index::<u64>(&result.enc_chunk_index).unwrap();
         assert_eq!(index.len(), chunks.len());
@@ -2560,8 +2630,12 @@ mod tests {
     #[test]
     fn build_round_trips_every_chunk_through_the_chunk_index() {
         let (hashes, chunks, total_size) = builder_input(300);
-        let built =
-            build_with(&hashes, total_size, read_from(chunks.clone()), DictionaryTraining::Fast);
+        let built = build_with(
+            &hashes,
+            total_size,
+            read_from(chunks.clone()),
+            DictionaryTraining::Fast,
+        );
 
         assert_round_trips(&built, &chunks);
         // The input has enough distinct data to train on.
@@ -2571,8 +2645,12 @@ mod tests {
     #[test]
     fn an_optimized_dictionary_also_round_trips() {
         let (hashes, chunks, total_size) = builder_input(300);
-        let built =
-            build_with(&hashes, total_size, read_from(chunks.clone()), DictionaryTraining::Optimize);
+        let built = build_with(
+            &hashes,
+            total_size,
+            read_from(chunks.clone()),
+            DictionaryTraining::Optimize,
+        );
 
         assert_round_trips(&built, &chunks);
         assert_ne!(built.result.unwrap().dictionary.len(), 0);
@@ -2603,7 +2681,8 @@ mod tests {
             },
         );
         builder.dictionary_size(0).worker_threads(4);
-        let built = Built { result: builder.build(), writes, progress: Vec::new() };
+        let built =
+            Built { result: builder.build(), writes, progress: Vec::new() };
 
         assert_round_trips(&built, &chunks);
         assert_eq!(built.result.unwrap().dictionary_size, 0);
@@ -2616,8 +2695,12 @@ mod tests {
         // There used to be one more, empty write at the end, flagged as a
         // flush.
         let (hashes, chunks, total_size) = builder_input(300);
-        let built =
-            build_with(&hashes, total_size, read_from(chunks), DictionaryTraining::Fast);
+        let built = build_with(
+            &hashes,
+            total_size,
+            read_from(chunks),
+            DictionaryTraining::Fast,
+        );
         built.result.unwrap();
 
         assert_eq!(built.writes.len(), hashes.len());
@@ -2627,8 +2710,12 @@ mod tests {
     #[test]
     fn progress_is_reported_in_order_with_one_report_per_chunk() {
         let (hashes, chunks, total_size) = builder_input(300);
-        let built =
-            build_with(&hashes, total_size, read_from(chunks), DictionaryTraining::Fast);
+        let built = build_with(
+            &hashes,
+            total_size,
+            read_from(chunks),
+            DictionaryTraining::Fast,
+        );
         built.result.unwrap();
 
         let mut expected = vec![

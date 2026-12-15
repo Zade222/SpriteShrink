@@ -1,5 +1,5 @@
 use crate::lib_structs::{
-    CueFile, CueSheet, DiscManifest, DiscTrack, MsfTime, Track, TrackIndex
+    CueFile, CueSheet, DiscManifest, DiscTrack, MsfTime, Track, TrackIndex,
 };
 
 /// Writes the CUE sheet for a disc extracted to the single file
@@ -18,13 +18,18 @@ use crate::lib_structs::{
 /// [`parse_ssmd_prefix`](crate::parse_ssmd_prefix) returns does: with none,
 /// the sheet has no tracks.
 #[must_use]
-pub fn generate_cue_string<H>(manifest: &DiscManifest<H>, bin_filename: &str) -> String {
+pub fn generate_cue_string<H>(
+    manifest: &DiscManifest<H>,
+    bin_filename: &str,
+) -> String {
     debug_assert!(!manifest.files.is_empty(), "the manifest lists no files");
     let mut tracks = Vec::new();
     //Where each file starts in the joined file.
     let mut file_start: u32 = 0;
     for file in &manifest.files {
-        tracks.extend(file.tracks.iter().map(|track| sheet_track(track, file_start)));
+        tracks.extend(
+            file.tracks.iter().map(|track| sheet_track(track, file_start)),
+        );
         file_start = file_start.saturating_add(file.sector_count);
     }
     let sheet = CueSheet {
@@ -46,10 +51,14 @@ pub fn generate_split_cue_string<H>(manifest: &DiscManifest<H>) -> String {
     debug_assert!(!manifest.files.is_empty(), "the manifest lists no files");
     let sheet = CueSheet {
         source_filename: String::new(),
-        files: manifest.files.iter()
+        files: manifest
+            .files
+            .iter()
             .map(|file| CueFile {
                 name: file.name.clone(),
-                tracks: file.tracks.iter()
+                tracks: file
+                    .tracks
+                    .iter()
                     .map(|track| sheet_track(track, 0))
                     .collect(),
             })
@@ -63,11 +72,13 @@ fn sheet_track(track: &DiscTrack, offset: u32) -> Track {
     Track {
         number: track.number,
         track_type: track.track_type,
-        indices: track.indices.iter()
+        indices: track
+            .indices
+            .iter()
             .map(|index| TrackIndex {
                 number: index.number,
                 position: MsfTime::from_total_frames(
-                    offset.saturating_add(index.sector)
+                    offset.saturating_add(index.sector),
                 ),
             })
             .collect(),
@@ -89,9 +100,10 @@ mod tests {
 
     use super::*;
 
-    fn manifest(files: Vec<DiscFile>, runs: &[(u32, SectorType)])
-        -> DiscManifest<u64>
-    {
+    fn manifest(
+        files: Vec<DiscFile>,
+        runs: &[(u32, SectorType)],
+    ) -> DiscManifest<u64> {
         DiscManifest {
             files,
             lba_map: Vec::new(),
@@ -114,8 +126,7 @@ mod tests {
     ) -> (CueSheet, String) {
         let sheet = parse_cue("game.cue", content).unwrap();
         let files = disc_files(&sheet, file_sectors).unwrap();
-        let generated =
-            generate_cue_string(&manifest(files, runs), "game.bin");
+        let generated = generate_cue_string(&manifest(files, runs), "game.bin");
         (sheet, lf_lines(&generated))
     }
 
@@ -143,14 +154,18 @@ mod tests {
 
     #[test]
     fn a_layout_is_printed_for_the_joined_file() {
-        let (_, generated) = from_layout("\
+        let (_, generated) = from_layout(
+            "\
 FILE \"disc.bin\" BINARY
   TRACK 01 MODE2/2352
     INDEX 01 00:00:00
   TRACK 02 AUDIO
     INDEX 00 00:40:00
     INDEX 01 00:42:00
-", &[6000], &[]);
+",
+            &[6000],
+            &[],
+        );
         assert_eq!(
             generated,
             "FILE \"game.bin\" BINARY\n\
@@ -166,7 +181,8 @@ FILE \"disc.bin\" BINARY
     fn gaps_and_gdrom_areas_are_printed_for_the_joined_file() {
         // The gaps add no sectors to the files; track 3 starts after
         // 300 + 450 sectors (00:10:00).
-        let (_, generated) = from_layout("\
+        let (_, generated) = from_layout(
+            "\
 REM SINGLE-DENSITY AREA
 FILE \"t1.bin\" BINARY
   TRACK 01 MODE1/2352
@@ -180,7 +196,10 @@ REM HIGH-DENSITY AREA
 FILE \"t3.bin\" BINARY
   TRACK 03 MODE1/2352
     INDEX 01 00:00:00
-", &[300, 450, 300], &[]);
+",
+            &[300, 450, 300],
+            &[],
+        );
         assert_eq!(
             generated,
             "REM SINGLE-DENSITY AREA\n\
@@ -200,7 +219,8 @@ FILE \"t3.bin\" BINARY
     #[test]
     fn each_file_s_indices_move_to_where_the_file_starts() {
         // Track 2's file starts after track 1's 3000 sectors (00:40:00).
-        let (_, generated) = from_layout("\
+        let (_, generated) = from_layout(
+            "\
 FILE \"game (Track 1).bin\" BINARY
   TRACK 01 MODE1/2352
     INDEX 01 00:00:00
@@ -208,38 +228,57 @@ FILE \"game (Track 2).bin\" BINARY
   TRACK 02 AUDIO
     INDEX 00 00:00:00
     INDEX 01 00:02:00
-", &[3000, 4500], &[]);
-        assert_same_sheet(&generated, "\
+",
+            &[3000, 4500],
+            &[],
+        );
+        assert_same_sheet(
+            &generated,
+            "\
 FILE \"game.bin\" BINARY
   TRACK 01 MODE1/2352
     INDEX 01 00:00:00
   TRACK 02 AUDIO
     INDEX 00 00:40:00
     INDEX 01 00:42:00
-");
+",
+        );
     }
 
     #[test]
     fn the_layout_keeps_each_file_s_name_and_length() {
-        let sheet = parse_cue("game.cue", "\
+        let sheet = parse_cue(
+            "game.cue",
+            "\
 FILE \"a.bin\" BINARY
   TRACK 01 MODE1/2352
     INDEX 01 00:00:00
 FILE \"b.bin\" BINARY
   TRACK 02 AUDIO
     INDEX 01 00:02:00
-").unwrap();
+",
+        )
+        .unwrap();
         let files = disc_files(&sheet, &[3000, 4500]).unwrap();
-        let summary: Vec<(&str, u32, Vec<u32>)> = files.iter()
-            .map(|file| (
-                file.name.as_str(),
-                file.sector_count,
-                file.tracks.iter()
-                    .flat_map(|track| track.indices.iter().map(|i| i.sector))
-                    .collect(),
-            ))
+        let summary: Vec<(&str, u32, Vec<u32>)> = files
+            .iter()
+            .map(|file| {
+                (
+                    file.name.as_str(),
+                    file.sector_count,
+                    file.tracks
+                        .iter()
+                        .flat_map(|track| {
+                            track.indices.iter().map(|i| i.sector)
+                        })
+                        .collect(),
+                )
+            })
             .collect();
-        assert_eq!(summary, [("a.bin", 3000, vec![0]), ("b.bin", 4500, vec![150])]);
+        assert_eq!(
+            summary,
+            [("a.bin", 3000, vec![0]), ("b.bin", 4500, vec![150])]
+        );
     }
 
     #[test]
@@ -258,10 +297,9 @@ FILE \"t3.bin\" BINARY
   TRACK 03 MODE1/2352
     INDEX 01 00:00:00
 ";
-        for (source, file_sectors) in [
-            (GDROM, &[300, 450, 300][..]),
-            (TWO_SESSIONS, &[300, 450]),
-        ] {
+        for (source, file_sectors) in
+            [(GDROM, &[300, 450, 300][..]), (TWO_SESSIONS, &[300, 450])]
+        {
             let (sheet, _) = from_layout(source, file_sectors, &[]);
             let files = disc_files(&sheet, file_sectors).unwrap();
             let split = generate_split_cue_string(&manifest(files, &[]));
@@ -330,24 +368,32 @@ FILE \"game.bin\" BINARY
     fn a_data_pregap_split_by_analysis_is_still_one_pregap() {
         // The analyzer types each pregap sector on its own, so one damaged
         // sector splits the pregap into runs.
-        let (_, generated) = from_layout(DATA_PREGAP, &[5650], &[
-            (4500, SectorType::Mode1),
-            (100, SectorType::PregapMode2),
-            (1, SectorType::PregapMode2Exception),
-            (49, SectorType::PregapMode2),
-            (1000, SectorType::Mode2Form1),
-        ]);
+        let (_, generated) = from_layout(
+            DATA_PREGAP,
+            &[5650],
+            &[
+                (4500, SectorType::Mode1),
+                (100, SectorType::PregapMode2),
+                (1, SectorType::PregapMode2Exception),
+                (49, SectorType::PregapMode2),
+                (1000, SectorType::Mode2Form1),
+            ],
+        );
         assert_same_sheet(&generated, DATA_PREGAP);
     }
 
     #[test]
     fn a_blank_data_pregap_keeps_its_index_00() {
         // An all-zero pregap sector is analyzed as zeroed data, not pregap.
-        let (_, generated) = from_layout(DATA_PREGAP, &[5650], &[
-            (4500, SectorType::Mode1),
-            (150, SectorType::ZeroedMode2Data),
-            (1000, SectorType::Mode2Form1),
-        ]);
+        let (_, generated) = from_layout(
+            DATA_PREGAP,
+            &[5650],
+            &[
+                (4500, SectorType::Mode1),
+                (150, SectorType::ZeroedMode2Data),
+                (1000, SectorType::Mode2Form1),
+            ],
+        );
         assert_same_sheet(&generated, DATA_PREGAP);
     }
 
@@ -356,7 +402,9 @@ FILE \"game.bin\" BINARY
         let sheet = parse_cue("game.cue", DATA_PREGAP).unwrap();
         assert!(matches!(
             disc_files(&sheet, &[1, 2]),
-            Err(SpriteShrinkCDError::Mapper(MapperError::FileCountMismatch(2, 1)))
+            Err(SpriteShrinkCDError::Mapper(MapperError::FileCountMismatch(
+                2, 1
+            )))
         ));
     }
 }

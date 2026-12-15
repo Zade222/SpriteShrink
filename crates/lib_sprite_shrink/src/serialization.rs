@@ -14,9 +14,8 @@ use thiserror::Error;
 use crate::lib_error_handling::SpriteShrinkError;
 use crate::parsing::check_entry_name;
 use crate::lib_structs::{
-    ALGORITHM_ZSTD, SSMC_UID,
-    ChunkMap, CompressionResult, FileHeader,
-    FileManifestParent, SerializedData, SSMCFormatData, SSMCTocEntry
+    ALGORITHM_ZSTD, SSMC_UID, ChunkMap, CompressionResult, FileHeader,
+    FileManifestParent, SerializedData, SSMCFormatData, SSMCTocEntry,
 };
 
 #[derive(Error, Debug)]
@@ -66,14 +65,12 @@ where
         the file, whatever order the chunks arrived in.*/
         manifest.chunk_metadata.sort_by_key(|metadata| metadata.offset);
 
-        let uncomp_size = manifest.chunk_metadata.last().map_or(0, |chunk| {
-            chunk.offset + u64::from(chunk.length)
-        });
+        let uncomp_size = manifest
+            .chunk_metadata
+            .last()
+            .map_or(0, |chunk| chunk.offset + u64::from(chunk.length));
 
-        toc.push(SSMCTocEntry {
-            filename,
-            uncompressed_size: uncomp_size,
-        });
+        toc.push(SSMCTocEntry { filename, uncompressed_size: uncomp_size });
 
         manifests.push(manifest);
     }
@@ -139,10 +136,13 @@ where
         .map(|entry| {
             let score: u64 = hashes_of(entry)
                 .into_iter()
-                .map(|hash| u64::from(chunk_freq.get(&hash).copied().unwrap_or(0)))
+                .map(|hash| {
+                    u64::from(chunk_freq.get(&hash).copied().unwrap_or(0))
+                })
                 .sum();
             (entry, score)
-        }).collect();
+        })
+        .collect();
 
     /*Sorts the entries in descending order of the score: Reverse flips
     the key's ordering, so the highest score sorts first. The sort is
@@ -158,7 +158,9 @@ where
 
     'entries: for (entry, _score) in scored {
         for hash in hashes_of(entry) {
-            if let Some(count) = chunk_freq.get_mut(&hash) && *count != 0 {
+            if let Some(count) = chunk_freq.get_mut(&hash)
+                && *count != 0
+            {
                 *count = 0;
                 order.push(hash);
                 /*Every hash is listed; the entries left can only repeat
@@ -177,7 +179,10 @@ where
 /// the header, the encoded table of contents and manifests (`toc_len` and
 /// `manifest_len` bytes), and the format data.
 fn metadata_len(toc_len: usize, manifest_len: usize) -> usize {
-    size_of::<FileHeader>() + toc_len + size_of::<SSMCFormatData>() + manifest_len
+    size_of::<FileHeader>()
+        + toc_len
+        + size_of::<SSMCFormatData>()
+        + manifest_len
 }
 
 /// The bytes [`build_ssmc_prefix`] gives `toc` and `manifests`, before the
@@ -257,8 +262,9 @@ where
     );
 
     let mut prefix = Vec::with_capacity(
-        metadata_len(enc_toc.len(), enc_manifest.len()) +
-            comp.dictionary.len() + comp.enc_chunk_index.len()
+        metadata_len(enc_toc.len(), enc_manifest.len())
+            + comp.dictionary.len()
+            + comp.enc_chunk_index.len(),
     );
 
     prefix.extend_from_slice(&file_header.to_le_bytes());
@@ -290,10 +296,7 @@ mod tests {
                 meta
             })
             .collect();
-        FileManifestParent {
-            chunk_count: chunks.len() as u64,
-            chunk_metadata,
-        }
+        FileManifestParent { chunk_count: chunks.len() as u64, chunk_metadata }
     }
 
     /// The files' manifests, with their names.
@@ -323,12 +326,17 @@ mod tests {
         assert_eq!(names, ["a.bin", "b.bin", "c.bin"]);
 
         // Each TOC entry's manifest is the one at the same index.
-        for (entry, manifest) in data.archive_toc.iter().zip(&data.ser_file_manifest) {
+        for (entry, manifest) in
+            data.archive_toc.iter().zip(&data.ser_file_manifest)
+        {
             assert_eq!(
                 manifest.chunk_count,
-                manifests.iter()
+                manifests
+                    .iter()
                     .find(|(name, _)| *name == entry.filename)
-                    .unwrap().1.chunk_count,
+                    .unwrap()
+                    .1
+                    .chunk_count,
                 "{}",
                 entry.filename
             );
@@ -358,7 +366,10 @@ mod tests {
 
     #[test]
     fn an_empty_file_has_size_zero() {
-        let manifests = manifests(&[("empty.bin", manifest(&[])), ("a.bin", manifest(&[(1, 5)]))]);
+        let manifests = manifests(&[
+            ("empty.bin", manifest(&[])),
+            ("a.bin", manifest(&[(1, 5)])),
+        ]);
         let data = serialize_manifests(manifests.clone());
         assert_eq!(data.archive_toc[1].filename, "empty.bin");
         assert_eq!(data.archive_toc[1].uncompressed_size, 0);
@@ -403,7 +414,10 @@ mod tests {
         // overflowed: a panic in debug builds, and in release a score of 0
         // that put b.bin first.
         let zeros = vec![(1, 10); 1 << 16];
-        let manifests = manifests(&[("a.bin", manifest(&zeros)), ("b.bin", manifest(&[(2, 10)]))]);
+        let manifests = manifests(&[
+            ("a.bin", manifest(&zeros)),
+            ("b.bin", manifest(&[(2, 10)])),
+        ]);
         let data = serialize_manifests(manifests.clone());
 
         assert_eq!(data.sorted_hashes, [1, 2]);

@@ -104,8 +104,10 @@ pub(crate) enum FfiError {
     #[error("a host callback returned error code {0}")]
     Callback(i32),
 
-    #[error("the {length} bytes stored at offset {offset} run past the end \
-        of the archive")]
+    #[error(
+        "the {length} bytes stored at offset {offset} run past the end \
+        of the archive"
+    )]
     PastEnd { offset: u64, length: usize },
 
     #[error("the archive's index has no chunk with hash {0}")]
@@ -118,7 +120,9 @@ impl FfiError {
     pub(crate) fn check(code: i32) -> Result<(), Self> {
         match code {
             code if code == SsCallbackStatus::Ok as i32 => Ok(()),
-            code if code == SsCallbackStatus::Cancelled as i32 => Err(Self::Cancelled),
+            code if code == SsCallbackStatus::Cancelled as i32 => {
+                Err(Self::Cancelled)
+            }
             code => Err(Self::Callback(code)),
         }
     }
@@ -135,7 +139,9 @@ impl From<FfiError> for SsStatus {
         match err {
             FfiError::Cancelled => SsStatus::Cancelled,
             FfiError::Callback(_) => SsStatus::CallbackError,
-            FfiError::PastEnd { .. } | FfiError::MissingChunk(_) => SsStatus::DamagedData,
+            FfiError::PastEnd { .. } | FfiError::MissingChunk(_) => {
+                SsStatus::DamagedData
+            }
         }
     }
 }
@@ -195,7 +201,9 @@ impl From<ParsingError> for SsStatus {
             | ParsingError::TOCDecodeError(_) => SsStatus::InvalidArchive,
             ParsingError::InvalidEntryName { .. } => SsStatus::InvalidName,
             ParsingError::InvalidFileVersion(_) => SsStatus::UnsupportedVersion,
-            ParsingError::UnsupportedHashType(_) => SsStatus::UnsupportedHashType,
+            ParsingError::UnsupportedHashType(_) => {
+                SsStatus::UnsupportedHashType
+            }
         }
     }
 }
@@ -207,13 +215,19 @@ impl From<ProcessingError> for SsStatus {
             | ProcessingError::DictionaryError(_) => SsStatus::DictionaryFailed,
             ProcessingError::HashMismatchError(_)
             | ProcessingError::InputChanged(_)
-            | ProcessingError::VerificationError(_) => SsStatus::VerificationFailed,
+            | ProcessingError::VerificationError(_) => {
+                SsStatus::VerificationFailed
+            }
             ProcessingError::DuplicateInputName(_) => SsStatus::InvalidName,
             ProcessingError::InternalError(_)
             | ProcessingError::ThreadPanic(_) => SsStatus::InternalError,
             ProcessingError::SeekOutOfBounds(_) => SsStatus::ReadOutOfRange,
-            ProcessingError::InvalidWindowSize(_) => SsStatus::InvalidWindowSize,
-            ProcessingError::InvalidDictionarySize(_) => SsStatus::InvalidArgument,
+            ProcessingError::InvalidWindowSize(_) => {
+                SsStatus::InvalidWindowSize
+            }
+            ProcessingError::InvalidDictionarySize(_) => {
+                SsStatus::InvalidArgument
+            }
             ProcessingError::External(_) => SsStatus::CallbackError,
             ProcessingError::Cancelled => SsStatus::Cancelled,
         }
@@ -295,18 +309,52 @@ mod tests {
     #[test]
     fn each_parsing_error_maps_to_its_status() {
         assert_statuses(vec![
-            (ParsingError::InvalidHeader(String::new()).into(), SsStatus::InvalidArchive),
-            (ParsingError::ManifestDecodeError(String::new()).into(), SsStatus::InvalidArchive),
-            (ParsingError::ChunkTooLong { file: 1, length: 0 }.into(), SsStatus::InvalidArchive),
-            (ParsingError::InvalidManifest(String::new()).into(), SsStatus::InvalidArchive),
-            (ParsingError::SectionOutOfBounds(String::new()).into(), SsStatus::InvalidArchive),
-            (ParsingError::IndexDecodeError(String::new()).into(), SsStatus::InvalidArchive),
-            (ParsingError::TOCDecodeError(String::new()).into(), SsStatus::InvalidArchive),
-            (ParsingError::InvalidFormatData(String::new()).into(), SsStatus::InvalidArchive),
-            (ParsingError::InvalidFileVersion(0).into(), SsStatus::UnsupportedVersion),
-            (ParsingError::UnsupportedHashType(0).into(), SsStatus::UnsupportedHashType),
             (
-                ParsingError::InvalidEntryName { name: String::new(), reason: "" }.into(),
+                ParsingError::InvalidHeader(String::new()).into(),
+                SsStatus::InvalidArchive,
+            ),
+            (
+                ParsingError::ManifestDecodeError(String::new()).into(),
+                SsStatus::InvalidArchive,
+            ),
+            (
+                ParsingError::ChunkTooLong { file: 1, length: 0 }.into(),
+                SsStatus::InvalidArchive,
+            ),
+            (
+                ParsingError::InvalidManifest(String::new()).into(),
+                SsStatus::InvalidArchive,
+            ),
+            (
+                ParsingError::SectionOutOfBounds(String::new()).into(),
+                SsStatus::InvalidArchive,
+            ),
+            (
+                ParsingError::IndexDecodeError(String::new()).into(),
+                SsStatus::InvalidArchive,
+            ),
+            (
+                ParsingError::TOCDecodeError(String::new()).into(),
+                SsStatus::InvalidArchive,
+            ),
+            (
+                ParsingError::InvalidFormatData(String::new()).into(),
+                SsStatus::InvalidArchive,
+            ),
+            (
+                ParsingError::InvalidFileVersion(0).into(),
+                SsStatus::UnsupportedVersion,
+            ),
+            (
+                ParsingError::UnsupportedHashType(0).into(),
+                SsStatus::UnsupportedHashType,
+            ),
+            (
+                ParsingError::InvalidEntryName {
+                    name: String::new(),
+                    reason: "",
+                }
+                .into(),
                 SsStatus::InvalidName,
             ),
         ]);
@@ -315,28 +363,64 @@ mod tests {
     #[test]
     fn each_archive_error_maps_to_its_status() {
         assert_statuses(vec![
-            (ArchiveError::Dictionary(String::new()).into(), SsStatus::DictionaryFailed),
-            (ArchiveError::CompressionError(String::new()).into(), SsStatus::CompressionFailed),
-            (ArchiveError::ZstdError(String::new()).into(), SsStatus::CompressionFailed),
             (
-                ArchiveError::Decompression(io::Error::other("bad frame")).into(),
-                SsStatus::DamagedData,
+                ArchiveError::Dictionary(String::new()).into(),
+                SsStatus::DictionaryFailed,
             ),
             (
-                ArchiveError::ChunkHashMismatch { expected: String::new(), actual: String::new() }
+                ArchiveError::CompressionError(String::new()).into(),
+                SsStatus::CompressionFailed,
+            ),
+            (
+                ArchiveError::ZstdError(String::new()).into(),
+                SsStatus::CompressionFailed,
+            ),
+            (
+                ArchiveError::Decompression(io::Error::other("bad frame"))
                     .into(),
                 SsStatus::DamagedData,
             ),
-            (ArchiveError::ChunkTooShort { expected: 2, actual: 1 }.into(), SsStatus::DamagedData),
-            (ArchiveError::ChunkTooLong { limit: 1 }.into(), SsStatus::DamagedData),
-            (ArchiveError::Io(io::Error::other("no threads")).into(), SsStatus::InternalError),
-            (ArchiveError::ThreadPool(String::new()).into(), SsStatus::InternalError),
-            (ArchiveError::ManifestEncodeError(String::new()).into(), SsStatus::InternalError),
-            (ArchiveError::WorkerError(String::new()).into(), SsStatus::InternalError),
-            (ArchiveError::External(String::new()).into(), SsStatus::CallbackError),
             (
-                ArchiveError::ProcessingError(ProcessingError::HashMismatchError(String::new()))
-                    .into(),
+                ArchiveError::ChunkHashMismatch {
+                    expected: String::new(),
+                    actual: String::new(),
+                }
+                .into(),
+                SsStatus::DamagedData,
+            ),
+            (
+                ArchiveError::ChunkTooShort { expected: 2, actual: 1 }.into(),
+                SsStatus::DamagedData,
+            ),
+            (
+                ArchiveError::ChunkTooLong { limit: 1 }.into(),
+                SsStatus::DamagedData,
+            ),
+            (
+                ArchiveError::Io(io::Error::other("no threads")).into(),
+                SsStatus::InternalError,
+            ),
+            (
+                ArchiveError::ThreadPool(String::new()).into(),
+                SsStatus::InternalError,
+            ),
+            (
+                ArchiveError::ManifestEncodeError(String::new()).into(),
+                SsStatus::InternalError,
+            ),
+            (
+                ArchiveError::WorkerError(String::new()).into(),
+                SsStatus::InternalError,
+            ),
+            (
+                ArchiveError::External(String::new()).into(),
+                SsStatus::CallbackError,
+            ),
+            (
+                ArchiveError::ProcessingError(
+                    ProcessingError::HashMismatchError(String::new()),
+                )
+                .into(),
                 SsStatus::VerificationFailed,
             ),
         ]);
@@ -345,20 +429,59 @@ mod tests {
     #[test]
     fn each_other_error_maps_to_its_status() {
         assert_statuses(vec![
-            (ProcessingError::SampleGeneration(String::new()).into(), SsStatus::DictionaryFailed),
-            (ProcessingError::HashMismatchError(String::new()).into(), SsStatus::VerificationFailed),
-            (ProcessingError::VerificationError(String::new()).into(), SsStatus::VerificationFailed),
-            (ProcessingError::InternalError(String::new()).into(), SsStatus::InternalError),
-            (ProcessingError::ThreadPanic(String::new()).into(), SsStatus::InternalError),
-            (ProcessingError::SeekOutOfBounds(String::new()).into(), SsStatus::ReadOutOfRange),
-            (ProcessingError::InvalidWindowSize(0).into(), SsStatus::InvalidWindowSize),
-            (ProcessingError::InvalidDictionarySize(0).into(), SsStatus::InvalidArgument),
-            (ProcessingError::External(String::new()).into(), SsStatus::CallbackError),
-            (SerializationError::MissingChunk(String::new()).into(), SsStatus::InvalidArgument),
-            (SerializationError::ArchiveTooLarge(String::new()).into(), SsStatus::ArchiveTooLarge),
-            (SerializationError::External(String::new()).into(), SsStatus::CallbackError),
+            (
+                ProcessingError::SampleGeneration(String::new()).into(),
+                SsStatus::DictionaryFailed,
+            ),
+            (
+                ProcessingError::HashMismatchError(String::new()).into(),
+                SsStatus::VerificationFailed,
+            ),
+            (
+                ProcessingError::VerificationError(String::new()).into(),
+                SsStatus::VerificationFailed,
+            ),
+            (
+                ProcessingError::InternalError(String::new()).into(),
+                SsStatus::InternalError,
+            ),
+            (
+                ProcessingError::ThreadPanic(String::new()).into(),
+                SsStatus::InternalError,
+            ),
+            (
+                ProcessingError::SeekOutOfBounds(String::new()).into(),
+                SsStatus::ReadOutOfRange,
+            ),
+            (
+                ProcessingError::InvalidWindowSize(0).into(),
+                SsStatus::InvalidWindowSize,
+            ),
+            (
+                ProcessingError::InvalidDictionarySize(0).into(),
+                SsStatus::InvalidArgument,
+            ),
+            (
+                ProcessingError::External(String::new()).into(),
+                SsStatus::CallbackError,
+            ),
+            (
+                SerializationError::MissingChunk(String::new()).into(),
+                SsStatus::InvalidArgument,
+            ),
+            (
+                SerializationError::ArchiveTooLarge(String::new()).into(),
+                SsStatus::ArchiveTooLarge,
+            ),
+            (
+                SerializationError::External(String::new()).into(),
+                SsStatus::CallbackError,
+            ),
             (io::Error::other("no threads").into(), SsStatus::InternalError),
-            (SpriteShrinkError::External("host failed".into()), SsStatus::CallbackError),
+            (
+                SpriteShrinkError::External("host failed".into()),
+                SsStatus::CallbackError,
+            ),
         ]);
     }
 
@@ -369,7 +492,9 @@ mod tests {
             SpriteShrinkError::from(ArchiveError::Cancelled),
             SpriteShrinkError::from(ProcessingError::Cancelled),
             SpriteShrinkError::from(SerializationError::Cancelled),
-            SpriteShrinkError::from(ArchiveError::ProcessingError(ProcessingError::Cancelled)),
+            SpriteShrinkError::from(ArchiveError::ProcessingError(
+                ProcessingError::Cancelled,
+            )),
         ];
 
         for error in cancelled {
@@ -382,7 +507,9 @@ mod tests {
         FfiError::check(0).unwrap();
         assert!(matches!(FfiError::check(-2), Err(FfiError::Cancelled)));
         for code in [-1, 1, 42, i32::MIN] {
-            assert!(matches!(FfiError::check(code), Err(FfiError::Callback(c)) if c == code));
+            assert!(
+                matches!(FfiError::check(code), Err(FfiError::Callback(c)) if c == code)
+            );
         }
     }
 }

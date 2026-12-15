@@ -18,22 +18,17 @@ use std::{
 };
 use bitcode::Decode;
 use serde::{Deserialize, Serialize};
-use tracing::{
-    debug, info
-};
+use tracing::{debug, info};
 
 use sprite_shrink::{
-    SSMC_UID,
-    HashType,
-    CheckedManifest, ChunkLocation, FileHeader, FileManifestParent, Hashable,
-    ParsedSSMC, IsCancelled, SSAChunkMeta, SSMCTocEntry, SpriteShrinkError,
-    check_entry_name, decompress_chunks_with
+    SSMC_UID, HashType, CheckedManifest, ChunkLocation, FileHeader,
+    FileManifestParent, Hashable, ParsedSSMC, IsCancelled, SSAChunkMeta,
+    SSMCTocEntry, SpriteShrinkError, check_entry_name, decompress_chunks_with,
 };
 
 use sprite_shrink_cd::{
-    SSMD_UID,
-    DiscManifest, ParsedSSMD, SSMDTocEntry,
-    generate_cue_string, generate_split_cue_string, write_disc
+    SSMD_UID, DiscManifest, ParsedSSMD, SSMDTocEntry, generate_cue_string,
+    generate_split_cue_string, write_disc,
 };
 
 use crate::{
@@ -42,10 +37,8 @@ use crate::{
     error_handling::CliError,
     progress::{byte_bar, shows_progress},
     storage_io::{
-        ArchiveFile, ExistingFile,
-        check_free_space, has_extension, warn_about_leftover_temps,
-        write_split_via_temp,
-        write_via_temp
+        ArchiveFile, ExistingFile, check_free_space, has_extension,
+        warn_about_leftover_temps, write_split_via_temp, write_via_temp,
     },
 };
 
@@ -103,10 +96,7 @@ impl EntryPlan {
 /// `.cue` appended to any other name. The two never share a name.
 fn cue_name(bin_name: &str) -> String {
     if has_extension(Path::new(bin_name), "bin") {
-        Path::new(bin_name)
-            .with_extension("cue")
-            .to_string_lossy()
-            .into_owned()
+        Path::new(bin_name).with_extension("cue").to_string_lossy().into_owned()
     } else {
         format!("{bin_name}.cue")
     }
@@ -132,29 +122,36 @@ fn disc_parts<H>(
 ) -> Result<(Vec<(String, u64)>, bool), CliError> {
     let joined = || Ok((vec![(entry.filename.clone(), size)], false));
     let keeps_layout = manifest.keeps_layout();
-    let kind = if manifest.is_gdrom() { "GD-ROMs" } else { "discs with sessions" };
+    let kind =
+        if manifest.is_gdrom() { "GD-ROMs" } else { "discs with sessions" };
     if !split_bins && !keeps_layout {
         return joined();
     }
     if keeps_layout && !split_bins {
-        info!("{}: {kind} are extracted as their original files.", entry.filename);
+        info!(
+            "{}: {kind} are extracted as their original files.",
+            entry.filename
+        );
     }
 
     let mut parts = Vec::with_capacity(manifest.files.len());
     for file in &manifest.files {
-        check_entry_name(&file.name).map_err(|err| CliError::UnsplittableDisc {
-            disc: entry.filename.clone(),
-            reason: err.to_string(),
-            hint: if keeps_layout {
-                "GD-ROMs and discs with sessions are only extracted as \
+        check_entry_name(&file.name).map_err(|err| {
+            CliError::UnsplittableDisc {
+                disc: entry.filename.clone(),
+                reason: err.to_string(),
+                hint: if keeps_layout {
+                    "GD-ROMs and discs with sessions are only extracted as \
                 their original files."
-            } else {
-                "Extract it without --split-bins to get one BIN."
-            },
+                } else {
+                    "Extract it without --split-bins to get one BIN."
+                },
+            }
         })?;
         parts.push((file.name.clone(), u64::from(file.sector_count) * 2352));
     }
-    let total = parts.iter().fold(0_u64, |total, (_, len)| total.saturating_add(*len));
+    let total =
+        parts.iter().fold(0_u64, |total, (_, len)| total.saturating_add(*len));
     if total != size {
         return Err(CliError::DataIntegrity(format!(
             "{}'s files add up to {total} bytes, but the disc is {size}",
@@ -200,8 +197,7 @@ fn check_plan(
                 let clash = format!(
                     "entry {} writes {other_name:?} and entry {} writes \
                     {name:?}",
-                    other.number,
-                    plan.number
+                    other.number, plan.number
                 );
                 /*Two discs' original files can share names, such as
                 track01.bin, in a valid archive. Names in the table of
@@ -228,9 +224,8 @@ fn check_plan(
         }
     }
 
-    let total = plans
-        .iter()
-        .fold(0_u64, |total, plan| total.saturating_add(plan.size));
+    let total =
+        plans.iter().fold(0_u64, |total, plan| total.saturating_add(plan.size));
     println!("Extracting {} entries, {total} bytes.", plans.len());
     Ok(total)
 }
@@ -277,7 +272,10 @@ fn prepare_out_dir(
         return Err(CliError::InvalidOutputPath);
     }
     //Before anything is written, so a run that can't fit writes nothing.
-    check_free_space(out_dir, total.saturating_sub(replaced_bytes(out_dir, plans)))?;
+    check_free_space(
+        out_dir,
+        total.saturating_sub(replaced_bytes(out_dir, plans)),
+    )?;
     create_dir_all(out_dir)?;
     Ok(total)
 }
@@ -349,7 +347,7 @@ pub fn run_extraction(
             &header,
             rom_indices,
             args,
-            running
+            running,
         ),
         HashType::Xxh3_128 => dispatch_extraction::<u128>(
             file_path,
@@ -357,7 +355,7 @@ pub fn run_extraction(
             &header,
             rom_indices,
             args,
-            running
+            running,
         ),
     }
 }
@@ -371,14 +369,14 @@ fn dispatch_extraction<H>(
     running: &AtomicBool,
 ) -> Result<(), CliError>
 where
-    H: Hashable +
-        Display +
-        Eq +
-        Hash +
-        Ord +
-        Serialize +
-        for<'de> Deserialize<'de> +
-        for<'de> Decode<'de>,
+    H: Hashable
+        + Display
+        + Eq
+        + Hash
+        + Ord
+        + Serialize
+        + for<'de> Deserialize<'de>
+        + for<'de> Decode<'de>,
 {
     match header.format_id {
         SSMC_UID => {
@@ -391,9 +389,9 @@ where
                 rom_indices,
                 &prefix,
                 args,
-                running
+                running,
             )?;
-        },
+        }
         SSMD_UID => {
             //Read and parse all metadata before the audio and data blobs.
             let prefix = get_ssmd_prefix::<H>(file_path, header)?;
@@ -404,13 +402,10 @@ where
                 rom_indices,
                 prefix,
                 args,
-                running
+                running,
             )?;
-
         }
-        _ => {
-            return Err(CliError::InvalidFormatID(header.format_id))
-        }
+        _ => return Err(CliError::InvalidFormatID(header.format_id)),
     }
 
     Ok(())
@@ -428,13 +423,16 @@ pub(super) fn ssmc_entry<'a, H>(
     toc: &'a [SSMCTocEntry],
     index: usize,
 ) -> Result<(&'a FileManifestParent<H>, &'a SSMCTocEntry), CliError> {
-    manifests.get(index)
+    manifests
+        .get(index)
         .map(CheckedManifest::manifest)
         .zip(toc.get(index))
-        .ok_or_else(|| CliError::InvalidRomIndex(format!(
-            "ROM index {} is out of bounds.",
-            index + 1
-        )))
+        .ok_or_else(|| {
+            CliError::InvalidRomIndex(format!(
+                "ROM index {} is out of bounds.",
+                index + 1
+            ))
+        })
 }
 
 /// Decodes the file `fmp` describes from an SSMC archive and passes its
@@ -478,16 +476,23 @@ where
             return Err(keep(CliError::Cancelled));
         }
 
-        chunks.iter().map(|scm| {
-            let location = prefix.chunk_index.get(&scm.hash)
-                .ok_or_else(|| CliError::InternalError(format!(
-                    "Decompression failed: Missing chunk with hash {}",
-                    scm.hash
-                )))?;
+        chunks
+            .iter()
+            .map(|scm| {
+                let location =
+                    prefix.chunk_index.get(&scm.hash).ok_or_else(|| {
+                        CliError::InternalError(format!(
+                            "Decompression failed: Missing chunk with hash {}",
+                            scm.hash
+                        ))
+                    })?;
 
-            //The chunk index already holds absolute file offsets.
-            archive.read(location.offset, location.compressed_length as usize)
-        }).collect::<Result<_, _>>().map_err(keep)
+                //The chunk index already holds absolute file offsets.
+                archive
+                    .read(location.offset, location.compressed_length as usize)
+            })
+            .collect::<Result<_, _>>()
+            .map_err(keep)
     };
 
     let write_chunk = |data: &[u8]| {
@@ -503,7 +508,8 @@ where
         &fmp.chunk_metadata,
         read_chunks,
         write_chunk,
-    ).map_err(|e| callback_error.take().unwrap_or_else(|| CliError::from(e)))
+    )
+    .map_err(|e| callback_error.take().unwrap_or_else(|| CliError::from(e)))
 }
 
 /// Generic implementation of the file extraction process.
@@ -574,14 +580,14 @@ fn extract_ssmc_data<H>(
     running: &AtomicBool,
 ) -> Result<(), CliError>
 where
-    H: Hashable +
-        Display +
-        Eq +
-        Hash +
-        Ord +
-        Serialize +
-        for<'de> Deserialize<'de> +
-        for<'de> Decode<'de>,
+    H: Hashable
+        + Display
+        + Eq
+        + Hash
+        + Ord
+        + Serialize
+        + for<'de> Deserialize<'de>
+        + for<'de> Decode<'de>,
 {
     let ParsedSSMC { toc, manifests: file_manifest, .. } = prefix;
 
@@ -624,11 +630,18 @@ where
         partial file.*/
         let buffer_size = FILE_WRITE_BUFFER_SIZE;
         write_via_temp(&final_output_path, existing, buffer_size, |writer| {
-            decode_ssmc_file(&archive, prefix, fmp, worker_count, running, |data| {
-                writer.write_all(data)?;
-                bar.inc(data.len() as u64);
-                Ok(())
-            })
+            decode_ssmc_file(
+                &archive,
+                prefix,
+                fmp,
+                worker_count,
+                running,
+                |data| {
+                    writer.write_all(data)?;
+                    bar.inc(data.len() as u64);
+                    Ok(())
+                },
+            )
         })?;
 
         debug!("{} extracted successfully", entry.filename);
@@ -637,7 +650,6 @@ where
 
     Ok(())
 }
-
 
 /// Disc `index` (from 0) of an SSMD archive: its manifest and its table
 /// of contents entry.
@@ -660,13 +672,15 @@ pub(super) fn ssmd_entry<'a, H>(
 
 /// The bytes a disc rebuilds to, from its manifest's sector count.
 pub(super) fn disc_size<H>(manifest: &DiscManifest<H>) -> u64 {
-    let sectors = manifest.rle_sector_map.runs.iter().fold(0_u64, |total, run| {
-        total.saturating_add(run.0.into())
-    });
+    let sectors = manifest
+        .rle_sector_map
+        .runs
+        .iter()
+        .fold(0_u64, |total, run| total.saturating_add(run.0.into()));
     sectors.saturating_mul(2352)
 }
 
-fn extract_ssmd_data<H> (
+fn extract_ssmd_data<H>(
     file_path: &Path,
     out_dir: &Path,
     disc_indices: &[usize],
@@ -675,14 +689,14 @@ fn extract_ssmd_data<H> (
     running: &AtomicBool,
 ) -> Result<(), CliError>
 where
-    H: Hashable +
-        Display +
-        Eq +
-        Hash +
-        Ord +
-        Serialize +
-        for<'de> Deserialize<'de> +
-        for<'de> Decode<'de>,
+    H: Hashable
+        + Display
+        + Eq
+        + Hash
+        + Ord
+        + Serialize
+        + for<'de> Deserialize<'de>
+        + for<'de> Decode<'de>,
 {
     let ParsedSSMD {
         toc,
@@ -705,7 +719,8 @@ where
         let mut names: Vec<String> =
             parts.iter().map(|(name, _)| name.clone()).collect();
         names.push(cue_name(&entry.filename));
-        let mut plan = EntryPlan::new(index, names, size, entry.uncompressed_size)?;
+        let mut plan =
+            EntryPlan::new(index, names, size, entry.uncompressed_size)?;
         plan.split = split;
         plans.push(plan);
         layouts.push((parts, split));
@@ -715,16 +730,15 @@ where
     debug!("Opening archive...");
     let archive_file = ArchiveFile::open(file_path)?;
     let read_stored = |location: ChunkLocation| {
-        archive_file.read(
-            location.offset,
-            location.compressed_length as usize
-        )
+        archive_file.read(location.offset, location.compressed_length as usize)
     };
 
     let bar = byte_bar(shows_progress(args), total, "Extracting discs...");
 
     debug!("Beginning extraction loop...");
-    for ((&index, (parts, split)), plan) in disc_indices.iter().zip(layouts).zip(&plans) {
+    for ((&index, (parts, split)), plan) in
+        disc_indices.iter().zip(layouts).zip(&plans)
+    {
         let (dm, entry) = disc_entry(index)?;
         //Again for each disc, as the free space can change during the run.
         check_free_space(out_dir, plan.size)?;
@@ -779,7 +793,6 @@ where
     Ok(())
 }
 
-
 #[cfg(test)]
 mod tests {
     use tempfile::TempDir;
@@ -803,9 +816,13 @@ mod tests {
         std::fs::write(tmp.path().join("a.bin"), [0_u8; 10]).unwrap();
         std::fs::write(tmp.path().join("b.bin"), [0_u8; 7]).unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(tmp.path().join("a.bin"), tmp.path().join("link.bin"))
-            .unwrap();
-        let plans = [plan(1, &["a.bin", "new.bin"]), plan(2, &["b.bin", "link.bin"])];
+        std::os::unix::fs::symlink(
+            tmp.path().join("a.bin"),
+            tmp.path().join("link.bin"),
+        )
+        .unwrap();
+        let plans =
+            [plan(1, &["a.bin", "new.bin"]), plan(2, &["b.bin", "link.bin"])];
 
         // A symbolic link frees nothing; a new name has nothing to free.
         assert_eq!(replaced_bytes(tmp.path(), &plans), 17);
@@ -864,7 +881,10 @@ mod tests {
             &[plan(1, &["track01.bin"]), split],
             ExistingFile::Replace,
         );
-        assert!(matches!(&result, Err(CliError::ClashingDiscFiles(_))), "{result:?}");
+        assert!(
+            matches!(&result, Err(CliError::ClashingDiscFiles(_))),
+            "{result:?}"
+        );
 
         let distinct = [plan(1, &["a.bin"]), plan(2, &["b.bin", "b.cue"])];
         check_plan(tmp.path(), &distinct, ExistingFile::Refuse).unwrap();
@@ -881,7 +901,10 @@ mod tests {
         let Err(CliError::FilesExist(listed)) = &result else {
             panic!("{result:?}");
         };
-        assert!(listed.contains("a.bin") && listed.contains("b.cue"), "{listed}");
+        assert!(
+            listed.contains("a.bin") && listed.contains("b.cue"),
+            "{listed}"
+        );
         assert!(!listed.contains("b.bin"), "{listed}");
 
         check_plan(tmp.path(), &plans, ExistingFile::Replace).unwrap();

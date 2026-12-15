@@ -48,8 +48,13 @@ struct FileReader<'a, H> {
 }
 
 impl<'a, H: Hashable> FileReader<'a, H> {
-    fn new(parsed: &'a ParsedSSMC<H>, source: &'a Source, file: usize) -> Result<Self, SsStatus> {
-        let manifest = parsed.manifests.get(file).ok_or(SsStatus::FileOutOfRange)?;
+    fn new(
+        parsed: &'a ParsedSSMC<H>,
+        source: &'a Source,
+        file: usize,
+    ) -> Result<Self, SsStatus> {
+        let manifest =
+            parsed.manifests.get(file).ok_or(SsStatus::FileOutOfRange)?;
         Ok(Self {
             chunks: &manifest.manifest().chunk_metadata,
             size: manifest.size(),
@@ -76,7 +81,8 @@ impl<'a, H: Hashable> FileReader<'a, H> {
         let chunks = self.chunks;
         let holds = |index: usize| {
             chunks.get(index).is_some_and(|chunk| {
-                chunk.offset <= offset && offset < chunk.offset + u64::from(chunk.length)
+                chunk.offset <= offset
+                    && offset < chunk.offset + u64::from(chunk.length)
             })
         };
         /*A host reading in order starts where its last read ended, in the
@@ -87,7 +93,9 @@ impl<'a, H: Hashable> FileReader<'a, H> {
             self.last_chunk + 1
         } else {
             // The chunks lie end to end, so their ends only grow.
-            chunks.partition_point(|chunk| chunk.offset + u64::from(chunk.length) <= offset)
+            chunks.partition_point(|chunk| {
+                chunk.offset + u64::from(chunk.length) <= offset
+            })
         };
         let mut position = offset;
         let mut remaining = length;
@@ -98,7 +106,8 @@ impl<'a, H: Hashable> FileReader<'a, H> {
             self.last_chunk = index;
             let data = self.chunk(chunk)?;
             // `position` is in this chunk, so the skip is below its length.
-            let skip = usize::try_from(position - chunk.offset).unwrap_or(usize::MAX);
+            let skip =
+                usize::try_from(position - chunk.offset).unwrap_or(usize::MAX);
             let available = data.get(skip..).ok_or(SsStatus::DamagedData)?;
             let (now, _) = available.split_at(available.len().min(remaining));
             put(now);
@@ -113,18 +122,22 @@ impl<'a, H: Hashable> FileReader<'a, H> {
     fn chunk(&mut self, chunk: &SSAChunkMeta<H>) -> Result<&[u8], SsStatus> {
         /*The chunk read last is the likeliest, and it's at the back. A hit
         moves to the back, so the chunk evicted is the least recently used.*/
-        let cached = self.cache.iter()
-            .rposition(|(hash, len, _)| *hash == chunk.hash && *len == chunk.length);
+        let cached = self.cache.iter().rposition(|(hash, len, _)| {
+            *hash == chunk.hash && *len == chunk.length
+        });
         if let Some(cached) = cached {
             if let Some(hit) = self.cache.remove(cached) {
                 self.cache.push_back(hit);
             }
-            return self.cache.back()
+            return self
+                .cache
+                .back()
                 .map(|(_, _, data)| data.as_slice())
                 .ok_or(SsStatus::InternalError);
         }
 
-        let location = self.chunk_index.get(&chunk.hash).ok_or(SsStatus::DamagedData)?;
+        let location =
+            self.chunk_index.get(&chunk.hash).ok_or(SsStatus::DamagedData)?;
         // The chunk index holds absolute archive offsets.
         let source = self.source;
         let compressed = source.read_into(
@@ -134,9 +147,15 @@ impl<'a, H: Hashable> FileReader<'a, H> {
         )?;
         let decompressor = match &mut self.decompressor {
             Some(decompressor) => decompressor,
-            empty @ None => empty.insert(ChunkDecompressor::new(self.dictionary)?),
+            empty @ None => {
+                empty.insert(ChunkDecompressor::new(self.dictionary)?)
+            }
         };
-        let data = decompressor.decompress_checked(compressed, chunk.hash, chunk.length as usize)?;
+        let data = decompressor.decompress_checked(
+            compressed,
+            chunk.hash,
+            chunk.length as usize,
+        )?;
 
         while self.cache.len() >= CACHED_CHUNKS
             || (self.cache.len() >= MIN_CACHED_CHUNKS
@@ -219,8 +238,12 @@ pub unsafe extern "C" fn ssmc_file_reader_open(
         return SsStatus::NullArgument;
     };
     let reader = match &archive.parsed {
-        Parsed::U64(parsed) => FileReader::new(parsed, &archive.source, file).map(Reader::U64),
-        Parsed::U128(parsed) => FileReader::new(parsed, &archive.source, file).map(Reader::U128),
+        Parsed::U64(parsed) => {
+            FileReader::new(parsed, &archive.source, file).map(Reader::U64)
+        }
+        Parsed::U128(parsed) => {
+            FileReader::new(parsed, &archive.source, file).map(Reader::U128)
+        }
     };
     match reader {
         Ok(reader) => {
@@ -290,7 +313,8 @@ pub unsafe extern "C" fn ssmc_file_reader_read(
     };
     /*Checked before the buffer is touched, so a length past the file is
     refused, never used.*/
-    let in_range = u64::try_from(length).ok()
+    let in_range = u64::try_from(length)
+        .ok()
         .and_then(|length| offset.checked_add(length))
         .is_some_and(|end| end <= size);
     if !in_range {

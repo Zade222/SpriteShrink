@@ -17,9 +17,7 @@ use xxhash_rust::xxh3::{xxh3_64_with_seed, xxh3_128_with_seed};
 use zstd_sys::{self, ZDICT_params_t};
 
 use crate::archive::{compress_chunks};
-use crate::lib_error_handling::{
-    IsCancelled, SpriteShrinkError
-};
+use crate::lib_error_handling::{IsCancelled, SpriteShrinkError};
 use crate::lib_structs::SeekMetadata;
 use crate::parsing::{CheckedManifest, SS_SEED};
 
@@ -175,12 +173,15 @@ impl DictionaryTraining {
 ///
 /// `ProcessingError::InvalidDictionarySize` if it's more than
 /// [`MAX_DICTIONARY_SIZE`] or doesn't fit in a `usize`.
-pub(crate) fn dictionary_capacity(dictionary_size: u64) -> Result<usize, ProcessingError> {
+pub(crate) fn dictionary_capacity(
+    dictionary_size: u64,
+) -> Result<usize, ProcessingError> {
     if dictionary_size > MAX_DICTIONARY_SIZE {
         return Err(ProcessingError::InvalidDictionarySize(dictionary_size));
     }
-    usize::try_from(dictionary_size)
-        .map_err(|_too_large| ProcessingError::InvalidDictionarySize(dictionary_size))
+    usize::try_from(dictionary_size).map_err(|_too_large| {
+        ProcessingError::InvalidDictionarySize(dictionary_size)
+    })
 }
 
 pub trait Hashable:
@@ -215,7 +216,9 @@ impl Hashable for u128 {
 /// [`MIN_WINDOW_SIZE`] to [`MAX_WINDOW_SIZE`]. `FastCDC` panics on sizes
 /// outside its limits, and a window size above `u32::MAX` could otherwise
 /// be truncated into the range and chunk with a different size than asked.
-pub(crate) fn chunker_sizes(window_size: u64) -> Result<(u32, u32, u32), ProcessingError> {
+pub(crate) fn chunker_sizes(
+    window_size: u64,
+) -> Result<(u32, u32, u32), ProcessingError> {
     let avg_size = u32::try_from(window_size)
         .ok()
         .filter(|size| (AVERAGE_MIN..=AVERAGE_MAX).contains(size))
@@ -258,7 +261,7 @@ pub fn gen_zstd_opt_dict(
     sample_sizes: &[usize],
     max_dict_size: usize,
     workers: usize,
-    compression_level: i32
+    compression_level: i32,
 ) -> Result<Vec<u8>, ProcessingError> {
     /*zstd reads each sample at the sum of the sizes before it, so sizes
     that add up to more than the buffer would make it read past the end.*/
@@ -288,19 +291,19 @@ pub fn gen_zstd_opt_dict(
     let z_params = ZDICT_params_t {
         compressionLevel: compression_level,
         notificationLevel: 0, //Default
-        dictID: 0 //Default
+        dictID: 0,            //Default
     };
     /*params is declared mutable as the function tunes values as it
     processes.*/
     let mut params = zstd_sys::ZDICT_cover_params_t {
-        k:          0, //Dynamically set by below function.
-        d:          0, //Dynamically set by below function.
-        steps:      4,
-        nbThreads:  u32::try_from(workers).unwrap_or(u32::MAX),
-        splitPoint: 0.0, //Default
-        shrinkDict: 0, //Default, not used
+        k: 0, //Dynamically set by below function.
+        d: 0, //Dynamically set by below function.
+        steps: 4,
+        nbThreads: u32::try_from(workers).unwrap_or(u32::MAX),
+        splitPoint: 0.0,            //Default
+        shrinkDict: 0,              //Default, not used
         shrinkDictMaxRegression: 0, //Default, not used
-        zParams: z_params
+        zParams: z_params,
     };
 
     //Run the C function with the defined paramters and prepared vectors.
@@ -317,7 +320,7 @@ pub fn gen_zstd_opt_dict(
             samples_buffer.as_ptr().cast::<c_void>(),
             sample_sizes.as_ptr(),
             sample_count,
-            &raw mut params
+            &raw mut params,
         )
     };
 
@@ -333,7 +336,7 @@ pub fn gen_zstd_opt_dict(
         // for every error code `ZDICT_getErrorName` returns a pointer to a
         // static, NUL-terminated string, which outlives the borrow here.
         let e = unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy();
-        return Err(ProcessingError::DictionaryError(e.to_string()))
+        return Err(ProcessingError::DictionaryError(e.to_string()));
     }
 
     /*Set final length of buffer so that Rust knows how much data is within
@@ -402,7 +405,7 @@ where
         return Ok((Vec::new(), Vec::new()));
     }
     let mut samples_buffer: Vec<u8> = Vec::with_capacity(
-        usize::try_from(total_data_size.min(max_samples_size)).unwrap_or(0)
+        usize::try_from(total_data_size.min(max_samples_size)).unwrap_or(0),
     );
     let mut samples_size: u64 = 0;
 
@@ -647,7 +650,8 @@ where
         let limit = DictionaryTraining::Fast.sample_limit(dictionary_size);
         /*A panic while the lock was held left either the old samples or
         none, both usable.*/
-        let mut kept = self.samples.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kept =
+            self.samples.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((kept_limit, samples)) = kept.as_ref()
             && *kept_limit == limit
         {
@@ -699,7 +703,8 @@ where
             samples,
             sample_sizes,
             dictionary_size, //Max dictionary size in bytes
-        ).unwrap_or_default()
+        )
+        .unwrap_or_default()
     };
 
     //Add up the compressed sizes instead of storing the data.
@@ -715,7 +720,7 @@ where
         sorted_hashes,
         compression_level.min(7),
         &get_chunk_data,
-        add_chunk_size
+        add_chunk_size,
     )?;
 
     Ok(SizeEstimate {
@@ -762,10 +767,12 @@ impl<H: Copy> CheckedManifest<H> {
         let seek_end = seek_offset
             .checked_add(seek_length)
             .filter(|&end| end <= original_file_size)
-            .ok_or_else(|| ProcessingError::SeekOutOfBounds(format!(
-                "{seek_length} bytes at offset {seek_offset} in a \
+            .ok_or_else(|| {
+                ProcessingError::SeekOutOfBounds(format!(
+                    "{seek_length} bytes at offset {seek_offset} in a \
                  {original_file_size}-byte file"
-            )))?;
+                ))
+            })?;
 
         /*A zero-length read needs no chunks. Without this, a request inside a
         chunk would return that chunk with an empty range.*/
@@ -788,30 +795,31 @@ impl<H: Copy> CheckedManifest<H> {
             //Calculate start offset of the chunk within the virtual file.
             let chunk_start_offset = chunk_meta.offset;
             //Calculate end offset of the chunk within the virtual file.
-            let chunk_end_offset = chunk_meta.offset + u64::from(chunk_meta.length);
+            let chunk_end_offset =
+                chunk_meta.offset + u64::from(chunk_meta.length);
 
             //Check if a chunk is found within the desired range.
-            if (chunk_start_offset < seek_end) && (chunk_end_offset > seek_offset){
+            if (chunk_start_offset < seek_end)
+                && (chunk_end_offset > seek_offset)
+            {
                 /*Calculate and record the start offset within the chunk of the
                 desired data.
                 If the seek offset is before the chunk offset it will be 0.*/
-                let read_start_in_chunk = seek_offset
-                    .saturating_sub(chunk_start_offset);
+                let read_start_in_chunk =
+                    seek_offset.saturating_sub(chunk_start_offset);
 
                 /*Calculate and record the end offset within the chunk of the
                 desired data.
                 If the seek offset is after the end of the chunk, it will be the
                 data length of the chunk.*/
                 let read_end_in_chunk = (seek_end - chunk_start_offset)
-                    .min(chunk_meta.length
-                        .into()
-                    );
+                    .min(chunk_meta.length.into());
 
                 /*Add the gathered data to the return vector. */
                 required_chunks.push(SeekMetadata::new(
                     chunk_meta.hash,
                     read_start_in_chunk,
-                    read_end_in_chunk
+                    read_end_in_chunk,
                 ));
             }
             /*If a chunk is found beyond the end of the seek request, end the
@@ -824,7 +832,6 @@ impl<H: Copy> CheckedManifest<H> {
         Ok(required_chunks)
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -943,7 +950,8 @@ mod tests {
         seek_offset: u64,
         seek_length: u64,
     ) -> Result<Vec<SeekMetadata<u64>>, SpriteShrinkError> {
-        CheckedManifest::new(manifest.clone())?.seek_chunks(seek_offset, seek_length)
+        CheckedManifest::new(manifest.clone())?
+            .seek_chunks(seek_offset, seek_length)
     }
 
     fn manifest_of(lengths: &[u32]) -> FileManifestParent<u64> {
@@ -1093,16 +1101,18 @@ mod tests {
         let mut hashes: Vec<u64> = chunks.keys().copied().collect();
         hashes.sort_unstable();
         let total = chunks.values().map(|c| c.len() as u64).sum();
-        build_train_samples(&hashes, total, max_samples_size, &read_from(chunks))
-            .unwrap()
+        build_train_samples(
+            &hashes,
+            total,
+            max_samples_size,
+            &read_from(chunks),
+        )
+        .unwrap()
     }
 
     /// The chunks `numbered_chunks` stores under `hashes`, joined.
     fn joined_chunks(hashes: &[u8]) -> Vec<u8> {
-        hashes
-            .iter()
-            .flat_map(|&i| vec![i; 100 + usize::from(i)])
-            .collect()
+        hashes.iter().flat_map(|&i| vec![i; 100 + usize::from(i)]).collect()
     }
 
     #[test]
@@ -1112,9 +1122,13 @@ mod tests {
         hashes.sort_unstable();
         let total = chunks.values().map(|c| c.len() as u64).sum();
 
-        let (buffer, sizes) =
-            build_train_samples(&hashes, total, MAX_SAMPLES_SIZE, &read_from(chunks))
-                .unwrap();
+        let (buffer, sizes) = build_train_samples(
+            &hashes,
+            total,
+            MAX_SAMPLES_SIZE,
+            &read_from(chunks),
+        )
+        .unwrap();
 
         let all: Vec<u8> = (0..10).collect();
         assert_eq!(sizes, (100..110).collect::<Vec<usize>>());
@@ -1150,7 +1164,10 @@ mod tests {
             .map(|i| {
                 let size = if i % 4 == 0 { 300 } else { 100 };
                 let bytes = i.to_le_bytes();
-                (u64::from(i), bytes.iter().copied().cycle().take(size).collect())
+                (
+                    u64::from(i),
+                    bytes.iter().copied().cycle().take(size).collect(),
+                )
             })
             .collect();
         let limit = 614_400 / 4;
@@ -1163,7 +1180,8 @@ mod tests {
             Ok(requested.iter().map(|hash| chunks[hash].clone()).collect())
         };
 
-        let (buffer, sizes) = build_train_samples(&hashes, 614_400, limit, &read).unwrap();
+        let (buffer, sizes) =
+            build_train_samples(&hashes, 614_400, limit, &read).unwrap();
 
         let taken: usize = sizes.iter().sum();
         assert!(taken as u64 <= limit, "{taken} bytes");
@@ -1184,12 +1202,19 @@ mod tests {
     #[test]
     fn sample_limits_follow_the_dictionary_size_within_bounds() {
         const MIB: u64 = 1024 * 1024;
-        for training in [DictionaryTraining::Fast, DictionaryTraining::Optimize] {
+        for training in [DictionaryTraining::Fast, DictionaryTraining::Optimize]
+        {
             assert_eq!(training.sample_limit(16 * 1024), 16 * MIB);
             assert_eq!(training.sample_limit(MIB), 128 * MIB);
-            assert_eq!(training.sample_limit(MAX_DICTIONARY_SIZE), MAX_SAMPLES_SIZE);
+            assert_eq!(
+                training.sample_limit(MAX_DICTIONARY_SIZE),
+                MAX_SAMPLES_SIZE
+            );
         }
-        assert_eq!(DictionaryTraining::Full.sample_limit(16 * 1024), MAX_SAMPLES_SIZE);
+        assert_eq!(
+            DictionaryTraining::Full.sample_limit(16 * 1024),
+            MAX_SAMPLES_SIZE
+        );
         // zstd can't train a dictionary this small, so nothing is sampled.
         for training in [
             DictionaryTraining::Fast,
@@ -1218,8 +1243,7 @@ mod tests {
                 MAX_SAMPLES_SIZE,
                 &|_: &[u64]| -> ChunkResult { Ok(vec![vec![7; 100]; count]) },
             );
-            let Err(ProcessingError::SampleGeneration(message)) = result
-            else {
+            let Err(ProcessingError::SampleGeneration(message)) = result else {
                 panic!("{count} chunks per hash: {result:?}");
             };
             assert_eq!(
@@ -1272,7 +1296,8 @@ mod tests {
             SS_SEED,
         )
         .map(|chunk| {
-            let bytes = data[chunk.offset..chunk.offset + chunk.length].to_vec();
+            let bytes =
+                data[chunk.offset..chunk.offset + chunk.length].to_vec();
             (u64::from_bytes_with_seed(&bytes), bytes)
         })
         .collect()
@@ -1290,9 +1315,13 @@ mod tests {
     #[test]
     fn opt_dictionary_trains_on_enough_samples() {
         let (hashes, total, chunks) = rom_store();
-        let (buffer, sizes) =
-            build_train_samples(&hashes, total, MAX_SAMPLES_SIZE, &read_from(chunks))
-                .unwrap();
+        let (buffer, sizes) = build_train_samples(
+            &hashes,
+            total,
+            MAX_SAMPLES_SIZE,
+            &read_from(chunks),
+        )
+        .unwrap();
 
         let dictionary =
             gen_zstd_opt_dict(&buffer, &sizes, 4096, 1, 19).unwrap();

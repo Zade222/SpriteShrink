@@ -11,7 +11,8 @@ use std::{
 
 fn main() -> Result<(), Box<dyn Error>> {
     let crate_dir = PathBuf::from(
-        env::var_os("CARGO_MANIFEST_DIR").ok_or("CARGO_MANIFEST_DIR is not set")?
+        env::var_os("CARGO_MANIFEST_DIR")
+            .ok_or("CARGO_MANIFEST_DIR is not set")?,
     );
     let package_name = env::var("CARGO_PKG_NAME")?;
     let output_file = target_dir(&crate_dir).join(format!("{package_name}.h"));

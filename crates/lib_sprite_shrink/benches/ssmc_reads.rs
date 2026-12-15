@@ -39,14 +39,11 @@ use std::{
 };
 
 use criterion::{
-    BenchmarkId, Criterion, Throughput,
-    criterion_group, criterion_main
+    BenchmarkId, Criterion, Throughput, criterion_group, criterion_main,
 };
 use sprite_shrink::{
-    HASH_TYPE_XXH3_64,
-    ChunkOptions, ChunkStorage, CompressOptions, DictionaryTraining, InputFile,
-    SpriteShrinkError,
-    chunk_files,
+    HASH_TYPE_XXH3_64, ChunkOptions, ChunkStorage, CompressOptions,
+    DictionaryTraining, InputFile, SpriteShrinkError, chunk_files,
     ffi::{
         SsCallbackStatus, SsStatus, SsmcArchive, SsmcFileReader,
         ssmc_archive_free, ssmc_archive_open_memory, ssmc_archive_open_reader,
@@ -96,7 +93,12 @@ unsafe impl GlobalAlloc for Counting {
         LIVE_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
     }
 
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+    unsafe fn realloc(
+        &self,
+        ptr: *mut u8,
+        layout: Layout,
+        new_size: usize,
+    ) -> *mut u8 {
         // SAFETY: the caller guarantees `ptr` came from this allocator,
         // which got it from `System`, with `layout`, and that `new_size` is
         // valid for `layout`'s alignment.
@@ -120,14 +122,21 @@ fn game_files() -> Vec<(String, Vec<u8>)> {
         let mut bytes = rom.clone();
         let mut rng = XorShift::new(0x5EED_2000 + variant);
         for patch in 0..8 {
-            let at = usize::try_from(rng.next_u64() % (ROM_LEN as u64 - 4096)).expect("within the ROM");
+            let at = usize::try_from(rng.next_u64() % (ROM_LEN as u64 - 4096))
+                .expect("within the ROM");
             let len = 256 << (patch % 4);
-            bytes.splice(at..at + len, tiled_bytes(0x5EED_3000 + variant * 16 + patch, len));
+            bytes.splice(
+                at..at + len,
+                tiled_bytes(0x5EED_3000 + variant * 16 + patch, len),
+            );
         }
         files.push((format!("game (variant {variant}).bin"), bytes));
     }
     for small in 0..SMALL_FILES {
-        files.push((format!("extra {small}.bin"), tiled_bytes(0x5EED_4000 + small, SMALL_LEN)));
+        files.push((
+            format!("extra {small}.bin"),
+            tiled_bytes(0x5EED_4000 + small, SMALL_LEN),
+        ));
     }
     // In the order the archive lists them.
     files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -137,23 +146,40 @@ fn game_files() -> Vec<(String, Vec<u8>)> {
 /// The whole archive for `files`, built with the Rust API as the CLI
 /// builds one.
 fn build_archive(files: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let data: Arc<Vec<Vec<u8>>> = Arc::new(files.iter().map(|(_, data)| data.clone()).collect());
-    let inputs = files.iter()
-        .map(|(name, data)| InputFile { name: name.clone(), size: data.len() as u64 })
+    let data: Arc<Vec<Vec<u8>>> =
+        Arc::new(files.iter().map(|(_, data)| data.clone()).collect());
+    let inputs = files
+        .iter()
+        .map(|(name, data)| InputFile {
+            name: name.clone(),
+            size: data.len() as u64,
+        })
         .collect();
     let read = move |input: usize, offset: u64, buf: &mut [u8]| {
         let start = usize::try_from(offset).expect("offsets fit in memory");
-        let bytes = data.get(input)
+        let bytes = data
+            .get(input)
             .and_then(|file| file.get(start..start + buf.len()))
             .ok_or_else(|| {
-                SpriteShrinkError::External(format!("no {} bytes at {offset} in input {input}", buf.len()).into())
+                SpriteShrinkError::External(
+                    format!(
+                        "no {} bytes at {offset} in input {input}",
+                        buf.len()
+                    )
+                    .into(),
+                )
             })?;
         buf.copy_from_slice(bytes);
         Ok::<_, SpriteShrinkError>(())
     };
-    let options = ChunkOptions { window_size: WINDOW_SIZE, worker_threads: 0, storage: ChunkStorage::Memory };
-    let chunked = chunk_files::<u64, _, _, _, _>(inputs, read, || false, options, |_| {})
-        .expect("the files chunk");
+    let options = ChunkOptions {
+        window_size: WINDOW_SIZE,
+        worker_threads: 0,
+        storage: ChunkStorage::Memory,
+    };
+    let chunked =
+        chunk_files::<u64, _, _, _, _>(inputs, read, || false, options, |_| {})
+            .expect("the files chunk");
 
     let mut stored = Vec::new();
     let options = CompressOptions {
@@ -167,7 +193,8 @@ fn build_archive(files: &[(String, Vec<u8>)]) -> Vec<u8> {
         stored.extend_from_slice(bytes);
         Ok::<_, SpriteShrinkError>(())
     };
-    let compressed = chunked.compress(options, write, |_| {}).expect("the archive builds");
+    let compressed =
+        chunked.compress(options, write, |_| {}).expect("the archive builds");
     let mut archive = compressed.prefix;
     archive.extend_from_slice(&stored);
     archive
@@ -196,7 +223,11 @@ unsafe extern "C" fn read_bytes(
 
 /// A write callback that counts the bytes it's given, passed a `usize` as
 /// `user_data`.
-unsafe extern "C" fn count_bytes(user_data: *mut c_void, data: *const u8, length: usize) -> i32 {
+unsafe extern "C" fn count_bytes(
+    user_data: *mut c_void,
+    data: *const u8,
+    length: usize,
+) -> i32 {
     // SAFETY: the bench passes a `usize` that outlives the call.
     let count = unsafe { &mut *user_data.cast::<usize>() };
     *count += length;
@@ -217,7 +248,11 @@ fn open(how: Open, bytes: &Vec<u8>) -> *mut SsmcArchive {
         // SAFETY: `bytes` is `bytes.len()` readable bytes, unchanged until
         // the handle is freed.
         Open::Memory => unsafe {
-            ssmc_archive_open_memory(bytes.as_ptr(), bytes.len(), &raw mut archive)
+            ssmc_archive_open_memory(
+                bytes.as_ptr(),
+                bytes.len(),
+                &raw mut archive,
+            )
         },
         // SAFETY: `read_bytes` reads the `Vec<u8>` passed as `user_data`,
         // which outlives the handle.
@@ -244,7 +279,13 @@ fn write_file(archive: *mut SsmcArchive, file: usize) -> usize {
     // SAFETY: `archive` is live, and `count_bytes` gets a `usize` that
     // outlives the call.
     let status = unsafe {
-        ssmc_file_write(archive, file, Some(count_bytes), (&raw mut count).cast(), 0)
+        ssmc_file_write(
+            archive,
+            file,
+            Some(count_bytes),
+            (&raw mut count).cast(),
+            0,
+        )
     };
     assert_eq!(status, SsStatus::Ok);
     count
@@ -253,7 +294,8 @@ fn write_file(archive: *mut SsmcArchive, file: usize) -> usize {
 fn open_reader(archive: *mut SsmcArchive, file: usize) -> *mut SsmcFileReader {
     let mut reader = ptr::null_mut();
     // SAFETY: `archive` is live and freed after the reader.
-    let status = unsafe { ssmc_file_reader_open(archive, file, &raw mut reader) };
+    let status =
+        unsafe { ssmc_file_reader_open(archive, file, &raw mut reader) };
     assert_eq!(status, SsStatus::Ok);
     reader
 }
@@ -262,7 +304,12 @@ fn read(reader: *mut SsmcFileReader, offset: usize, buffer: &mut [u8]) {
     // SAFETY: `reader` is live, and `buffer` is `buffer.len()` writable
     // bytes.
     let status = unsafe {
-        ssmc_file_reader_read(reader, offset as u64, buffer.len(), buffer.as_mut_ptr())
+        ssmc_file_reader_read(
+            reader,
+            offset as u64,
+            buffer.len(),
+            buffer.as_mut_ptr(),
+        )
     };
     assert_eq!(status, SsStatus::Ok);
 }
@@ -273,7 +320,12 @@ fn free_reader(reader: *mut SsmcFileReader) {
 }
 
 /// Reads `span` bytes of file `file` in order, `buffer.len()` at a time.
-fn read_in_order(archive: *mut SsmcArchive, file: usize, span: usize, buffer: &mut [u8]) {
+fn read_in_order(
+    archive: *mut SsmcArchive,
+    file: usize,
+    span: usize,
+    buffer: &mut [u8],
+) {
     let reader = open_reader(archive, file);
     for offset in (0..span).step_by(buffer.len()) {
         read(reader, offset, buffer);
@@ -283,7 +335,11 @@ fn read_in_order(archive: *mut SsmcArchive, file: usize, span: usize, buffer: &m
 
 /// Checks that the reads give back what was stored; their speed counts for
 /// nothing otherwise.
-fn check_reads(files: &[(String, Vec<u8>)], archive_bytes: &Vec<u8>, rom_file: usize) {
+fn check_reads(
+    files: &[(String, Vec<u8>)],
+    archive_bytes: &Vec<u8>,
+    rom_file: usize,
+) {
     let archive = open(Open::Reader, archive_bytes);
     let reader = open_reader(archive, rom_file);
     let mut whole = vec![0; ROM_LEN];
@@ -299,10 +355,15 @@ fn check_reads(files: &[(String, Vec<u8>)], archive_bytes: &Vec<u8>, rom_file: u
 
 /// Prints how much heap an open archive holds, and a reader once it has
 /// read the whole ROM.
-fn print_heap_held(file_count: usize, archive_bytes: &Vec<u8>, rom_file: usize) {
+fn print_heap_held(
+    file_count: usize,
+    archive_bytes: &Vec<u8>,
+    rom_file: usize,
+) {
     let before = LIVE_BYTES.load(Ordering::Relaxed);
     let archive = open(Open::Memory, archive_bytes);
-    let archive_held = LIVE_BYTES.load(Ordering::Relaxed).saturating_sub(before);
+    let archive_held =
+        LIVE_BYTES.load(Ordering::Relaxed).saturating_sub(before);
     let reader = open_reader(archive, rom_file);
     let mut buffer = vec![0; 4096];
     let before = LIVE_BYTES.load(Ordering::Relaxed);
@@ -329,23 +390,34 @@ fn bench_open(c: &mut Criterion, archive_bytes: &Vec<u8>) {
     group.finish();
 }
 
-fn bench_write(c: &mut Criterion, files: &[(String, Vec<u8>)], archive_bytes: &Vec<u8>) {
+fn bench_write(
+    c: &mut Criterion,
+    files: &[(String, Vec<u8>)],
+    archive_bytes: &Vec<u8>,
+) {
     let mut group = c.benchmark_group("write");
     group.sample_size(20);
     let archive = open(Open::Memory, archive_bytes);
     let total: usize = files.iter().map(|(_, data)| data.len()).sum();
     group.throughput(Throughput::Bytes(total as u64));
     group.bench_function("all_files", |b| {
-        b.iter(|| (0..files.len()).map(|file| write_file(archive, file)).sum::<usize>());
+        b.iter(|| {
+            (0..files.len())
+                .map(|file| write_file(archive, file))
+                .sum::<usize>()
+        });
     });
-    let small: Vec<usize> = files.iter()
+    let small: Vec<usize> = files
+        .iter()
         .enumerate()
         .filter(|(_, (name, _))| name.starts_with("extra"))
         .map(|(file, _)| file)
         .collect();
     group.throughput(Throughput::Bytes(SMALL_FILES * SMALL_LEN as u64));
     group.bench_function("small_files", |b| {
-        b.iter(|| small.iter().map(|&file| write_file(archive, file)).sum::<usize>());
+        b.iter(|| {
+            small.iter().map(|&file| write_file(archive, file)).sum::<usize>()
+        });
     });
     group.finish();
     free(archive);
@@ -374,7 +446,8 @@ fn bench_read(c: &mut Criterion, archive_bytes: &Vec<u8>, rom_file: usize) {
     let mut rng = XorShift::new(0x5EED_5000);
     let offsets: Vec<usize> = (0..RANDOM_READS)
         .map(|_| {
-            usize::try_from(rng.next_u64() % (ROM_LEN as u64 - 4096)).expect("within the ROM")
+            usize::try_from(rng.next_u64() % (ROM_LEN as u64 - 4096))
+                .expect("within the ROM")
         })
         .collect();
     let mut buffer = vec![0; 4096];
@@ -395,7 +468,8 @@ fn bench_read(c: &mut Criterion, archive_bytes: &Vec<u8>, rom_file: usize) {
 fn bench_ssmc_reads(c: &mut Criterion) {
     let files = game_files();
     let archive_bytes = build_archive(&files);
-    let rom_file = files.iter()
+    let rom_file = files
+        .iter()
         .position(|(name, _)| name == "game.bin")
         .expect("the ROM is one of the files");
 

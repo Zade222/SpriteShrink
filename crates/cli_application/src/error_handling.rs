@@ -9,22 +9,16 @@
 use std::{
     io,
     ops::Range,
-    path::{Path, PathBuf}
+    path::{Path, PathBuf},
 };
 
 use sprite_shrink::{
-    MAX_WINDOW_SIZE, MIN_WINDOW_SIZE,
-    IsCancelled, SpriteShrinkError
+    MAX_WINDOW_SIZE, MIN_WINDOW_SIZE, IsCancelled, SpriteShrinkError,
 };
 use sprite_shrink_cd::{NO_COLLECTION, SpriteShrinkCDError};
 use range_parser::RangeError;
 use thiserror::Error;
-use tracing::{
-    Level,
-    level_filters::LevelFilter,
-    debug,
-    warn
-};
+use tracing::{Level, level_filters::LevelFilter, debug, warn};
 use tracing_appender::{
     non_blocking::WorkerGuard,
     rolling::{RollingFileAppender, Rotation},
@@ -52,7 +46,8 @@ pub enum CliError {
     #[error("Provided path does not exist. {0}")]
     InvalidPath(String),
 
-    #[error("Provided output path does not exist. \
+    #[error(
+        "Provided output path does not exist. \
         Use force flag to create parent directory."
     )]
     InvalidOutputPath,
@@ -69,8 +64,10 @@ pub enum CliError {
     #[error("The provided input paths contain no files.")]
     NoFilesFound,
 
-    #[error("Optical mode needs a .cue file for each disc; none were found \
-        in the input paths.")]
+    #[error(
+        "Optical mode needs a .cue file for each disc; none were found \
+        in the input paths."
+    )]
     NoCueFiles,
 
     #[error(
@@ -106,24 +103,32 @@ pub enum CliError {
     #[error("Files with duplicate file names aren't allowed.\n{0}")]
     DuplicateNames(String),
 
-    #[error("The archive would write two files to one name: {0}. The \
-    archive may be damaged.")]
+    #[error(
+        "The archive would write two files to one name: {0}. The \
+    archive may be damaged."
+    )]
     ClashingNames(String),
 
-    #[error("Two files would be written to one name: {0}. A disc's \
+    #[error(
+        "Two files would be written to one name: {0}. A disc's \
     original files can share names with another disc's; extract each disc \
-    into its own folder, one -e at a time.")]
+    into its own folder, one -e at a time."
+    )]
     ClashingDiscFiles(String),
 
-    #[error("These files are already in the output folder:\n{0}\nUse \
-    --force to replace them.")]
+    #[error(
+        "These files are already in the output folder:\n{0}\nUse \
+    --force to replace them."
+    )]
     FilesExist(String),
 
     #[error("{0} can't be archived. {1}")]
     UnusableName(String, String),
 
-    #[error("{disc} can't be extracted as its original files. {reason} \
-    {hint}")]
+    #[error(
+        "{disc} can't be extracted as its original files. {reason} \
+    {hint}"
+    )]
     UnsplittableDisc { disc: String, reason: String, hint: &'static str },
 
     #[error("This operation requires at least two input files.")]
@@ -177,8 +182,10 @@ pub enum CliError {
     #[error("Argument parsing error: {0}")]
     ArgumentParsing(#[from] clap::Error),
 
-    #[error("Data integrity check failed: {0}. \
-    The archive file may be corrupt.")]
+    #[error(
+        "Data integrity check failed: {0}. \
+    The archive file may be corrupt."
+    )]
     DataIntegrity(String),
 
     #[error("{0} failed verification: {1}")]
@@ -242,13 +249,15 @@ impl CliError {
     #[must_use]
     pub fn recovery_hint(&self) -> Option<&'static str> {
         let (CliError::SpriteShrinkError(error)
-        | CliError::SpriteShrinkCDError(SpriteShrinkCDError::SpriteShrink(error))) = self
+        | CliError::SpriteShrinkCDError(SpriteShrinkCDError::SpriteShrink(
+            error,
+        ))) = self
         else {
             return None;
         };
         (error.unsupported_version()? == FORMAT_2_0).then_some(
             "This archive was made by SpriteShrink 2.0.0-alpha1. Extract it \
-            with that version, then compress the files again with this one."
+            with that version, then compress the files again with this one.",
         )
     }
 }
@@ -321,11 +330,8 @@ pub fn initiate_logging(
     file_log_level: &str,
     log_dir: Option<&Path>,
 ) -> Result<Option<WorkerGuard>, CliError> {
-    let console_level = if quiet {
-        LevelFilter::OFF
-    } else {
-        LevelFilter::INFO
-    };
+    let console_level =
+        if quiet { LevelFilter::OFF } else { LevelFilter::INFO };
 
     /*Warnings and errors go to stderr: `--list` and `--metadata` print
     JSON on stdout, which must parse.*/
@@ -339,7 +345,9 @@ pub fn initiate_logging(
     .with_max_level_hint(console_level);
     let console_layer = fmt::layer()
         .with_writer(
-            std::io::stderr.with_max_level(Level::WARN).or_else(std::io::stdout)
+            std::io::stderr
+                .with_max_level(Level::WARN)
+                .or_else(std::io::stdout),
         )
         .without_time()
         .with_level(false)
@@ -363,9 +371,7 @@ pub fn initiate_logging(
     let file_appender = match appender {
         Ok(Some(file_appender)) => file_appender,
         no_file => {
-            registry()
-                .with(console_layer)
-                .try_init()?;
+            registry().with(console_layer).try_init()?;
             if let Err(why) = no_file {
                 warn!(
                     "Couldn't use a folder for the log file ({why}), so nothing \
@@ -378,9 +384,8 @@ pub fn initiate_logging(
         }
     };
 
-    let (non_blocking_writer, guard) = tracing_appender::non_blocking(
-        file_appender
-    );
+    let (non_blocking_writer, guard) =
+        tracing_appender::non_blocking(file_appender);
 
     let mut warning_flag = false;
 
@@ -401,15 +406,14 @@ pub fn initiate_logging(
         .with_filter(log_file_level);
 
     //The console layer goes first in both branches, so it has one type.
-    registry()
-        .with(console_layer)
-        .with(file_layer)
-        .try_init()?;
+    registry().with(console_layer).with(file_layer).try_init()?;
 
     if warning_flag {
-        warn!("Invalid log level provided in config. \
-        Defaulting level to ERROR.");
-    } else{
+        warn!(
+            "Invalid log level provided in config. \
+        Defaulting level to ERROR."
+        );
+    } else {
         debug!("Log file enabled.");
     }
 
@@ -472,10 +476,7 @@ pub fn config_error_report(
 ///
 /// A tuple `(usize, usize)` containing the 1-based line number and column
 /// number.
-pub fn offset_to_line_col(
-    contents: &str,
-    offset: usize
-) -> (usize, usize) {
+pub fn offset_to_line_col(contents: &str, offset: usize) -> (usize, usize) {
     let mut line = 1;
     let mut col = 1;
 
@@ -542,8 +543,12 @@ mod tests {
     fn an_error_at_the_end_of_the_file_still_shows_its_line() {
         let contents = "compression_level = [\n";
         let len = contents.len();
-        let report =
-            config_error_report(Path::new("c.toml"), Some(contents), "unclosed", Some(len..len));
+        let report = config_error_report(
+            Path::new("c.toml"),
+            Some(contents),
+            "unclosed",
+            Some(len..len),
+        );
         assert!(report.contains("Error is on line 2, column 1:"), "{report}");
     }
 }

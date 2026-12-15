@@ -10,10 +10,8 @@ use std::io;
 use thiserror::Error;
 
 use crate::{
-    archive::ArchiveError,
-    parsing::ParsingError,
-    processing::ProcessingError,
-    serialization::SerializationError
+    archive::ArchiveError, parsing::ParsingError, processing::ProcessingError,
+    serialization::SerializationError,
 };
 
 /// Represents all possible errors that can occur within the library.
@@ -57,7 +55,9 @@ impl SpriteShrinkError {
     #[must_use]
     pub fn unsupported_version(&self) -> Option<u32> {
         match self {
-            Self::Parsing(ParsingError::InvalidFileVersion(version)) => Some(*version),
+            Self::Parsing(ParsingError::InvalidFileVersion(version)) => {
+                Some(*version)
+            }
             _ => None,
         }
     }
@@ -175,9 +175,11 @@ mod tests {
                 "File header is malformed. Bad magic.",
             ),
             (
-                SpriteShrinkError::Processing(ProcessingError::SeekOutOfBounds(
-                    "past the end".to_string(),
-                )),
+                SpriteShrinkError::Processing(
+                    ProcessingError::SeekOutOfBounds(
+                        "past the end".to_string(),
+                    ),
+                ),
                 "Seek request is outside the file bounds: past the end",
             ),
             (

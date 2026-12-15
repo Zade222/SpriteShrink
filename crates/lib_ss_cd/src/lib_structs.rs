@@ -3,24 +3,17 @@ use std::{
     hash::Hash,
     mem,
     ops::Range,
-    sync::atomic::{AtomicU16, AtomicU32, Ordering,}
+    sync::atomic::{AtomicU16, AtomicU32, Ordering},
 };
 
-
-use crate::{
-    lib_error_handling::SpriteShrinkCDError,
-    mapper::MapperError,
-};
+use crate::{lib_error_handling::SpriteShrinkCDError, mapper::MapperError};
 
 use bitcode::{Decode, Encode};
 use bytemuck::{Pod, Zeroable};
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
-use sprite_shrink::{
-    ChunkLocation, ChunkMap, FileHeader, FileRegion,
-};
+use sprite_shrink::{ChunkLocation, ChunkMap, FileHeader, FileRegion};
 use zerocopy::{Immutable, IntoBytes, FromBytes};
-
 
 pub const SSMD_UID: u16 = 0xd541;
 
@@ -40,8 +33,9 @@ pub const MAX_DISC_FILES: usize = 99;
 /// block never produces more than this many sectors of audio.
 pub const MAX_AUDIO_BLOCK_SECTORS: u32 = 1024;
 
-
-#[derive(Clone, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize)]
+#[derive(
+    Clone, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize,
+)]
 pub struct ContentBlock<H> {
     pub start_sector: u32,
     pub sector_count: u32,
@@ -55,20 +49,17 @@ pub struct CueAnalysisResult {
     pub cue_sheets: Vec<CueSheet>,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CueFile {
     pub name: String,
     pub tracks: Vec<Track>,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CueSheet {
     pub source_filename: String,
     pub files: Vec<CueFile>,
 }
-
 
 impl CueSheet {
     /// Converts the `CueSheet` struct into a String with the format of a
@@ -85,8 +76,8 @@ impl CueSheet {
 impl Display for CueSheet {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let tracks = || self.files.iter().flat_map(|file| &file.tracks);
-        let is_gdrom = tracks()
-            .any(|track| track.area == DiscArea::HighDensity);
+        let is_gdrom =
+            tracks().any(|track| track.area == DiscArea::HighDensity);
         if is_gdrom {
             cue_line!(f, "REM SINGLE-DENSITY AREA")?;
         }
@@ -106,20 +97,31 @@ impl Display for CueSheet {
                     cue_line!(f, "FILE \"{}\" BINARY", file.name)?;
                 }
 
-                cue_line!(f, "  TRACK {:02} {}", track.number, track.track_type)?;
+                cue_line!(
+                    f,
+                    "  TRACK {:02} {}",
+                    track.number,
+                    track.track_type
+                )?;
                 if track.pregap > 0 {
                     let gap = MsfTime::from_total_frames(track.pregap);
                     cue_line!(f, "    PREGAP {gap}")?;
                 }
                 for index in &track.indices {
-                    cue_line!(f, "    INDEX {:02} {}", index.number, index.position)?;
+                    cue_line!(
+                        f,
+                        "    INDEX {:02} {}",
+                        index.number,
+                        index.position
+                    )?;
                 }
                 if track.postgap > 0 {
                     let gap = MsfTime::from_total_frames(track.postgap);
                     cue_line!(f, "    POSTGAP {gap}")?;
                 }
                 if track.session.lead_out > 0 {
-                    let lead_out = MsfTime::from_total_frames(track.session.lead_out);
+                    let lead_out =
+                        MsfTime::from_total_frames(track.session.lead_out);
                     cue_line!(f, "REM LEAD-OUT {lead_out}")?;
                 }
             }
@@ -156,16 +158,13 @@ fn write_track_markers(
     Ok(())
 }
 
-
-
-
-
-#[derive(Clone, Debug, Decode, Deserialize, Encode, Eq, PartialEq,  Serialize)]
+#[derive(
+    Clone, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize,
+)]
 pub struct DataChunkLayout<H> {
     pub hash: H,
     pub uncomp_len: u32,
 }
-
 
 #[derive(Clone, Copy, Debug)]
 pub struct DecodedSectorInfo {
@@ -173,28 +172,28 @@ pub struct DecodedSectorInfo {
     pub stream_offset: u64,
 }
 
-
 /// The metadata of an SSMD archive, read from its prefix by
 /// [`parse_ssmd_prefix`].
 ///
 /// [`parse_ssmd_prefix`]: crate::parse_ssmd_prefix
 #[derive(Debug)]
 pub struct ParsedSSMD<H> {
-    pub header:          FileHeader,
-    pub format_data:     SSMDFormatData,
-    pub toc:             Vec<SSMDTocEntry>,
-    pub disc_manifests:  Vec<DiscManifest<H>>,
+    pub header: FileHeader,
+    pub format_data: SSMDFormatData,
+    pub toc: Vec<SSMDTocEntry>,
+    pub disc_manifests: Vec<DiscManifest<H>>,
     pub data_dictionary: Vec<u8>,
     /// The chunk and audio block indexes hold absolute file offsets, so a
     /// host can seek straight to a chunk or block.
-    pub indices:         SSMDIndices<H>,
+    pub indices: SSMDIndices<H>,
     pub subheader_table: Vec<[u8; 8]>,
-    pub exception_blob:  Vec<u8>,
+    pub exception_blob: Vec<u8>,
 }
 
-
 /// One source file of a disc, as its CUE sheet listed it.
-#[derive(Clone, Deserialize, Debug, Decode, Encode, Eq, PartialEq, Serialize)]
+#[derive(
+    Clone, Deserialize, Debug, Decode, Encode, Eq, PartialEq, Serialize,
+)]
 pub struct DiscFile {
     /// The file name as the CUE sheet's FILE line gave it.
     pub name: String,
@@ -211,9 +210,10 @@ pub(crate) fn one_file(sector_count: u32) -> Vec<DiscFile> {
     vec![DiscFile { name: "disc.bin".into(), sector_count, tracks: Vec::new() }]
 }
 
-
 /// One track of a disc.
-#[derive(Clone, Deserialize, Debug, Decode, Encode, Eq, PartialEq, Serialize)]
+#[derive(
+    Clone, Deserialize, Debug, Decode, Encode, Eq, PartialEq, Serialize,
+)]
 pub struct DiscTrack {
     pub number: u8,
     pub track_type: TrackType,
@@ -228,7 +228,6 @@ pub struct DiscTrack {
     pub session: TrackSession,
 }
 
-
 /// The session a track is in, and the gaps between sessions, from the CUE
 /// sheet's `REM SESSION`, `REM LEAD-IN`, `REM PREGAP` and `REM LEAD-OUT`
 /// lines. A multi-session disc, such as an Enhanced CD, has its audio in
@@ -242,8 +241,16 @@ pub struct DiscTrack {
 /// file may hold padding for the gap. So a disc with sessions is only
 /// extracted in its original layout: see [`DiscManifest::keeps_layout`].
 #[derive(
-    Clone, Copy, Debug, Decode, Default, Deserialize, Encode, Eq, PartialEq,
-    Serialize
+    Clone,
+    Copy,
+    Debug,
+    Decode,
+    Default,
+    Deserialize,
+    Encode,
+    Eq,
+    PartialEq,
+    Serialize,
 )]
 pub struct TrackSession {
     /// The session's number, from 1; 0 when the sheet has no `REM SESSION`
@@ -260,7 +267,6 @@ pub struct TrackSession {
     pub lead_out: u32,
 }
 
-
 /// The area of a GD-ROM a track is in. Every track of a CD is in the
 /// single-density area.
 ///
@@ -268,8 +274,16 @@ pub struct TrackSession {
 /// before the first track and `REM HIGH-DENSITY AREA` before the first
 /// track of the high-density area, which starts at sector 45000.
 #[derive(
-    Clone, Copy, Debug, Decode, Default, Deserialize, Encode, Eq, PartialEq,
-    Serialize
+    Clone,
+    Copy,
+    Debug,
+    Decode,
+    Default,
+    Deserialize,
+    Encode,
+    Eq,
+    PartialEq,
+    Serialize,
 )]
 pub enum DiscArea {
     #[default]
@@ -277,17 +291,19 @@ pub enum DiscArea {
     HighDensity,
 }
 
-
 /// One INDEX of a track.
-#[derive(Clone, Copy, Deserialize, Debug, Decode, Encode, Eq, PartialEq, Serialize)]
+#[derive(
+    Clone, Copy, Deserialize, Debug, Decode, Encode, Eq, PartialEq, Serialize,
+)]
 pub struct DiscIndex {
     pub number: u8,
     /// The index's position, in sectors from the start of its file.
     pub sector: u32,
 }
 
-
-#[derive(Clone, Deserialize, Debug, Decode, Encode, Eq, PartialEq, Serialize)]
+#[derive(
+    Clone, Deserialize, Debug, Decode, Encode, Eq, PartialEq, Serialize,
+)]
 pub struct DiscManifest<H> {
     /// The disc's files, tracks and indices, as its CUE sheet gave them.
     /// Every manifest `parse_ssmd_prefix` returns lists at least one file
@@ -302,13 +318,13 @@ pub struct DiscManifest<H> {
     pub integrity_hash: u64,
 }
 
-
 impl<H> DiscManifest<H> {
     /// Whether the disc is a GD-ROM: a track of its file layout is in the
     /// high-density area.
     #[must_use]
     pub fn is_gdrom(&self) -> bool {
-        self.files.iter()
+        self.files
+            .iter()
             .flat_map(|file| &file.tracks)
             .any(|track| track.area == DiscArea::HighDensity)
     }
@@ -319,8 +335,12 @@ impl<H> DiscManifest<H> {
     /// mean different things in the two layouts (see [`TrackSession`]).
     #[must_use]
     pub fn keeps_layout(&self) -> bool {
-        keeps_layout(self.files.iter().flat_map(|file| &file.tracks)
-            .map(|track| (track.area, track.session)))
+        keeps_layout(
+            self.files
+                .iter()
+                .flat_map(|file| &file.tracks)
+                .map(|track| (track.area, track.session)),
+        )
     }
 }
 
@@ -329,8 +349,12 @@ impl CueSheet {
     /// can check that the disc's files can be written back.
     #[must_use]
     pub fn keeps_layout(&self) -> bool {
-        keeps_layout(self.files.iter().flat_map(|file| &file.tracks)
-            .map(|track| (track.area, track.session)))
+        keeps_layout(
+            self.files
+                .iter()
+                .flat_map(|file| &file.tracks)
+                .map(|track| (track.area, track.session)),
+        )
     }
 }
 
@@ -341,19 +365,19 @@ impl CueSheet {
 /// times mean different things in a single-file sheet and a sheet with a
 /// file per track (see [`TrackSession`]), so they can't be carried from
 /// one layout to the other.
-fn keeps_layout(mut tracks: impl Iterator<Item = (DiscArea, TrackSession)>) -> bool {
+fn keeps_layout(
+    mut tracks: impl Iterator<Item = (DiscArea, TrackSession)>,
+) -> bool {
     tracks.any(|(area, session)| {
         area == DiscArea::HighDensity || session.number > 0
     })
 }
-
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct ExceptionInfo {
     pub exception_type: ExceptionType,
     pub data_offset: u32,
 }
-
 
 pub struct ExceptionRegistry {
     map: DashMap<Vec<u8>, u32>,
@@ -371,12 +395,12 @@ impl fmt::Debug for ExceptionRegistry {
     }
 }
 
-
 impl ExceptionRegistry {
     pub fn get_or_register(&self, data: Vec<u8>) -> u32 {
-        *self.map.entry(data).or_insert_with(|| {
-            self.next_id.fetch_add(1, Ordering::SeqCst)
-        })
+        *self
+            .map
+            .entry(data)
+            .or_insert_with(|| self.next_id.fetch_add(1, Ordering::SeqCst))
     }
 
     /// Builds the exception blob and its index with the entries sorted by
@@ -392,8 +416,8 @@ impl ExceptionRegistry {
     /// Returns `MapperError::TooManyExceptions` if more entries were
     /// registered than a `u32` ID can number.
     pub fn sorted_table(&self) -> Result<ExceptionTable, SpriteShrinkCDError> {
-        let (entries, new_ids) = order_by_bytes(&self.map)
-            .ok_or(MapperError::TooManyExceptions)?;
+        let (entries, new_ids) =
+            order_by_bytes(&self.map).ok_or(MapperError::TooManyExceptions)?;
 
         /*Sized up front: growing by doubling would copy the blob as it
         grows, and leave up to twice its size allocated when it's turned
@@ -410,7 +434,6 @@ impl ExceptionRegistry {
     }
 }
 
-
 /// The exception blob shared by every disc in an archive, sorted by bytes.
 #[derive(Debug)]
 pub struct ExceptionTable {
@@ -422,7 +445,6 @@ pub struct ExceptionTable {
     new_ids: Vec<u32>,
 }
 
-
 impl ExceptionTable {
     /// Replaces the registration IDs in a disc's exception index with
     /// sorted IDs. Apply it once to each disc's index.
@@ -433,10 +455,11 @@ impl ExceptionTable {
     /// never handed out. Entries before it have already been replaced.
     pub fn renumber(
         &self,
-        exception_index: &mut [(u32, u32)]
+        exception_index: &mut [(u32, u32)],
     ) -> Result<(), SpriteShrinkCDError> {
         for (_lba, id) in exception_index {
-            *id = usize::try_from(*id).ok()
+            *id = usize::try_from(*id)
+                .ok()
                 .and_then(|old| self.new_ids.get(old))
                 .copied()
                 .ok_or(MapperError::UnregisteredException(*id))?;
@@ -446,25 +469,19 @@ impl ExceptionTable {
     }
 }
 
-
 impl Default for ExceptionRegistry {
     fn default() -> Self {
-        Self {
-            map: DashMap::new(),
-            next_id: AtomicU32::new(0),
-        }
+        Self { map: DashMap::new(), next_id: AtomicU32::new(0) }
     }
 }
-
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ExceptionType {
     Mode1,
     Mode2Form1,
     Mode2Form2,
-    None
+    None,
 }
-
 
 pub struct SubheaderRegistry {
     map: DashMap<[u8; 8], u16>,
@@ -480,12 +497,12 @@ impl fmt::Debug for SubheaderRegistry {
     }
 }
 
-
 impl SubheaderRegistry {
     pub fn get_or_register(&self, data: [u8; 8]) -> u16 {
-        *self.map.entry(data).or_insert_with(|| {
-            self.next_id.fetch_add(1, Ordering::SeqCst)
-        })
+        *self
+            .map
+            .entry(data)
+            .or_insert_with(|| self.next_id.fetch_add(1, Ordering::SeqCst))
     }
 
     /// Builds the subheader table with the entries sorted by their bytes.
@@ -502,13 +519,12 @@ impl SubheaderRegistry {
     /// during registration, so some discs share IDs that mean different
     /// subheaders.
     pub fn sorted_table(&self) -> Result<SubheaderTable, SpriteShrinkCDError> {
-        let (entries, new_ids) = order_by_bytes(&self.map)
-            .ok_or(MapperError::TooManySubheaders)?;
+        let (entries, new_ids) =
+            order_by_bytes(&self.map).ok_or(MapperError::TooManySubheaders)?;
 
         Ok(SubheaderTable { entries, new_ids })
     }
 }
-
 
 /// The subheader table shared by every disc in an archive, sorted by bytes.
 #[derive(Debug)]
@@ -518,7 +534,6 @@ pub struct SubheaderTable {
     /// The sorted ID of each registration ID.
     new_ids: Vec<u16>,
 }
-
 
 impl SubheaderTable {
     /// Replaces the registration IDs in a disc's subheader index with
@@ -533,10 +548,12 @@ impl SubheaderTable {
     /// never handed out. Entries before it have already been replaced.
     pub fn renumber(
         &self,
-        subheader_index: &mut [SubHeaderEntry]
+        subheader_index: &mut [SubHeaderEntry],
     ) -> Result<(), SpriteShrinkCDError> {
         for entry in subheader_index {
-            entry.data_id = self.new_ids.get(usize::from(entry.data_id))
+            entry.data_id = self
+                .new_ids
+                .get(usize::from(entry.data_id))
                 .copied()
                 .ok_or(MapperError::UnregisteredSubheader(entry.data_id))?;
         }
@@ -544,7 +561,6 @@ impl SubheaderTable {
         Ok(())
     }
 }
-
 
 /// Sorts a registry's entries by their bytes. Returns the entries in that
 /// order, and a table giving each registration ID's position in it.
@@ -558,10 +574,8 @@ where
     I: Copy + Default + TryFrom<usize>,
     usize: TryFrom<I>,
 {
-    let mut pairs: Vec<(K, I)> = map
-        .iter()
-        .map(|pair| (pair.key().clone(), *pair.value()))
-        .collect();
+    let mut pairs: Vec<(K, I)> =
+        map.iter().map(|pair| (pair.key().clone(), *pair.value())).collect();
 
     // Keys are unique, so an unstable sort still has one result.
     pairs.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
@@ -570,7 +584,8 @@ where
     let mut entries = Vec::with_capacity(pairs.len());
 
     for (position, (key, old_id)) in pairs.into_iter().enumerate() {
-        let slot = usize::try_from(old_id).ok()
+        let slot = usize::try_from(old_id)
+            .ok()
             .and_then(|old| new_ids.get_mut(old))?;
         *slot = I::try_from(position).ok()?;
         entries.push(key);
@@ -581,14 +596,9 @@ where
 
 impl Default for SubheaderRegistry {
     fn default() -> Self {
-        Self {
-            map: DashMap::new(),
-            next_id: AtomicU16::new(0),
-        }
+        Self { map: DashMap::new(), next_id: AtomicU16::new(0) }
     }
 }
-
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MsfTime {
@@ -596,7 +606,6 @@ pub struct MsfTime {
     pub second: u8,
     pub frame: u8,
 }
-
 
 impl MsfTime {
     /// Converts the MSF time into an absolute total number of frames, aka
@@ -629,14 +638,14 @@ impl Display for MsfTime {
     }
 }
 
-
-#[derive(Clone, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize)]
+#[derive(
+    Clone, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize,
+)]
 pub struct RleSectorMap {
     pub runs: Vec<(u32, SectorType)>,
 }
 
-
-pub struct SectorAnalysis{
+pub struct SectorAnalysis {
     pub sector_type: SectorType,
     pub exception_data: Option<Vec<u8>>,
 }
@@ -652,7 +661,6 @@ impl fmt::Debug for SectorMap {
             .finish()
     }
 }
-
 
 pub struct SectorMapResult {
     pub sector_map: SectorMap,
@@ -672,9 +680,8 @@ impl fmt::Debug for SectorMapResult {
     }
 }
 
-
 #[derive(
-    Clone, Copy, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize
+    Clone, Copy, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize,
 )]
 pub enum SectorType {
     Audio,
@@ -692,7 +699,7 @@ pub enum SectorType {
     ZeroedAudio,
     ZeroedMode1Data,
     ZeroedMode2Data,
-    None
+    None,
 }
 
 impl SectorType {
@@ -701,14 +708,21 @@ impl SectorType {
     #[must_use]
     pub fn data_size(&self) -> u16 {
         match self {
-            SectorType::Mode1 | SectorType::Mode1Exception
-            | SectorType::Mode2Form1 | SectorType::Mode2Form1Exception
-            | SectorType::PregapMode1 | SectorType::PregapMode1Exception
-            | SectorType::PregapMode2 | SectorType::PregapMode2Exception => 2048,
+            SectorType::Mode1
+            | SectorType::Mode1Exception
+            | SectorType::Mode2Form1
+            | SectorType::Mode2Form1Exception
+            | SectorType::PregapMode1
+            | SectorType::PregapMode1Exception
+            | SectorType::PregapMode2
+            | SectorType::PregapMode2Exception => 2048,
             SectorType::Mode2Form2 | SectorType::Mode2Form2Exception => 2324,
-            SectorType::Audio | SectorType::PregapAudio | SectorType::ZeroedAudio
-            | SectorType::ZeroedMode1Data | SectorType::ZeroedMode2Data => 2352,
-            SectorType::None => 0
+            SectorType::Audio
+            | SectorType::PregapAudio
+            | SectorType::ZeroedAudio
+            | SectorType::ZeroedMode1Data
+            | SectorType::ZeroedMode2Data => 2352,
+            SectorType::None => 0,
         }
     }
 
@@ -718,15 +732,22 @@ impl SectorType {
     #[must_use]
     pub fn excep_size(&self) -> usize {
         match self {
-            SectorType::Mode1Exception | SectorType::Mode2Form1Exception
+            SectorType::Mode1Exception
+            | SectorType::Mode2Form1Exception
             | SectorType::PregapMode1Exception
             | SectorType::PregapMode2Exception => 296,
             SectorType::Mode2Form2Exception => 20,
-            SectorType::Audio | SectorType::Mode1 | SectorType::Mode2Form1
-            | SectorType::Mode2Form2 | SectorType::PregapMode1
-            | SectorType::PregapMode2 | SectorType::PregapAudio
-            | SectorType::ZeroedAudio | SectorType::ZeroedMode1Data
-            | SectorType::ZeroedMode2Data | SectorType::None => 0,
+            SectorType::Audio
+            | SectorType::Mode1
+            | SectorType::Mode2Form1
+            | SectorType::Mode2Form2
+            | SectorType::PregapMode1
+            | SectorType::PregapMode2
+            | SectorType::PregapAudio
+            | SectorType::ZeroedAudio
+            | SectorType::ZeroedMode1Data
+            | SectorType::ZeroedMode2Data
+            | SectorType::None => 0,
         }
     }
 
@@ -734,18 +755,24 @@ impl SectorType {
     /// for it, or `None` for audio, which is stored as FLAC blocks.
     pub(crate) fn user_data_range(self) -> Option<Range<usize>> {
         match self {
-            SectorType::Mode1 | SectorType::Mode1Exception
-            | SectorType::PregapMode1 | SectorType::PregapMode1Exception =>
-                Some(16..2064),
-            SectorType::Mode2Form1 | SectorType::Mode2Form1Exception
-            | SectorType::PregapMode2 | SectorType::PregapMode2Exception =>
-                Some(24..2072),
-            SectorType::Mode2Form2 | SectorType::Mode2Form2Exception =>
-                Some(24..2348),
-            SectorType::ZeroedMode1Data | SectorType::ZeroedMode2Data =>
-                Some(0..2352),
-            SectorType::Audio | SectorType::PregapAudio
-            | SectorType::ZeroedAudio | SectorType::None => None,
+            SectorType::Mode1
+            | SectorType::Mode1Exception
+            | SectorType::PregapMode1
+            | SectorType::PregapMode1Exception => Some(16..2064),
+            SectorType::Mode2Form1
+            | SectorType::Mode2Form1Exception
+            | SectorType::PregapMode2
+            | SectorType::PregapMode2Exception => Some(24..2072),
+            SectorType::Mode2Form2 | SectorType::Mode2Form2Exception => {
+                Some(24..2348)
+            }
+            SectorType::ZeroedMode1Data | SectorType::ZeroedMode2Data => {
+                Some(0..2352)
+            }
+            SectorType::Audio
+            | SectorType::PregapAudio
+            | SectorType::ZeroedAudio
+            | SectorType::None => None,
         }
     }
 
@@ -754,10 +781,12 @@ impl SectorType {
     /// otherwise.
     pub(crate) fn metadata_range(self) -> Range<usize> {
         match self {
-            SectorType::Mode2Form1 | SectorType::Mode2Form1Exception
-            | SectorType::Mode2Form2 | SectorType::Mode2Form2Exception
-            | SectorType::PregapMode2 | SectorType::PregapMode2Exception =>
-                16..24,
+            SectorType::Mode2Form1
+            | SectorType::Mode2Form1Exception
+            | SectorType::Mode2Form2
+            | SectorType::Mode2Form2Exception
+            | SectorType::PregapMode2
+            | SectorType::PregapMode2Exception => 16..24,
             _ => 2068..2076,
         }
     }
@@ -774,7 +803,6 @@ impl SectorType {
         )
     }
 }
-
 
 /// The length in bytes of each section of an SSMD archive's metadata and
 /// stored data, in the order they're written, for
@@ -793,21 +821,28 @@ pub struct SSMDSectionLengths {
 
 #[repr(C)]
 #[derive(
-    Clone, Copy, Debug, Eq, FromBytes, Immutable, IntoBytes, PartialEq, Pod,
-    Zeroable
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    FromBytes,
+    Immutable,
+    IntoBytes,
+    PartialEq,
+    Pod,
+    Zeroable,
 )]
 pub struct SSMDFormatData {
-    pub enc_disc_manifest:      FileRegion,
-    pub data_dictionary:        FileRegion,
-    pub enc_chunk_index:        FileRegion,
-    pub enc_audio_index:        FileRegion,
-    pub enc_excep_index:        FileRegion,
-    pub subheader_table:        FileRegion,
-    pub exception_data:         FileRegion,
-    pub audio_data:             FileRegion,
-    pub data_offset:            u64,
+    pub enc_disc_manifest: FileRegion,
+    pub data_dictionary: FileRegion,
+    pub enc_chunk_index: FileRegion,
+    pub enc_audio_index: FileRegion,
+    pub enc_excep_index: FileRegion,
+    pub subheader_table: FileRegion,
+    pub exception_data: FileRegion,
+    pub audio_data: FileRegion,
+    pub data_offset: u64,
 }
-
 
 impl SSMDFormatData {
     pub const SIZE: u64 = mem::size_of::<SSMDFormatData>() as u64;
@@ -825,45 +860,47 @@ impl SSMDFormatData {
         let enc_chunk_idx_offset = data_dict_offset + lengths.data_dictionary;
         let enc_audio_idx_offset = enc_chunk_idx_offset + lengths.chunk_index;
         let enc_except_idx_offset = enc_audio_idx_offset + lengths.audio_index;
-        let subheader_tbl_offset = enc_except_idx_offset + lengths.exception_index;
-        let exception_data_offset = subheader_tbl_offset + lengths.subheader_table;
+        let subheader_tbl_offset =
+            enc_except_idx_offset + lengths.exception_index;
+        let exception_data_offset =
+            subheader_tbl_offset + lengths.subheader_table;
         let audio_data_offset = exception_data_offset + lengths.exception_data;
         let data_offset = audio_data_offset + lengths.audio_data;
 
         SSMDFormatData {
             enc_disc_manifest: FileRegion {
                 offset: man_offset,
-                length: lengths.disc_manifest
+                length: lengths.disc_manifest,
             },
             data_dictionary: FileRegion {
                 offset: data_dict_offset,
-                length: lengths.data_dictionary
+                length: lengths.data_dictionary,
             },
             enc_chunk_index: FileRegion {
                 offset: enc_chunk_idx_offset,
-                length: lengths.chunk_index
+                length: lengths.chunk_index,
             },
             enc_audio_index: FileRegion {
                 offset: enc_audio_idx_offset,
-                length: lengths.audio_index
+                length: lengths.audio_index,
             },
             enc_excep_index: FileRegion {
                 offset: enc_except_idx_offset,
-                length: lengths.exception_index
+                length: lengths.exception_index,
             },
             subheader_table: FileRegion {
                 offset: subheader_tbl_offset,
-                length: lengths.subheader_table
+                length: lengths.subheader_table,
             },
             exception_data: FileRegion {
                 offset: exception_data_offset,
-                length: lengths.exception_data
+                length: lengths.exception_data,
             },
             audio_data: FileRegion {
                 offset: audio_data_offset,
-                length: lengths.audio_data
+                length: lengths.audio_data,
             },
-            data_offset
+            data_offset,
         }
     }
 
@@ -904,29 +941,42 @@ impl SSMDFormatData {
     /// in a `u64` or is past the start of the stored data.
     ///
     /// [`parse_ssmd_prefix`]: crate::parse_ssmd_prefix
-    pub fn metadata_end(&self, header: &FileHeader) -> Result<u64, SpriteShrinkCDError> {
-        Ok(FileRegion::metadata_end(&[
-            FileRegion { offset: 0, length: FileHeader::HEADER_SIZE.into() },
-            FileRegion {
-                offset: header.enc_toc_offset.into(),
-                length: header.enc_toc_length.into(),
-            },
-            FileRegion { offset: header.format_data_offset.into(), length: Self::SIZE },
-            self.enc_disc_manifest,
-            self.data_dictionary,
-            self.enc_chunk_index,
-            self.enc_audio_index,
-            self.enc_excep_index,
-            self.subheader_table,
-            self.exception_data,
-        ], self.data_start())?)
+    pub fn metadata_end(
+        &self,
+        header: &FileHeader,
+    ) -> Result<u64, SpriteShrinkCDError> {
+        Ok(FileRegion::metadata_end(
+            &[
+                FileRegion {
+                    offset: 0,
+                    length: FileHeader::HEADER_SIZE.into(),
+                },
+                FileRegion {
+                    offset: header.enc_toc_offset.into(),
+                    length: header.enc_toc_length.into(),
+                },
+                FileRegion {
+                    offset: header.format_data_offset.into(),
+                    length: Self::SIZE,
+                },
+                self.enc_disc_manifest,
+                self.data_dictionary,
+                self.enc_chunk_index,
+                self.enc_audio_index,
+                self.enc_excep_index,
+                self.subheader_table,
+                self.exception_data,
+            ],
+            self.data_start(),
+        )?)
     }
 
     /// Where the stored data starts: the audio blob, or the data chunks
     /// if they come first. An `audio_data` with offset and length both 0
     /// means there is no audio, so only `data_offset` counts.
     fn data_start(&self) -> u64 {
-        let no_audio = self.audio_data.offset == 0 && self.audio_data.length == 0;
+        let no_audio =
+            self.audio_data.offset == 0 && self.audio_data.length == 0;
         if no_audio {
             self.data_offset
         } else {
@@ -940,14 +990,14 @@ impl SSMDFormatData {
     pub fn to_le_bytes(&self) -> [u8; size_of::<Self>()] {
         bytemuck::cast(SSMDFormatData {
             enc_disc_manifest: FileRegion::to_le(self.enc_disc_manifest),
-            data_dictionary:   FileRegion::to_le(self.data_dictionary),
-            enc_chunk_index:   FileRegion::to_le(self.enc_chunk_index),
-            enc_audio_index:   FileRegion::to_le(self.enc_audio_index),
-            enc_excep_index:   FileRegion::to_le(self.enc_excep_index),
-            subheader_table:   FileRegion::to_le(self.subheader_table),
-            exception_data:    FileRegion::to_le(self.exception_data),
-            audio_data:        FileRegion::to_le(self.audio_data),
-            data_offset:       self.data_offset.to_le(),
+            data_dictionary: FileRegion::to_le(self.data_dictionary),
+            enc_chunk_index: FileRegion::to_le(self.enc_chunk_index),
+            enc_audio_index: FileRegion::to_le(self.enc_audio_index),
+            enc_excep_index: FileRegion::to_le(self.enc_excep_index),
+            subheader_table: FileRegion::to_le(self.subheader_table),
+            exception_data: FileRegion::to_le(self.exception_data),
+            audio_data: FileRegion::to_le(self.audio_data),
+            data_offset: self.data_offset.to_le(),
         })
     }
 
@@ -958,18 +1008,17 @@ impl SSMDFormatData {
         let raw: SSMDFormatData = bytemuck::cast(*bytes);
         SSMDFormatData {
             enc_disc_manifest: FileRegion::from_le(raw.enc_disc_manifest),
-            data_dictionary:   FileRegion::from_le(raw.data_dictionary),
-            enc_chunk_index:   FileRegion::from_le(raw.enc_chunk_index),
-            enc_audio_index:   FileRegion::from_le(raw.enc_audio_index),
-            enc_excep_index:   FileRegion::from_le(raw.enc_excep_index),
-            subheader_table:   FileRegion::from_le(raw.subheader_table),
-            exception_data:    FileRegion::from_le(raw.exception_data),
-            audio_data:        FileRegion::from_le(raw.audio_data),
-            data_offset:       u64::from_le(raw.data_offset),
+            data_dictionary: FileRegion::from_le(raw.data_dictionary),
+            enc_chunk_index: FileRegion::from_le(raw.enc_chunk_index),
+            enc_audio_index: FileRegion::from_le(raw.enc_audio_index),
+            enc_excep_index: FileRegion::from_le(raw.enc_excep_index),
+            subheader_table: FileRegion::from_le(raw.subheader_table),
+            exception_data: FileRegion::from_le(raw.exception_data),
+            audio_data: FileRegion::from_le(raw.audio_data),
+            data_offset: u64::from_le(raw.data_offset),
         }
     }
 }
-
 
 #[derive(Debug)]
 pub struct SSMDIndices<H> {
@@ -978,26 +1027,27 @@ pub struct SSMDIndices<H> {
     pub exception_index: Vec<u64>,
 }
 
-
 /// The `collection_id` of a disc in no collection (no playlist). Groups
 /// use 0 to 254, so an archive holds at most 255 of them.
 pub const NO_COLLECTION: u8 = u8::MAX;
 
-#[derive(Decode, Encode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(
+    Decode, Encode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq,
+)]
 pub struct SSMDTocEntry {
     pub filename: String,
     pub collection_id: u8,
     pub uncompressed_size: u64,
 }
 
-
-#[derive(Clone, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize)]
+#[derive(
+    Clone, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize,
+)]
 pub struct SubHeaderEntry {
     pub start_lba: u32,
     pub count: u32,
-    pub data_id: u16
+    pub data_id: u16,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Track {
@@ -1016,16 +1066,14 @@ pub struct Track {
     pub session: TrackSession,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackIndex {
     pub number: u8,
     pub position: MsfTime,
 }
 
-
 #[derive(
-    Clone, Copy, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize
+    Clone, Copy, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize,
 )]
 pub enum TrackType {
     Audio,
@@ -1042,7 +1090,6 @@ impl Display for TrackType {
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1095,7 +1142,10 @@ mod tests {
     #[test]
     fn msf_time_prints_two_digits_per_field() {
         assert_eq!(MsfTime::from_total_frames(0).to_string(), "00:00:00");
-        assert_eq!(MsfTime::from_total_frames(4500 + 75 + 1).to_string(), "01:01:01");
+        assert_eq!(
+            MsfTime::from_total_frames(4500 + 75 + 1).to_string(),
+            "01:01:01"
+        );
         assert_eq!(
             MsfTime { minute: 99, second: 59, frame: 74 }.to_string(),
             "99:59:74"
@@ -1123,7 +1173,9 @@ mod tests {
             // A disc that met the entries in their listed order.
             let mut disc: Vec<(u32, u32)> = (0u32..)
                 .zip(&entries)
-                .map(|(lba, data)| (lba, registry.get_or_register(data.clone())))
+                .map(|(lba, data)| {
+                    (lba, registry.get_or_register(data.clone()))
+                })
                 .collect();
             let table = registry.sorted_table().unwrap();
             table.renumber(&mut disc).unwrap();
@@ -1131,7 +1183,10 @@ mod tests {
         };
 
         let (blob, index, disc) = build([0, 1, 2]);
-        assert_eq!((blob.clone(), index.clone(), disc.clone()), build([2, 0, 1]));
+        assert_eq!(
+            (blob.clone(), index.clone(), disc.clone()),
+            build([2, 0, 1])
+        );
         assert_eq!(index, [0, 20, 316]);
         for ((_, id), data) in disc.iter().zip(&entries) {
             let start = usize::try_from(index[*id as usize]).unwrap();
@@ -1150,16 +1205,22 @@ mod tests {
                 registry.get_or_register(data);
             }
             let entry = |start_lba, data| SubHeaderEntry {
-                start_lba, count: 1, data_id: registry.get_or_register(data)
+                start_lba,
+                count: 1,
+                data_id: registry.get_or_register(data),
             };
-            let mut disc = vec![entry(0, form2), entry(1, mode2), entry(2, form2)];
+            let mut disc =
+                vec![entry(0, form2), entry(1, mode2), entry(2, form2)];
             let table = registry.sorted_table().unwrap();
             table.renumber(&mut disc).unwrap();
             (table.entries, disc)
         };
 
         let (entries, disc) = build([form2, mode2, zeros]);
-        assert_eq!((entries.clone(), disc.clone()), build([zeros, mode2, form2]));
+        assert_eq!(
+            (entries.clone(), disc.clone()),
+            build([zeros, mode2, form2])
+        );
         assert_eq!(entries, [zeros, mode2, form2]);
         let ids: Vec<u16> = disc.iter().map(|entry| entry.data_id).collect();
         assert_eq!(ids, [2, 1, 2]);
@@ -1170,7 +1231,8 @@ mod tests {
         let registry = SubheaderRegistry::default();
         registry.get_or_register([0; 8]);
         let mut disc = [SubHeaderEntry { start_lba: 0, count: 1, data_id: 1 }];
-        let err = registry.sorted_table().unwrap().renumber(&mut disc).unwrap_err();
+        let err =
+            registry.sorted_table().unwrap().renumber(&mut disc).unwrap_err();
         assert!(matches!(
             err,
             SpriteShrinkCDError::Mapper(MapperError::UnregisteredSubheader(1))

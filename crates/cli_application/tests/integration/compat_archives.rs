@@ -82,7 +82,8 @@ fn assert_file_version(archive: &Path, expected: u32) {
     let header = parse_file_header(&bytes[..36]).unwrap();
 
     assert_eq!(
-        header.file_version, expected,
+        header.file_version,
+        expected,
         "{} has the wrong file_version",
         archive.display()
     );
@@ -91,9 +92,12 @@ fn assert_file_version(archive: &Path, expected: u32) {
 
 fn extract(archive: &Path, out_dir: &Path, indices: &str) {
     run_cli(&[
-        "-i", archive.to_str().unwrap(),
-        "-o", out_dir.to_str().unwrap(),
-        "-e", indices,
+        "-i",
+        archive.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "-e",
+        indices,
     ]);
 }
 
@@ -168,7 +172,10 @@ fn a_2_0_archive_is_refused_with_how_to_recover_it() {
             "Archive format 2.0 is not supported. This version reads format 2.1.",
             "Extract it with that version, then compress the files again",
         ] {
-            assert!(stderr.contains(expected), "{name}: missing {expected:?}\n{stderr}");
+            assert!(
+                stderr.contains(expected),
+                "{name}: missing {expected:?}\n{stderr}"
+            );
         }
     }
 }
@@ -197,9 +204,12 @@ fn assert_truncated_copies_fail_cleanly(
         fs::create_dir(&out_dir).unwrap();
 
         let output = cli_output(&[
-            "-i", truncated.to_str().unwrap(),
-            "-o", out_dir.to_str().unwrap(),
-            "-e", indices,
+            "-i",
+            truncated.to_str().unwrap(),
+            "-o",
+            out_dir.to_str().unwrap(),
+            "-e",
+            indices,
         ]);
 
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -230,13 +240,17 @@ fn assert_truncated_copies_fail_cleanly(
 #[test]
 fn v2_1_ssmc_truncated_archive_reports_error() {
     assert_truncated_copies_fail_cleanly(
-        &compat_path(V2_1_DIR, "roms.ssmc"), "1-3", &ROMS,
+        &compat_path(V2_1_DIR, "roms.ssmc"),
+        "1-3",
+        &ROMS,
     );
 }
 
 #[test]
 fn v2_1_ssmd_truncated_archive_reports_error() {
     assert_truncated_copies_fail_cleanly(
-        &compat_path(V2_1_DIR, "disc.ssmd"), "1", &[DISC],
+        &compat_path(V2_1_DIR, "disc.ssmd"),
+        "1",
+        &[DISC],
     );
 }

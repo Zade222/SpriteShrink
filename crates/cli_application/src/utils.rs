@@ -1,6 +1,4 @@
-use std::{
-    cmp::min,
-};
+use std::{cmp::min};
 
 use sysinfo::System;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -9,13 +7,9 @@ use thread_priority::{ThreadPriority, set_current_thread_priority};
 use thread_priority::ThreadPriorityValue;
 #[cfg(target_os = "windows")]
 use thread_priority::WinAPIThreadPriority;
-use tracing::{
-    debug,
-};
+use tracing::{debug};
 
-use crate::{
-    error_handling::CliError
-};
+use crate::{error_handling::CliError};
 
 /// Determines whether compression should keep the unique chunks in memory,
 /// or keep only where each was found and read it again from the inputs.
@@ -42,9 +36,7 @@ use crate::{
 ///   memory.
 /// * `false` if it is safer to read them again from the inputs to avoid
 ///   potential out-of-memory errors.
-pub fn process_in_memory_check (
-    input_data_size: u64,
-) -> bool {
+pub fn process_in_memory_check(input_data_size: u64) -> bool {
     /*Only the memory figures are read: refreshing everything reads every
     process's /proc entries, tens of thousands of reads on a busy system.*/
     let mut system_info = System::new();
@@ -66,18 +58,22 @@ pub fn process_in_memory_check (
     }
 }
 
-
 pub fn set_priority() -> Result<(), CliError> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let priority = ThreadPriority::Crossplatform(
         //30 is within the 0..=99 the crate accepts.
-        ThreadPriorityValue::try_from(30_u8).map_err(CliError::InternalError)?
+        ThreadPriorityValue::try_from(30_u8)
+            .map_err(CliError::InternalError)?,
     );
 
     #[cfg(target_os = "windows")]
     let priority = ThreadPriority::Os(WinAPIThreadPriority::BelowNormal.into());
 
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    ))]
     set_current_thread_priority(priority)?;
 
     Ok(())

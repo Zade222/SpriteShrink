@@ -22,33 +22,30 @@ use std::{
 
 use bitcode::Encode;
 use sprite_shrink::{
-    HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_DICTIONARY_SIZE,
-    ChunkLocation, ChunkOptions, ChunkStorage, CompressOptions,
-    CompressionResult, DictionaryTraining, FileHeader, Hashable, parse_file_header,
+    HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_DICTIONARY_SIZE, ChunkLocation,
+    ChunkOptions, ChunkStorage, CompressOptions, CompressionResult,
+    DictionaryTraining, FileHeader, Hashable, parse_file_header,
     ffi::{
         SS_DICTIONARY_FAST, SS_DICTIONARY_FULL, SS_STORAGE_MEMORY,
-        SS_STORAGE_SOURCE,
-        SsChunkOptions, SsCompressOptions, SsCompressed, SsProgress, SsStage,
+        SS_STORAGE_SOURCE, SsChunkOptions, SsCompressOptions, SsCompressed,
+        SsProgress, SsStage,
     },
 };
 use sprite_shrink_cd::{
-    NO_COLLECTION,
-    ContentBlock, DiscArea, DiscFile, DiscIndex, DiscInput, DiscManifest,
-    DiscTrack, RleSectorMap, SSMDFormatData, SSMDPrefix, SSMDTocEntry, SectorType,
-    SpriteShrinkCDError, TrackSession, TrackType,
-    build_ssmd_prefix, chunk_discs, compress_audio_block, decode_ssmd_format_data,
-    decompress_flac_block, parse_cue_sheet, rebuild_sector_bitwise,
-    generate_cue_string,
-    generate_split_cue_string,
+    NO_COLLECTION, ContentBlock, DiscArea, DiscFile, DiscIndex, DiscInput,
+    DiscManifest, DiscTrack, RleSectorMap, SSMDFormatData, SSMDPrefix,
+    SSMDTocEntry, SectorType, SpriteShrinkCDError, TrackSession, TrackType,
+    build_ssmd_prefix, chunk_discs, compress_audio_block,
+    decode_ssmd_format_data, decompress_flac_block, parse_cue_sheet,
+    rebuild_sector_bitwise, generate_cue_string, generate_split_cue_string,
     ffi::{
         SsmdArchive, SsCallbackStatus, SsmdDiscReader, SsStatus,
-        SsmdCompressor, SsmdDiscInput,
-        ssmd_archive_disc_count, ssmd_archive_free, ssmd_archive_open_memory,
-        ssmd_archive_open_reader, ssmd_compressor_chunk,
-        ssmd_compressor_compress, ssmd_compressor_free, ssmd_compressor_new,
-        ssmd_compressor_set_progress, ssmd_compressor_test_compression,
-        ssmd_compressor_unique_size, ssmd_compressor_verify,
-        ssmd_disc_collection, ssmd_disc_cue_sheet,
+        SsmdCompressor, SsmdDiscInput, ssmd_archive_disc_count,
+        ssmd_archive_free, ssmd_archive_open_memory, ssmd_archive_open_reader,
+        ssmd_compressor_chunk, ssmd_compressor_compress, ssmd_compressor_free,
+        ssmd_compressor_new, ssmd_compressor_set_progress,
+        ssmd_compressor_test_compression, ssmd_compressor_unique_size,
+        ssmd_compressor_verify, ssmd_disc_collection, ssmd_disc_cue_sheet,
         ssmd_disc_file_count, ssmd_disc_file_name, ssmd_disc_file_size,
         ssmd_disc_keeps_layout, ssmd_disc_name, ssmd_disc_reader_free,
         ssmd_disc_reader_open, ssmd_disc_reader_read, ssmd_disc_size,
@@ -94,7 +91,11 @@ fn three_files(names: [&str; 3], second_area: DiscArea) -> Vec<DiscFile> {
             sector_count: 3,
             tracks: vec![track(1, DiscArea::SingleDensity)],
         },
-        DiscFile { name: names[1].to_string(), sector_count: 0, tracks: Vec::new() },
+        DiscFile {
+            name: names[1].to_string(),
+            sector_count: 0,
+            tracks: Vec::new(),
+        },
         DiscFile {
             name: names[2].to_string(),
             sector_count: 2,
@@ -103,12 +104,19 @@ fn three_files(names: [&str; 3], second_area: DiscArea) -> Vec<DiscFile> {
     ]
 }
 
-fn manifest<H: Copy>(files: Vec<DiscFile>, hash: H, image: &[u8]) -> DiscManifest<H> {
+fn manifest<H: Copy>(
+    files: Vec<DiscFile>,
+    hash: H,
+    image: &[u8],
+) -> DiscManifest<H> {
     DiscManifest {
         files,
         lba_map: vec![(0, 150)],
         rle_sector_map: RleSectorMap {
-            runs: vec![(u32::try_from(DISC_SECTORS).unwrap(), SectorType::Audio)],
+            runs: vec![(
+                u32::try_from(DISC_SECTORS).unwrap(),
+                SectorType::Audio,
+            )],
         },
         audio_block_map: vec![ContentBlock {
             start_sector: 0,
@@ -153,7 +161,9 @@ fn build_with<H: Hashable + Encode>(
 
     let names = ["plain.bin", "gdrom.bin", "clash.bin", "folder.bin"];
     let collections = [0, 0, 1, NO_COLLECTION];
-    let mut toc: Vec<SSMDTocEntry> = names.iter().zip(collections)
+    let mut toc: Vec<SSMDTocEntry> = names
+        .iter()
+        .zip(collections)
         .map(|(name, collection_id)| SSMDTocEntry {
             filename: (*name).to_string(),
             collection_id,
@@ -161,10 +171,35 @@ fn build_with<H: Hashable + Encode>(
         })
         .collect();
     let mut manifests = vec![
-        manifest(three_files(["a.bin", "empty.bin", "b.bin"], DiscArea::SingleDensity), hash, &image),
-        manifest(three_files(["g1.bin", "g0.bin", "g2.bin"], DiscArea::HighDensity), hash, &image),
-        manifest(three_files(["Track.bin", "empty.bin", "track.BIN"], DiscArea::SingleDensity), hash, &image),
-        manifest(three_files(["a.bin", "empty.bin", "sub/b.bin"], DiscArea::SingleDensity), hash, &image),
+        manifest(
+            three_files(
+                ["a.bin", "empty.bin", "b.bin"],
+                DiscArea::SingleDensity,
+            ),
+            hash,
+            &image,
+        ),
+        manifest(
+            three_files(["g1.bin", "g0.bin", "g2.bin"], DiscArea::HighDensity),
+            hash,
+            &image,
+        ),
+        manifest(
+            three_files(
+                ["Track.bin", "empty.bin", "track.BIN"],
+                DiscArea::SingleDensity,
+            ),
+            hash,
+            &image,
+        ),
+        manifest(
+            three_files(
+                ["a.bin", "empty.bin", "sub/b.bin"],
+                DiscArea::SingleDensity,
+            ),
+            hash,
+            &image,
+        ),
     ];
     edit(&mut toc, &mut manifests);
 
@@ -174,7 +209,8 @@ fn build_with<H: Hashable + Encode>(
         enc_chunk_index: Vec::new(),
         enc_chunk_index_size: 0,
     };
-    let audio_block_index = [(hash, ChunkLocation { offset: 0, compressed_length: flac_len })];
+    let audio_block_index =
+        [(hash, ChunkLocation { offset: 0, compressed_length: flac_len })];
     let mut bytes = build_ssmd_prefix(&SSMDPrefix {
         toc: &toc,
         disc_manifests: &manifests,
@@ -282,13 +318,21 @@ impl Drop for Opened<'_> {
     }
 }
 
-fn open<'a>(how: Open, bytes: &'a [u8], reader: &'a Reader) -> Result<Opened<'a>, SsStatus> {
+fn open<'a>(
+    how: Open,
+    bytes: &'a [u8],
+    reader: &'a Reader,
+) -> Result<Opened<'a>, SsStatus> {
     let mut archive = ptr::null_mut();
     let status = match how {
         // SAFETY: `bytes` outlives the returned `Opened`, which frees the
         // archive, and isn't written meanwhile; `archive` is a local.
         Open::Memory => unsafe {
-            ssmd_archive_open_memory(bytes.as_ptr(), bytes.len(), &raw mut archive)
+            ssmd_archive_open_memory(
+                bytes.as_ptr(),
+                bytes.len(),
+                &raw mut archive,
+            )
         },
         // SAFETY: `reader` outlives the returned `Opened`, which frees the
         // archive; `read_bytes` uses only atomics and immutable bytes, so
@@ -309,7 +353,9 @@ fn open<'a>(how: Open, bytes: &'a [u8], reader: &'a Reader) -> Result<Opened<'a>
 }
 
 /// Calls an accessor that writes one value.
-fn get<T: Default>(call: impl FnOnce(*mut T) -> SsStatus) -> Result<T, SsStatus> {
+fn get<T: Default>(
+    call: impl FnOnce(*mut T) -> SsStatus,
+) -> Result<T, SsStatus> {
     let mut value = T::default();
     match call(&raw mut value) {
         SsStatus::Ok => Ok(value),
@@ -369,7 +415,9 @@ impl Opened<'_> {
 
     fn file_name(&self, disc: usize, file: usize) -> Result<String, SsStatus> {
         // SAFETY: the archive is open and `out` is a local from `get_str`.
-        get_str(self, |out| unsafe { ssmd_disc_file_name(self.archive, disc, file, out) })
+        get_str(self, |out| unsafe {
+            ssmd_disc_file_name(self.archive, disc, file, out)
+        })
     }
 
     fn file_size(&self, disc: usize, file: usize) -> Result<u64, SsStatus> {
@@ -384,14 +432,21 @@ impl Opened<'_> {
         let mut len = 0;
         // SAFETY: the archive is open, and both out-pointers are locals.
         let status = unsafe {
-            ssmd_disc_cue_sheet(self.archive, disc, split, &raw mut sheet, &raw mut len)
+            ssmd_disc_cue_sheet(
+                self.archive,
+                disc,
+                split,
+                &raw mut sheet,
+                &raw mut len,
+            )
         };
         if status != SsStatus::Ok {
             return Err(status);
         }
         // SAFETY: on success `sheet` is a nul-terminated string, the
         // caller's until freed below.
-        let text = unsafe { CStr::from_ptr(sheet) }.to_string_lossy().into_owned();
+        let text =
+            unsafe { CStr::from_ptr(sheet) }.to_string_lossy().into_owned();
         // SAFETY: `sheet` came from `ssmd_disc_cue_sheet` and isn't used
         // again.
         unsafe { ssmd_string_free(sheet) };
@@ -422,7 +477,12 @@ impl DiscReader<'_> {
         // SAFETY: the reader is open and used by this thread only, and
         // `buffer` has room for `count` sectors, which nothing else uses.
         let status = unsafe {
-            ssmd_disc_reader_read(self.reader, first, count, buffer.as_mut_ptr())
+            ssmd_disc_reader_read(
+                self.reader,
+                first,
+                count,
+                buffer.as_mut_ptr(),
+            )
         };
         match status {
             SsStatus::Ok => {
@@ -478,7 +538,12 @@ unsafe extern "C" fn write_bytes(
     SsCallbackStatus::Ok as i32
 }
 
-fn write(archive: &Opened, disc: usize, split: bool, writer: &Writer) -> SsStatus {
+fn write(
+    archive: &Opened,
+    disc: usize,
+    split: bool,
+    writer: &Writer,
+) -> SsStatus {
     // SAFETY: the archive is open, and `writer` outlives the call.
     unsafe {
         ssmd_disc_write(
@@ -550,9 +615,14 @@ fn an_archive_opened_either_way_describes_its_discs() {
         assert_eq!(archive.keeps_layout(GDROM), Ok(true));
         assert_eq!(archive.file_count(PLAIN), Ok(3));
 
-        let names: Vec<_> = (0..3).map(|file| archive.file_name(PLAIN, file)).collect();
-        assert_eq!(names, [Ok("a.bin".into()), Ok("empty.bin".into()), Ok("b.bin".into())]);
-        let sizes: Vec<_> = (0..3).map(|file| archive.file_size(PLAIN, file)).collect();
+        let names: Vec<_> =
+            (0..3).map(|file| archive.file_name(PLAIN, file)).collect();
+        assert_eq!(
+            names,
+            [Ok("a.bin".into()), Ok("empty.bin".into()), Ok("b.bin".into())]
+        );
+        let sizes: Vec<_> =
+            (0..3).map(|file| archive.file_size(PLAIN, file)).collect();
         assert_eq!(sizes, [Ok(3 * 2352), Ok(0), Ok(2 * 2352)]);
 
         assert_eq!(archive.file_name(FOLDER, 2), Err(SsStatus::InvalidName));
@@ -568,10 +638,12 @@ fn a_null_archive_or_out_pointer_is_refused() {
     let archive = open(Open::Memory, &built.bytes, &reader).unwrap();
 
     // SAFETY: a null archive is what's tested; `out` is a local.
-    let null_archive = get(|out| unsafe { ssmd_disc_size(ptr::null(), PLAIN, out) });
+    let null_archive =
+        get(|out| unsafe { ssmd_disc_size(ptr::null(), PLAIN, out) });
     assert_eq!(null_archive, Err(SsStatus::NullArgument));
     // SAFETY: the archive is open; a null out-pointer is what's tested.
-    let null_out = unsafe { ssmd_disc_size(archive.archive, PLAIN, ptr::null_mut()) };
+    let null_out =
+        unsafe { ssmd_disc_size(archive.archive, PLAIN, ptr::null_mut()) };
     assert_eq!(null_out, SsStatus::NullArgument);
 }
 
@@ -586,7 +658,10 @@ fn cue_sheets_are_the_library_s_for_the_layout_asked_for() {
             archive.cue_sheet(PLAIN, true),
             Ok(generate_split_cue_string(&manifests[PLAIN]))
         );
-        assert_eq!(archive.cue_sheet(GDROM, false), Err(SsStatus::SplitRequired));
+        assert_eq!(
+            archive.cue_sheet(GDROM, false),
+            Err(SsStatus::SplitRequired)
+        );
     });
 }
 
@@ -608,7 +683,10 @@ fn a_disc_is_written_as_its_files() {
         let split = Writer::default();
         assert_eq!(write(archive, PLAIN, true, &split), SsStatus::Ok);
         let (first, second) = image.split_at(3 * SECTOR);
-        assert_eq!(files_written(split), [first.to_vec(), Vec::new(), second.to_vec()]);
+        assert_eq!(
+            files_written(split),
+            [first.to_vec(), Vec::new(), second.to_vec()]
+        );
     });
 }
 
@@ -619,8 +697,14 @@ fn sectors_are_read_in_runs_and_out_of_order() {
         let mut reader = archive.disc_reader(PLAIN).unwrap();
 
         assert_eq!(reader.read(0, DISC_SECTORS), Ok(image.clone()));
-        assert_eq!(reader.read(3, 1).as_deref(), Ok(&image[3 * SECTOR..4 * SECTOR]));
-        assert_eq!(reader.read(1, 2).as_deref(), Ok(&image[SECTOR..3 * SECTOR]));
+        assert_eq!(
+            reader.read(3, 1).as_deref(),
+            Ok(&image[3 * SECTOR..4 * SECTOR])
+        );
+        assert_eq!(
+            reader.read(1, 2).as_deref(),
+            Ok(&image[SECTOR..3 * SECTOR])
+        );
         assert_eq!(reader.read(5, 0), Ok(Vec::new()));
         assert_eq!(reader.read(4, 2), Err(SsStatus::ReadOutOfRange));
         // A count whose buffer length overflows is refused before the
@@ -629,11 +713,19 @@ fn sectors_are_read_in_runs_and_out_of_order() {
         // SAFETY: the reader is open; the library must refuse the count
         // without writing to `sector`.
         let huge = unsafe {
-            ssmd_disc_reader_read(reader.reader, 1, usize::MAX, sector.as_mut_ptr())
+            ssmd_disc_reader_read(
+                reader.reader,
+                1,
+                usize::MAX,
+                sector.as_mut_ptr(),
+            )
         };
         assert_eq!(huge, SsStatus::ReadOutOfRange);
 
-        assert!(matches!(archive.disc_reader(5), Err(SsStatus::DiscOutOfRange)));
+        assert!(matches!(
+            archive.disc_reader(5),
+            Err(SsStatus::DiscOutOfRange)
+        ));
     });
 }
 
@@ -646,10 +738,13 @@ fn a_null_reader_archive_or_buffer_is_refused() {
     let mut sector = [0_u8; SECTOR];
 
     // SAFETY: a null archive is what's tested; `out` is a local.
-    let null_archive = get(|out| unsafe { ssmd_disc_reader_open(ptr::null(), PLAIN, out) });
+    let null_archive =
+        get(|out| unsafe { ssmd_disc_reader_open(ptr::null(), PLAIN, out) });
     assert_eq!(null_archive.err(), Some(SsStatus::NullArgument));
     // SAFETY: the archive is open; a null out-pointer is what's tested.
-    let null_out = unsafe { ssmd_disc_reader_open(archive.archive, PLAIN, ptr::null_mut()) };
+    let null_out = unsafe {
+        ssmd_disc_reader_open(archive.archive, PLAIN, ptr::null_mut())
+    };
     assert_eq!(null_out, SsStatus::NullArgument);
     // SAFETY: a null reader is what's tested; `sector` holds one sector.
     let null_reader = unsafe {
@@ -679,9 +774,15 @@ fn a_disc_past_the_table_of_contents_or_whose_files_dont_add_up_isnt_opened() {
     let archive = open(Open::Memory, &built.bytes, &reader).unwrap();
 
     assert_eq!(archive.disc_count(), Ok(FOLDER + 1));
-    assert!(matches!(archive.disc_reader(FOLDER + 1), Err(SsStatus::DiscOutOfRange)));
+    assert!(matches!(
+        archive.disc_reader(FOLDER + 1),
+        Err(SsStatus::DiscOutOfRange)
+    ));
     for disc in [PLAIN, CLASH] {
-        assert!(matches!(archive.disc_reader(disc), Err(SsStatus::DamagedData)), "disc {disc}");
+        assert!(
+            matches!(archive.disc_reader(disc), Err(SsStatus::DamagedData)),
+            "disc {disc}"
+        );
     }
     // Discs with names that can't be file names are read by sector number
     // alone.
@@ -698,8 +799,14 @@ fn a_damaged_audio_block_is_damaged_data() {
     let reader = Reader::new(Vec::new());
     let archive = open(Open::Memory, &built.bytes, &reader).unwrap();
 
-    assert_eq!(archive.disc_reader(PLAIN).unwrap().read(0, 1), Err(SsStatus::DamagedData));
-    assert_eq!(write(&archive, PLAIN, false, &Writer::default()), SsStatus::DamagedData);
+    assert_eq!(
+        archive.disc_reader(PLAIN).unwrap().read(0, 1),
+        Err(SsStatus::DamagedData)
+    );
+    assert_eq!(
+        write(&archive, PLAIN, false, &Writer::default()),
+        SsStatus::DamagedData
+    );
 }
 
 #[test]
@@ -710,8 +817,16 @@ fn stored_data_past_the_end_of_the_archive_is_damaged_data() {
     let reader = Reader::new(cut.to_vec());
     for how in [Open::Memory, Open::Reader] {
         let archive = open(how, cut, &reader).unwrap();
-        assert_eq!(archive.disc_reader(PLAIN).unwrap().read(0, 1), Err(SsStatus::DamagedData), "{how:?}");
-        assert_eq!(write(&archive, PLAIN, false, &Writer::default()), SsStatus::DamagedData, "{how:?}");
+        assert_eq!(
+            archive.disc_reader(PLAIN).unwrap().read(0, 1),
+            Err(SsStatus::DamagedData),
+            "{how:?}"
+        );
+        assert_eq!(
+            write(&archive, PLAIN, false, &Writer::default()),
+            SsStatus::DamagedData,
+            "{how:?}"
+        );
     }
 }
 
@@ -728,7 +843,11 @@ fn discs_that_cant_be_written_as_asked_are_refused_before_any_write() {
         (FOLDER + 1, false, SsStatus::DiscOutOfRange),
     ] {
         let writer = Writer::default();
-        assert_eq!(write(&archive, disc, split, &writer), expected, "disc {disc}");
+        assert_eq!(
+            write(&archive, disc, split, &writer),
+            expected,
+            "disc {disc}"
+        );
         assert!(writer.calls.into_inner().unwrap().is_empty(), "disc {disc}");
     }
 
@@ -745,7 +864,9 @@ fn a_failing_or_cancelling_callback_stops_the_write_with_its_status() {
     let cancelled = SsCallbackStatus::Cancelled as i32;
     let unknown = 7;
 
-    for (status, expected) in [(cancelled, SsStatus::Cancelled), (unknown, SsStatus::CallbackError)] {
+    for (status, expected) in
+        [(cancelled, SsStatus::Cancelled), (unknown, SsStatus::CallbackError)]
+    {
         // The write callback fails on its second call, the empty file.
         let reader = Reader::new(built.bytes.clone());
         let archive = open(Open::Reader, &built.bytes, &reader).unwrap();
@@ -757,7 +878,10 @@ fn a_failing_or_cancelling_callback_stops_the_write_with_its_status() {
         let reader = Reader::failing(built.bytes.clone(), opening, status);
         let archive = open(Open::Reader, &built.bytes, &reader).unwrap();
         assert_eq!(write(&archive, PLAIN, false, &Writer::default()), expected);
-        assert_eq!(archive.disc_reader(PLAIN).unwrap().read(0, 1), Err(expected));
+        assert_eq!(
+            archive.disc_reader(PLAIN).unwrap().read(0, 1),
+            Err(expected)
+        );
     }
 }
 
@@ -771,7 +895,8 @@ fn opening_reads_only_the_metadata_even_with_a_gap_before_the_audio() {
     bytes.resize(built.prefix_len + GAP, 0);
     bytes.extend_from_slice(&built.bytes[built.prefix_len..]);
 
-    let header = parse_file_header(&bytes[..FileHeader::HEADER_SIZE as usize]).unwrap();
+    let header =
+        parse_file_header(&bytes[..FileHeader::HEADER_SIZE as usize]).unwrap();
     let start = header.format_data_offset as usize;
     let end = start + usize::try_from(SSMDFormatData::SIZE).unwrap();
     let mut format_data = decode_ssmd_format_data(&bytes[start..end]).unwrap();
@@ -781,9 +906,15 @@ fn opening_reads_only_the_metadata_even_with_a_gap_before_the_audio() {
 
     let reader = Reader::new(bytes.clone());
     let archive = open(Open::Reader, &bytes, &reader).unwrap();
-    assert_eq!(reader.furthest.load(Ordering::Relaxed), built.prefix_len as u64);
+    assert_eq!(
+        reader.furthest.load(Ordering::Relaxed),
+        built.prefix_len as u64
+    );
     // The audio is still found past the gap.
-    assert_eq!(archive.disc_reader(PLAIN).unwrap().read(0, 1).unwrap(), image()[..SECTOR]);
+    assert_eq!(
+        archive.disc_reader(PLAIN).unwrap().read(0, 1).unwrap(),
+        image()[..SECTOR]
+    );
 }
 
 /*A damaged section length that kept the section inside the archive made
@@ -792,7 +923,8 @@ opening read up to the archive's end, and the in-memory open accepted it.*/
 fn a_section_reaching_into_the_audio_is_refused_before_reading_it() {
     let built = build::<u64>(HASH_TYPE_XXH3_64);
     let mut bytes = built.bytes.clone();
-    let header = parse_file_header(&bytes[..FileHeader::HEADER_SIZE as usize]).unwrap();
+    let header =
+        parse_file_header(&bytes[..FileHeader::HEADER_SIZE as usize]).unwrap();
     let start = header.format_data_offset as usize;
     let end = start + usize::try_from(SSMDFormatData::SIZE).unwrap();
     let mut format_data = decode_ssmd_format_data(&bytes[start..end]).unwrap();
@@ -801,10 +933,16 @@ fn a_section_reaching_into_the_audio_is_refused_before_reading_it() {
     bytes[start..end].copy_from_slice(&format_data.to_le_bytes());
 
     let reader = Reader::new(bytes.clone());
-    assert!(matches!(open(Open::Reader, &bytes, &reader), Err(SsStatus::InvalidArchive)));
+    assert!(matches!(
+        open(Open::Reader, &bytes, &reader),
+        Err(SsStatus::InvalidArchive)
+    ));
     // Only the header and format data were read.
     assert_eq!(reader.furthest.load(Ordering::Relaxed), end as u64);
-    assert!(matches!(open(Open::Memory, &bytes, &reader), Err(SsStatus::InvalidArchive)));
+    assert!(matches!(
+        open(Open::Memory, &bytes, &reader),
+        Err(SsStatus::InvalidArchive)
+    ));
 }
 
 #[test]
@@ -813,12 +951,21 @@ fn a_damaged_or_cut_short_archive_is_refused_on_opening() {
     let cut = &built.bytes[..built.prefix_len - 1];
     let reader = Reader::new(cut.to_vec());
 
-    assert!(matches!(open(Open::Memory, &cut[..20], &reader), Err(SsStatus::InvalidArchive)));
-    assert!(matches!(open(Open::Reader, cut, &reader), Err(SsStatus::ArchiveTooLarge)));
+    assert!(matches!(
+        open(Open::Memory, &cut[..20], &reader),
+        Err(SsStatus::InvalidArchive)
+    ));
+    assert!(matches!(
+        open(Open::Reader, cut, &reader),
+        Err(SsStatus::ArchiveTooLarge)
+    ));
 
     let mut not_ssmd = built.bytes.clone();
     not_ssmd[..8].copy_from_slice(b"NOTSSMD!");
-    assert!(matches!(open(Open::Memory, &not_ssmd, &reader), Err(SsStatus::InvalidArchive)));
+    assert!(matches!(
+        open(Open::Memory, &not_ssmd, &reader),
+        Err(SsStatus::InvalidArchive)
+    ));
 }
 
 /// A disc with data sectors: the data chunks are decompressed with zstd,
@@ -864,23 +1011,34 @@ const WORKER_COUNT: usize = if cfg!(miri) { 1 } else { 2 };
 /// into many chunks and audio doesn't shrink.
 fn noise(seed: u64, len: usize) -> Vec<u8> {
     let mut state = seed | 1;
-    (0..len).map(|_| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state.to_le_bytes()[0]
-    }).collect()
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect()
 }
 
 /// `sectors` Mode 1 sectors, numbered from the start of a disc, whose user
 /// data is `seed`'s noise.
 fn mode1_sectors(seed: u64, sectors: u32) -> Vec<u8> {
     let data = noise(seed, sectors as usize * 2048);
-    data.chunks(2048).zip(0..).flat_map(|(user_data, index)| {
-        // Real discs start at MSF 00:02:00, frame 150.
-        rebuild_sector_bitwise(user_data, &[0; 8], SectorType::Mode1, 150 + index, None)
+    data.chunks(2048)
+        .zip(0..)
+        .flat_map(|(user_data, index)| {
+            // Real discs start at MSF 00:02:00, frame 150.
+            rebuild_sector_bitwise(
+                user_data,
+                &[0; 8],
+                SectorType::Mode1,
+                150 + index,
+                None,
+            )
             .unwrap()
-    }).collect()
+        })
+        .collect()
 }
 
 /// One disc as a host holds it: its name, CUE sheet and files.
@@ -934,11 +1092,14 @@ impl Host {
     /// The discs as `ssmd_compressor_new` takes them, pointing into
     /// `self`.
     fn c_discs(&self) -> Vec<SsmdDiscInput> {
-        self.discs.iter().map(|disc| SsmdDiscInput {
-            name: disc.name.as_ptr(),
-            cue_sheet: disc.cue_sheet.as_ptr(),
-            collection_id: 0,
-        }).collect()
+        self.discs
+            .iter()
+            .map(|disc| SsmdDiscInput {
+                name: disc.name.as_ptr(),
+                cue_sheet: disc.cue_sheet.as_ptr(),
+                collection_id: 0,
+            })
+            .collect()
     }
 
     fn file(&self, disc: usize, file: usize) -> Option<&Vec<u8>> {
@@ -946,7 +1107,11 @@ impl Host {
     }
 
     fn total_size(&self) -> u64 {
-        self.discs.iter().flat_map(|disc| &disc.files).map(|file| file.len() as u64).sum()
+        self.discs
+            .iter()
+            .flat_map(|disc| &disc.files)
+            .map(|file| file.len() as u64)
+            .sum()
     }
 }
 
@@ -1014,7 +1179,10 @@ struct ProgressLog {
     stop_at: Option<(usize, i32)>,
 }
 
-unsafe extern "C" fn log_progress(user_data: *mut c_void, progress: *const SsProgress) -> i32 {
+unsafe extern "C" fn log_progress(
+    user_data: *mut c_void,
+    progress: *const SsProgress,
+) -> i32 {
     // SAFETY: these tests pass a `ProgressLog` that outlives the
     // compressor; its lock makes it safe to use from any thread.
     let log = unsafe { &*user_data.cast::<ProgressLog>() };
@@ -1022,7 +1190,8 @@ unsafe extern "C" fn log_progress(user_data: *mut c_void, progress: *const SsPro
     let report = unsafe { *progress };
     // A panic can't unwind out of an `extern "C"` function, so a poisoned
     // lock is recovered rather than unwrapped.
-    let mut reports = log.reports.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut reports =
+        log.reports.lock().unwrap_or_else(PoisonError::into_inner);
     reports.push(report);
     match log.stop_at {
         Some((at, status)) if reports.len() > at => status,
@@ -1037,12 +1206,17 @@ struct Sink {
     writes: usize,
 }
 
-unsafe extern "C" fn collect(user_data: *mut c_void, data: *const u8, length: usize) -> i32 {
+unsafe extern "C" fn collect(
+    user_data: *mut c_void,
+    data: *const u8,
+    length: usize,
+) -> i32 {
     // SAFETY: these tests pass a `Sink` borrowed for the call, used on
     // this thread only.
     let sink = unsafe { &mut *user_data.cast::<Sink>() };
     // SAFETY: the library passes `length` readable bytes.
-    sink.data.extend_from_slice(unsafe { std::slice::from_raw_parts(data, length) });
+    sink.data
+        .extend_from_slice(unsafe { std::slice::from_raw_parts(data, length) });
     sink.writes += 1;
     SsCallbackStatus::Ok as i32
 }
@@ -1063,7 +1237,12 @@ impl Drop for Compressor<'_> {
 }
 
 fn chunk_options(hash_type: u8, storage: u8) -> SsChunkOptions {
-    SsChunkOptions { hash_type, storage, window_size: WINDOW_SIZE, worker_count: WORKER_COUNT }
+    SsChunkOptions {
+        hash_type,
+        storage,
+        window_size: WINDOW_SIZE,
+        worker_count: WORKER_COUNT,
+    }
 }
 
 fn compress_options() -> SsCompressOptions {
@@ -1076,7 +1255,10 @@ fn compress_options() -> SsCompressOptions {
 }
 
 /// `ssmd_compressor_new` with `host`'s discs as `c_discs` gives them.
-fn new_compressor(host: &Host, c_discs: &[SsmdDiscInput]) -> Result<*mut SsmdCompressor, SsStatus> {
+fn new_compressor(
+    host: &Host,
+    c_discs: &[SsmdDiscInput],
+) -> Result<*mut SsmdCompressor, SsStatus> {
     let mut compressor = ptr::null_mut();
     // SAFETY: `c_discs` points into `host`, alive for the call; the
     // callbacks are thread-safe with a `Host`, which the caller keeps
@@ -1125,7 +1307,9 @@ impl<'a> Compressor<'a> {
     fn unique_size(&self) -> Result<u64, SsStatus> {
         let mut size = 0;
         // SAFETY: the compressor is live and `size` is a local.
-        match unsafe { ssmd_compressor_unique_size(self.compressor, &raw mut size) } {
+        match unsafe {
+            ssmd_compressor_unique_size(self.compressor, &raw mut size)
+        } {
             SsStatus::Ok => Ok(size),
             status => Err(status),
         }
@@ -1136,7 +1320,10 @@ impl<'a> Compressor<'a> {
         unsafe { ssmd_compressor_verify(self.compressor, WORKER_COUNT) }
     }
 
-    fn test_compression(&mut self, dictionary_size: u64) -> Result<u64, SsStatus> {
+    fn test_compression(
+        &mut self,
+        dictionary_size: u64,
+    ) -> Result<u64, SsStatus> {
         let mut size = 0;
         // SAFETY: the compressor is live and used by this thread only, and
         // `size` is a local.
@@ -1156,13 +1343,24 @@ impl<'a> Compressor<'a> {
 
     /// The archive, the prefix and then everything written, compressed
     /// with `options`.
-    fn compress_with(&mut self, options: SsCompressOptions) -> Result<Vec<u8>, SsStatus> {
+    fn compress_with(
+        &mut self,
+        options: SsCompressOptions,
+    ) -> Result<Vec<u8>, SsStatus> {
         self.compress_to(options, &mut Sink::default())
     }
 
     /// As `compress_with`, writing to `sink`.
-    fn compress_to(&mut self, options: SsCompressOptions, sink: &mut Sink) -> Result<Vec<u8>, SsStatus> {
-        let mut out = SsCompressed { prefix: ptr::null(), prefix_len: 0, dictionary_size: 0 };
+    fn compress_to(
+        &mut self,
+        options: SsCompressOptions,
+        sink: &mut Sink,
+    ) -> Result<Vec<u8>, SsStatus> {
+        let mut out = SsCompressed {
+            prefix: ptr::null(),
+            prefix_len: 0,
+            dictionary_size: 0,
+        };
         // SAFETY: the compressor is live and used by this thread only,
         // `collect` is called on this thread with `sink`, borrowed for the
         // call, and `out` is a local.
@@ -1180,7 +1378,9 @@ impl<'a> Compressor<'a> {
         }
         // SAFETY: the compressor owns `prefix_len` bytes at `prefix` until
         // it's freed, which `self` keeps from happening during this borrow.
-        let mut archive = unsafe { std::slice::from_raw_parts(out.prefix, out.prefix_len) }.to_vec();
+        let mut archive =
+            unsafe { std::slice::from_raw_parts(out.prefix, out.prefix_len) }
+                .to_vec();
         archive.extend_from_slice(&sink.data);
         Ok(archive)
     }
@@ -1192,17 +1392,25 @@ fn rust_disc_archive<H>(host: &Host, hash_type: u8) -> Vec<u8>
 where
     H: Hashable + Ord + Display + Encode,
 {
-    let files: Arc<Vec<Vec<Vec<u8>>>> = Arc::new(
-        host.discs.iter().map(|disc| disc.files.clone()).collect()
-    );
-    let discs = host.discs.iter().map(|disc| DiscInput {
-        sheet: parse_cue_sheet(
-            disc.name.to_str().unwrap(),
-            disc.cue_sheet.to_str().unwrap(),
-        ).unwrap(),
-        file_sizes: disc.files.iter().map(|file| file.len() as u64).collect(),
-        collection_id: 0,
-    }).collect();
+    let files: Arc<Vec<Vec<Vec<u8>>>> =
+        Arc::new(host.discs.iter().map(|disc| disc.files.clone()).collect());
+    let discs = host
+        .discs
+        .iter()
+        .map(|disc| DiscInput {
+            sheet: parse_cue_sheet(
+                disc.name.to_str().unwrap(),
+                disc.cue_sheet.to_str().unwrap(),
+            )
+            .unwrap(),
+            file_sizes: disc
+                .files
+                .iter()
+                .map(|file| file.len() as u64)
+                .collect(),
+            collection_id: 0,
+        })
+        .collect();
     let read = move |disc: usize, file: usize, offset: u64, buf: &mut [u8]| {
         let start = usize::try_from(offset).unwrap();
         buf.copy_from_slice(&files[disc][file][start..start + buf.len()]);
@@ -1213,7 +1421,9 @@ where
         worker_threads: WORKER_COUNT,
         storage: ChunkStorage::Memory,
     };
-    let chunked = chunk_discs::<H, _, _, _, _>(discs, read, || false, options, |_| {}).unwrap();
+    let chunked =
+        chunk_discs::<H, _, _, _, _>(discs, read, || false, options, |_| {})
+            .unwrap();
     let c_options = compress_options();
     let options = CompressOptions {
         compression_level: c_options.compression_level,
@@ -1240,7 +1450,10 @@ fn the_compressor_builds_the_archive_the_rust_api_builds() {
     let host = Host::new(host_discs());
     let expected = [
         (HASH_TYPE_XXH3_64, rust_disc_archive::<u64>(&host, HASH_TYPE_XXH3_64)),
-        (HASH_TYPE_XXH3_128, rust_disc_archive::<u128>(&host, HASH_TYPE_XXH3_128)),
+        (
+            HASH_TYPE_XXH3_128,
+            rust_disc_archive::<u128>(&host, HASH_TYPE_XXH3_128),
+        ),
     ];
     for (hash_type, rust) in expected {
         for storage in STORAGES {
@@ -1255,15 +1468,25 @@ fn the_compressor_builds_the_archive_the_rust_api_builds() {
             };
             assert_eq!(compressor.chunk(trial), SsStatus::Ok, "{case}");
             assert!(compressor.test_compression(4096).unwrap() > 0, "{case}");
-            assert_eq!(compressor.chunk(chunk_options(hash_type, storage)), SsStatus::Ok, "{case}");
+            assert_eq!(
+                compressor.chunk(chunk_options(hash_type, storage)),
+                SsStatus::Ok,
+                "{case}"
+            );
             assert_eq!(compressor.verify(), SsStatus::Ok, "{case}");
             let archive = compressor.compress_with(compress_options()).unwrap();
             assert_bytes_eq(&archive, &rust, &case);
 
             // Only freeing is left.
-            assert_eq!(compressor.chunk(chunk_options(hash_type, storage)), SsStatus::OutOfOrder);
+            assert_eq!(
+                compressor.chunk(chunk_options(hash_type, storage)),
+                SsStatus::OutOfOrder
+            );
             assert_eq!(compressor.verify(), SsStatus::OutOfOrder);
-            assert_eq!(compressor.compress_with(compress_options()), Err(SsStatus::OutOfOrder));
+            assert_eq!(
+                compressor.compress_with(compress_options()),
+                Err(SsStatus::OutOfOrder)
+            );
         }
     }
 }
@@ -1271,14 +1494,22 @@ fn the_compressor_builds_the_archive_the_rust_api_builds() {
 /// The reports of one stage, checked to start at 0 of `total` and to
 /// count up to it.
 fn assert_stage_counts_up(reports: &[SsProgress], stage: SsStage, total: u64) {
-    let stage_reports: Vec<_> = reports.iter().filter(|report| report.stage == stage).collect();
+    let stage_reports: Vec<_> =
+        reports.iter().filter(|report| report.stage == stage).collect();
     assert_eq!(
         stage_reports.first().map(|report| (report.done, report.total)),
         Some((0, total)),
         "{stage:?}"
     );
-    assert!(stage_reports.windows(2).all(|pair| pair[0].done <= pair[1].done), "{stage:?}");
-    assert_eq!(stage_reports.last().map(|report| report.done), Some(total), "{stage:?}");
+    assert!(
+        stage_reports.windows(2).all(|pair| pair[0].done <= pair[1].done),
+        "{stage:?}"
+    );
+    assert_eq!(
+        stage_reports.last().map(|report| report.done),
+        Some(total),
+        "{stage:?}"
+    );
 }
 
 #[test]
@@ -1297,21 +1528,39 @@ fn discs_are_chunked_and_verified_through_the_compressor() {
             );
             compressor.log_progress_to(&log);
 
-            assert_eq!(compressor.chunk(chunk_options(hash_type, storage)), SsStatus::Ok, "{case}");
+            assert_eq!(
+                compressor.chunk(chunk_options(hash_type, storage)),
+                SsStatus::Ok,
+                "{case}"
+            );
             let unique = compressor.unique_size().unwrap();
             // The two discs share their data.
-            assert!(unique > 0 && unique < total, "{case}: {unique} of {total}");
+            assert!(
+                unique > 0 && unique < total,
+                "{case}: {unique} of {total}"
+            );
             assert_eq!(compressor.verify(), SsStatus::Ok, "{case}");
 
             let reports = std::mem::take(&mut *log.reports.lock().unwrap());
-            for stage in [SsStage::Classifying, SsStage::Chunking, SsStage::Verifying] {
+            for stage in
+                [SsStage::Classifying, SsStage::Chunking, SsStage::Verifying]
+            {
                 assert_stage_counts_up(&reports, stage, total);
             }
 
             // Chunking again reuses the classification.
-            assert_eq!(compressor.chunk(chunk_options(hash_type, storage)), SsStatus::Ok, "{case}");
+            assert_eq!(
+                compressor.chunk(chunk_options(hash_type, storage)),
+                SsStatus::Ok,
+                "{case}"
+            );
             let reports = log.reports.lock().unwrap().clone();
-            assert!(reports.iter().all(|report| report.stage != SsStage::Classifying), "{case}");
+            assert!(
+                reports
+                    .iter()
+                    .all(|report| report.stage != SsStage::Classifying),
+                "{case}"
+            );
             assert_stage_counts_up(&reports, SsStage::Chunking, total);
         }
     }
@@ -1319,7 +1568,10 @@ fn discs_are_chunked_and_verified_through_the_compressor() {
 
 /// The total the first report of `stage` gives.
 fn stage_total(reports: &[SsProgress], stage: SsStage) -> u64 {
-    reports.iter().find(|report| report.stage == stage).map_or(0, |report| report.total)
+    reports
+        .iter()
+        .find(|report| report.stage == stage)
+        .map_or(0, |report| report.total)
 }
 
 /// Compressing reports the audio, then the dictionary, the chunks and the
@@ -1338,7 +1590,8 @@ fn compressing_reports_its_stages_and_stops_at_the_next_chunk() {
     compressor.log_progress_to(&log);
     compressor.compress_with(compress_options()).unwrap();
     let reports = log.reports.lock().unwrap().clone();
-    let stages: Vec<SsStage> = reports.iter().map(|report| report.stage).collect();
+    let stages: Vec<SsStage> =
+        reports.iter().map(|report| report.stage).collect();
     assert_eq!(stages.first(), Some(&SsStage::CompressingAudio), "{stages:?}");
     assert!(stages.contains(&SsStage::TrainingDictionary), "{stages:?}");
     assert_eq!(stages.last(), Some(&SsStage::Finalizing), "{stages:?}");
@@ -1355,12 +1608,16 @@ fn compressing_reports_its_stages_and_stops_at_the_next_chunk() {
     after it's written, so a stop after the second chunk is past the last
     fetch.*/
     let cancelled = SsCallbackStatus::Cancelled as i32;
-    let log = ProgressLog { stop_at: Some((6, cancelled)), ..ProgressLog::default() };
+    let log =
+        ProgressLog { stop_at: Some((6, cancelled)), ..ProgressLog::default() };
     let mut compressor = Compressor::new(&host).unwrap();
     assert_eq!(compressor.chunk(memory), SsStatus::Ok);
     compressor.log_progress_to(&log);
     let mut sink = Sink::default();
-    assert_eq!(compressor.compress_to(compress_options(), &mut sink), Err(SsStatus::Cancelled));
+    assert_eq!(
+        compressor.compress_to(compress_options(), &mut sink),
+        Err(SsStatus::Cancelled)
+    );
     // Two audio blocks and two chunks.
     assert_eq!(sink.writes, 4);
     let reports = log.reports.lock().unwrap().clone();
@@ -1376,14 +1633,28 @@ fn a_failing_or_cancelling_callback_stops_the_compressor_with_its_status() {
         (7, SsStatus::CallbackError),
     ] {
         // The size callback, for the second file.
-        let host = Host { fail_size_at: Some((1, respond)), ..Host::new(host_discs()) };
-        assert_eq!(Compressor::new(&host).err(), Some(expected), "size {respond}");
+        let host = Host {
+            fail_size_at: Some((1, respond)),
+            ..Host::new(host_discs())
+        };
+        assert_eq!(
+            Compressor::new(&host).err(),
+            Some(expected),
+            "size {respond}"
+        );
 
         // The read callback, while chunking: the compressor is left
         // without chunks.
-        let host = Host { fail_read_at: Some((0, respond)), ..Host::new(host_discs()) };
+        let host = Host {
+            fail_read_at: Some((0, respond)),
+            ..Host::new(host_discs())
+        };
         let mut compressor = Compressor::new(&host).unwrap();
-        assert_eq!(compressor.chunk(source), expected, "chunking, read {respond}");
+        assert_eq!(
+            compressor.chunk(source),
+            expected,
+            "chunking, read {respond}"
+        );
         assert_eq!(compressor.verify(), SsStatus::OutOfOrder, "read {respond}");
 
         // The read callback, while verifying from source: the chunks stay.
@@ -1392,7 +1663,10 @@ fn a_failing_or_cancelling_callback_stops_the_compressor_with_its_status() {
         assert_eq!(compressor.chunk(source), SsStatus::Ok);
         let chunking_reads = host.reads.load(Ordering::SeqCst);
         drop(compressor);
-        let host = Host { fail_read_at: Some((chunking_reads, respond)), ..Host::new(host_discs()) };
+        let host = Host {
+            fail_read_at: Some((chunking_reads, respond)),
+            ..Host::new(host_discs())
+        };
         let mut compressor = Compressor::new(&host).unwrap();
         assert_eq!(compressor.chunk(source), SsStatus::Ok);
         assert_eq!(compressor.verify(), expected, "verifying, read {respond}");
@@ -1402,12 +1676,23 @@ fn a_failing_or_cancelling_callback_stops_the_compressor_with_its_status() {
         // a disc has been read.
         let host = Host::new(host_discs());
         let memory = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY);
-        let logs = [0, 3].map(|at| ProgressLog { stop_at: Some((at, respond)), ..ProgressLog::default() });
+        let logs = [0, 3].map(|at| ProgressLog {
+            stop_at: Some((at, respond)),
+            ..ProgressLog::default()
+        });
         let mut compressor = Compressor::new(&host).unwrap();
         for (log, at) in logs.iter().zip([0, 3]) {
             compressor.log_progress_to(log);
-            assert_eq!(compressor.chunk(memory), expected, "progress {respond} at {at}");
-            assert_eq!(compressor.verify(), SsStatus::OutOfOrder, "progress {respond} at {at}");
+            assert_eq!(
+                compressor.chunk(memory),
+                expected,
+                "progress {respond} at {at}"
+            );
+            assert_eq!(
+                compressor.verify(),
+                SsStatus::OutOfOrder,
+                "progress {respond} at {at}"
+            );
         }
     }
 }
@@ -1418,7 +1703,11 @@ fn creating_a_compressor_refuses_null_pointers_and_bad_discs() {
     let c_discs = host.c_discs();
     let user_data: *mut c_void = ptr::from_ref(&host).cast_mut().cast();
     let mut out = ptr::null_mut();
-    let new = |discs: *const SsmdDiscInput, count, size, read, out: *mut *mut SsmdCompressor| {
+    let new = |discs: *const SsmdDiscInput,
+               count,
+               size,
+               read,
+               out: *mut *mut SsmdCompressor| {
         // SAFETY: each case passes `count` discs at `discs` or null, and a
         // local or null for `out`; none of them succeeds.
         unsafe { ssmd_compressor_new(discs, count, size, read, user_data, out) }
@@ -1437,16 +1726,38 @@ fn creating_a_compressor_refuses_null_pointers_and_bad_discs() {
     let not_utf8 = c"caf\xe9";
     let bad_sheet = c"TRACK 01 AUDIO\n";
     let cases = [
-        (SsmdDiscInput { name: ptr::null(), ..c_discs[1] }, SsStatus::NullArgument),
-        (SsmdDiscInput { cue_sheet: ptr::null(), ..c_discs[1] }, SsStatus::NullArgument),
-        (SsmdDiscInput { name: not_utf8.as_ptr(), ..c_discs[1] }, SsStatus::InvalidName),
-        (SsmdDiscInput { name: c"dir/two".as_ptr(), ..c_discs[1] }, SsStatus::InvalidName),
-        (SsmdDiscInput { name: c"ONE".as_ptr(), ..c_discs[1] }, SsStatus::InvalidName),
-        (SsmdDiscInput { cue_sheet: bad_sheet.as_ptr(), ..c_discs[1] }, SsStatus::InvalidCueSheet),
+        (
+            SsmdDiscInput { name: ptr::null(), ..c_discs[1] },
+            SsStatus::NullArgument,
+        ),
+        (
+            SsmdDiscInput { cue_sheet: ptr::null(), ..c_discs[1] },
+            SsStatus::NullArgument,
+        ),
+        (
+            SsmdDiscInput { name: not_utf8.as_ptr(), ..c_discs[1] },
+            SsStatus::InvalidName,
+        ),
+        (
+            SsmdDiscInput { name: c"dir/two".as_ptr(), ..c_discs[1] },
+            SsStatus::InvalidName,
+        ),
+        (
+            SsmdDiscInput { name: c"ONE".as_ptr(), ..c_discs[1] },
+            SsStatus::InvalidName,
+        ),
+        (
+            SsmdDiscInput { cue_sheet: bad_sheet.as_ptr(), ..c_discs[1] },
+            SsStatus::InvalidCueSheet,
+        ),
     ];
     for (disc, expected) in cases {
         let discs = [c_discs[0], disc];
-        assert_eq!(new(discs.as_ptr(), 2, size, read, &raw mut out), expected, "{disc:?}");
+        assert_eq!(
+            new(discs.as_ptr(), 2, size, read, &raw mut out),
+            expected,
+            "{disc:?}"
+        );
     }
     assert!(out.is_null());
 
@@ -1454,7 +1765,10 @@ fn creating_a_compressor_refuses_null_pointers_and_bad_discs() {
     let mut short = host_discs();
     short[1].files[1].truncate(SECTOR + 100);
     let short_host = Host::new(short);
-    assert_eq!(Compressor::new(&short_host).err(), Some(SsStatus::InvalidArgument));
+    assert_eq!(
+        Compressor::new(&short_host).err(),
+        Some(SsStatus::InvalidArgument)
+    );
 }
 
 #[test]
@@ -1464,15 +1778,24 @@ fn the_compressor_refuses_bad_options_and_calls_out_of_order() {
     assert_eq!(compressor.unique_size(), Err(SsStatus::OutOfOrder));
     assert_eq!(compressor.test_compression(4096), Err(SsStatus::OutOfOrder));
     assert_eq!(compressor.verify(), SsStatus::OutOfOrder);
-    assert_eq!(compressor.compress_with(compress_options()), Err(SsStatus::OutOfOrder));
+    assert_eq!(
+        compressor.compress_with(compress_options()),
+        Err(SsStatus::OutOfOrder)
+    );
 
     // A refused option leaves the chunks already made.
     let chunk = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY);
     assert_eq!(compressor.chunk(chunk), SsStatus::Ok);
     let bad_options = [
         (SsChunkOptions { storage: 2, ..chunk }, SsStatus::InvalidArgument),
-        (SsChunkOptions { hash_type: 0, ..chunk }, SsStatus::UnsupportedHashType),
-        (SsChunkOptions { window_size: 1, ..chunk }, SsStatus::InvalidWindowSize),
+        (
+            SsChunkOptions { hash_type: 0, ..chunk },
+            SsStatus::UnsupportedHashType,
+        ),
+        (
+            SsChunkOptions { window_size: 1, ..chunk },
+            SsStatus::InvalidWindowSize,
+        ),
     ];
     for (options, expected) in bad_options {
         assert_eq!(compressor.chunk(options), expected, "{options:?}");
@@ -1485,11 +1808,21 @@ fn the_compressor_refuses_bad_options_and_calls_out_of_order() {
         Err(SsStatus::InvalidArgument)
     );
     let bad_compress = [
-        SsCompressOptions { dictionary_size: MAX_DICTIONARY_SIZE + 1, ..compress_options() },
-        SsCompressOptions { dictionary_training: SS_DICTIONARY_FULL + 1, ..compress_options() },
+        SsCompressOptions {
+            dictionary_size: MAX_DICTIONARY_SIZE + 1,
+            ..compress_options()
+        },
+        SsCompressOptions {
+            dictionary_training: SS_DICTIONARY_FULL + 1,
+            ..compress_options()
+        },
     ];
     for options in bad_compress {
-        assert_eq!(compressor.compress_with(options), Err(SsStatus::InvalidArgument), "{options:?}");
+        assert_eq!(
+            compressor.compress_with(options),
+            Err(SsStatus::InvalidArgument),
+            "{options:?}"
+        );
         assert!(compressor.unique_size().is_ok(), "{options:?}");
     }
 }
@@ -1503,7 +1836,8 @@ fn the_compressor_calls_refuse_null_pointers() {
 
     let null = ptr::null_mut();
     let mut size_out = 0_u64;
-    let mut compressed = SsCompressed { prefix: ptr::null(), prefix_len: 0, dictionary_size: 0 };
+    let mut compressed =
+        SsCompressed { prefix: ptr::null(), prefix_len: 0, dictionary_size: 0 };
     let handle = compressor.compressor;
     let options = compress_options();
     // Each call passes one null where a pointer is needed, which the
@@ -1518,21 +1852,61 @@ fn the_compressor_calls_refuse_null_pointers() {
         // SAFETY: a null `out_size`; the compressor is live.
         unsafe { ssmd_compressor_unique_size(handle, ptr::null_mut()) },
         // SAFETY: a null compressor; `size_out` is a local.
-        unsafe { ssmd_compressor_test_compression(null, 3, 4096, 1, &raw mut size_out) },
+        unsafe {
+            ssmd_compressor_test_compression(
+                null,
+                3,
+                4096,
+                1,
+                &raw mut size_out,
+            )
+        },
         // SAFETY: a null `out_size`, refused before the compressor is used;
         // the compressor is live and used by this thread only.
-        unsafe { ssmd_compressor_test_compression(handle, 3, 4096, 1, ptr::null_mut()) },
+        unsafe {
+            ssmd_compressor_test_compression(
+                handle,
+                3,
+                4096,
+                1,
+                ptr::null_mut(),
+            )
+        },
         // SAFETY: a null compressor.
         unsafe { ssmd_compressor_verify(null, 1) },
         // SAFETY: a null compressor, refused before `collect` is called;
         // `compressed` is a local.
-        unsafe { ssmd_compressor_compress(null, options, Some(collect), ptr::null_mut(), &raw mut compressed) },
+        unsafe {
+            ssmd_compressor_compress(
+                null,
+                options,
+                Some(collect),
+                ptr::null_mut(),
+                &raw mut compressed,
+            )
+        },
         // SAFETY: a null `write`; the compressor is live and used by this
         // thread only.
-        unsafe { ssmd_compressor_compress(handle, options, None, ptr::null_mut(), &raw mut compressed) },
+        unsafe {
+            ssmd_compressor_compress(
+                handle,
+                options,
+                None,
+                ptr::null_mut(),
+                &raw mut compressed,
+            )
+        },
         // SAFETY: a null `out`, refused before `collect` is called; the
         // compressor is live and used by this thread only.
-        unsafe { ssmd_compressor_compress(handle, options, Some(collect), ptr::null_mut(), ptr::null_mut()) },
+        unsafe {
+            ssmd_compressor_compress(
+                handle,
+                options,
+                Some(collect),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        },
     ];
     for (index, status) in statuses.into_iter().enumerate() {
         assert_eq!(status, SsStatus::NullArgument, "call {index}");

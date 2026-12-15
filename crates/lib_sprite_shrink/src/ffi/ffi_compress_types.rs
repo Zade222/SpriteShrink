@@ -38,7 +38,9 @@ pub const SS_DICTIONARY_FULL: u8 = 2;
 /// # Errors
 ///
 /// `SsStatus::InvalidArgument` for any other value.
-pub fn decode_dictionary_training(value: u8) -> Result<DictionaryTraining, SsStatus> {
+pub fn decode_dictionary_training(
+    value: u8,
+) -> Result<DictionaryTraining, SsStatus> {
     match value {
         SS_DICTIONARY_FAST => Ok(DictionaryTraining::Fast),
         SS_DICTIONARY_OPTIMIZE => Ok(DictionaryTraining::Optimize),
@@ -146,10 +148,12 @@ pub struct SsProgress {
 // `Option` so a null pointer from C is a `None` to check, not undefined
 // behaviour; cbindgen writes it as a plain function pointer. It spells the
 // signature out, as cbindgen doesn't follow an alias inside `Option`.
-pub type SsProgressFn = Option<unsafe extern "C" fn(
-    user_data: *mut c_void,
-    progress: *const SsProgress,
-) -> i32>;
+pub type SsProgressFn = Option<
+    unsafe extern "C" fn(
+        user_data: *mut c_void,
+        progress: *const SsProgress,
+    ) -> i32,
+>;
 
 /// What compressing gives back.
 ///
@@ -179,11 +183,13 @@ pub struct SsCompressed {
 /// given to.
 //
 // See `SsProgressFn` for why this is an `Option`.
-pub type SsArchiveWriteFn = Option<unsafe extern "C" fn(
-    user_data: *mut c_void,
-    data: *const u8,
-    length: usize,
-) -> i32>;
+pub type SsArchiveWriteFn = Option<
+    unsafe extern "C" fn(
+        user_data: *mut c_void,
+        data: *const u8,
+        length: usize,
+    ) -> i32,
+>;
 
 #[cfg(test)]
 mod tests {
@@ -191,12 +197,21 @@ mod tests {
 
     #[test]
     fn each_dictionary_constant_names_its_level() {
-        assert_eq!(decode_dictionary_training(SS_DICTIONARY_FAST), Ok(DictionaryTraining::Fast));
+        assert_eq!(
+            decode_dictionary_training(SS_DICTIONARY_FAST),
+            Ok(DictionaryTraining::Fast)
+        );
         assert_eq!(
             decode_dictionary_training(SS_DICTIONARY_OPTIMIZE),
             Ok(DictionaryTraining::Optimize)
         );
-        assert_eq!(decode_dictionary_training(SS_DICTIONARY_FULL), Ok(DictionaryTraining::Full));
-        assert_eq!(decode_dictionary_training(3), Err(SsStatus::InvalidArgument));
+        assert_eq!(
+            decode_dictionary_training(SS_DICTIONARY_FULL),
+            Ok(DictionaryTraining::Full)
+        );
+        assert_eq!(
+            decode_dictionary_training(3),
+            Err(SsStatus::InvalidArgument)
+        );
     }
 }

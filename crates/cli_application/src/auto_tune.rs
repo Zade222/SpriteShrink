@@ -2,15 +2,9 @@ use std::time::{Duration, Instant};
 
 use indicatif::{ProgressBar, ProgressStyle};
 use sprite_shrink::MAX_WINDOW_SIZE;
-use tracing::{
-    debug,
-    warn
-};
+use tracing::{debug, warn};
 
-use crate::{
-    arg_handling::Args,
-    error_handling::CliError,
-};
+use crate::{arg_handling::Args, error_handling::CliError};
 
 /// The largest dictionary size, in bytes, that auto-tune tries.
 const MAX_TUNED_DICTIONARY_SIZE: u64 = 1024 * 1024;
@@ -41,7 +35,10 @@ pub struct Search {
 impl Search {
     /// From the default size, up first, then down if up didn't help.
     fn around(default: u64, min: u64, max: u64) -> Self {
-        debug_assert!(0 < min && min <= default && default <= max, "{min} {default} {max}");
+        debug_assert!(
+            0 < min && min <= default && default <= max,
+            "{min} {default} {max}"
+        );
         Self { start: default, default, min, max, downwards: true }
     }
 
@@ -62,7 +59,11 @@ impl Search {
 
     /// Default mode's dictionary sizes, around the default.
     pub fn default_dictionary(default: u64) -> Self {
-        Self::around(default, MIN_TUNED_DICTIONARY_SIZE, MAX_TUNED_DICTIONARY_SIZE)
+        Self::around(
+            default,
+            MIN_TUNED_DICTIONARY_SIZE,
+            MAX_TUNED_DICTIONARY_SIZE,
+        )
     }
 
     /// Optical mode's window sizes: disc data is expected to want larger
@@ -175,7 +176,9 @@ fn tune<E>(
 
     let mut size = search.start;
     let mut went_up = false;
-    while let Some(next) = size.checked_mul(2).filter(|&next| next <= search.max) {
+    while let Some(next) =
+        size.checked_mul(2).filter(|&next| next <= search.max)
+    {
         match tuner.try_size(next)? {
             Step::Better => {
                 went_up = true;
@@ -205,7 +208,6 @@ fn tune<E>(
     Ok(tuner.finish())
 }
 
-
 /// A spinner showing `message` while tuning, if `--progress` is set.
 fn tuning_spinner(args: &Args, message: &'static str) -> Option<ProgressBar> {
     if !args.progress {
@@ -216,15 +218,7 @@ fn tuning_spinner(args: &Args, message: &'static str) -> Option<ProgressBar> {
     bar.set_style(
         ProgressStyle::with_template("{msg} {spinner}")
             .unwrap_or_else(|_| ProgressStyle::default_spinner())
-            .tick_strings(&[
-                "   ",
-                ".  ",
-                ".. ",
-                "...",
-                " ..",
-                "  .",
-                "   ",
-            ]),
+            .tick_strings(&["   ", ".  ", ".. ", "...", " ..", "  .", "   "]),
     );
     bar.set_message(message);
     Some(bar)
@@ -253,7 +247,6 @@ pub fn auto_tune_dict(
 
     Ok(best_dict_size)
 }
-
 
 /// Finds the chunking window size giving the smallest archive, searching
 /// as `search` says. `measure` chunks the input with a window size and
@@ -307,8 +300,13 @@ mod tests {
         (best, measured.into_inner())
     }
 
-    const AROUND_2K: Search =
-        Search { start: 2048, default: 2048, min: 512, max: 1 << 20, downwards: true };
+    const AROUND_2K: Search = Search {
+        start: 2048,
+        default: 2048,
+        min: 512,
+        max: 1 << 20,
+        downwards: true,
+    };
 
     #[test]
     fn tuning_goes_up_from_the_default_while_it_improves() {
@@ -346,7 +344,8 @@ mod tests {
     #[test]
     fn tuning_stays_within_the_limits() {
         let search = Search { max: 4096, ..AROUND_2K };
-        let (best, measured) = run_tune(search, None, &[], &[(2048, 40), (4096, 30)]);
+        let (best, measured) =
+            run_tune(search, None, &[], &[(2048, 40), (4096, 30)]);
         assert_eq!(best, 4096);
         assert_eq!(measured, [2048, 4096]);
 

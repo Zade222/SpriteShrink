@@ -13,8 +13,7 @@ use sprite_shrink::{
     HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_WINDOW_SIZE, MIN_WINDOW_SIZE,
     ChunkOptions, ChunkStorage, CompressOptions, IsCancelled, Progress,
     ffi::{
-        SS_STORAGE_MEMORY, SS_STORAGE_SOURCE,
-        decode_dictionary_training,
+        SS_STORAGE_MEMORY, SS_STORAGE_SOURCE, decode_dictionary_training,
         SsArchiveWriteFn, SsCallbackStatus, SsChunkOptions, SsCompressOptions,
         SsCompressed, SsProgress, SsProgressFn, SsStage, SsStatus,
     },
@@ -22,9 +21,8 @@ use sprite_shrink::{
 
 use crate::{
     compress::{
-        AnalysedDiscs, ChunkedDiscs, DiscInput, SsmdProgress,
-        analyse_discs, check_disc_names, dictionary_size_fits, parse_cue_sheet,
-        sector_counts,
+        AnalysedDiscs, ChunkedDiscs, DiscInput, SsmdProgress, analyse_discs,
+        check_disc_names, dictionary_size_fits, parse_cue_sheet, sector_counts,
     },
     ffi::status::FfiError,
     lib_error_handling::SpriteShrinkCDError,
@@ -64,13 +62,15 @@ pub struct SsmdDiscInput {
 // `Option` so a null pointer from C is a `None` to check, not undefined
 // behaviour; cbindgen writes it as a plain function pointer. It spells the
 // signature out, as cbindgen doesn't follow an alias inside `Option`.
-pub type SsmdFileSizeFn = Option<unsafe extern "C" fn(
-    user_data: *mut c_void,
-    disc: usize,
-    file: usize,
-    name: *const c_char,
-    out_size: *mut u64,
-) -> i32>;
+pub type SsmdFileSizeFn = Option<
+    unsafe extern "C" fn(
+        user_data: *mut c_void,
+        disc: usize,
+        file: usize,
+        name: *const c_char,
+        out_size: *mut u64,
+    ) -> i32,
+>;
 
 /// [`SsmdFileSizeFn`] once checked not to be null.
 type FileSizeCallback = unsafe extern "C" fn(
@@ -94,14 +94,16 @@ type FileSizeCallback = unsafe extern "C" fn(
 /// position.
 //
 // See `SsmdFileSizeFn` for why this is an `Option`.
-pub type SsmdDiscReadFn = Option<unsafe extern "C" fn(
-    user_data: *mut c_void,
-    disc: usize,
-    file: usize,
-    offset: u64,
-    buffer: *mut u8,
-    length: usize,
-) -> i32>;
+pub type SsmdDiscReadFn = Option<
+    unsafe extern "C" fn(
+        user_data: *mut c_void,
+        disc: usize,
+        file: usize,
+        offset: u64,
+        buffer: *mut u8,
+        length: usize,
+    ) -> i32,
+>;
 
 /// [`SsmdDiscReadFn`] once checked not to be null.
 type DiscReadCallback = unsafe extern "C" fn(
@@ -139,12 +141,25 @@ unsafe impl Sync for HostRead {}
 
 impl HostRead {
     /// Fills `buf` with file `file` of disc `disc` from `offset`.
-    fn read(self, disc: usize, file: usize, offset: u64, buf: &mut [u8]) -> Result<(), FfiError> {
+    fn read(
+        self,
+        disc: usize,
+        file: usize,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<(), FfiError> {
         // SAFETY: `buf` is `buf.len()` writable bytes for the whole call.
         // `ssmd_compressor_new`'s contract makes `read` safe to call with
         // `user_data` from this thread, writing at most `length` bytes.
         let code = unsafe {
-            (self.read)(self.user_data, disc, file, offset, buf.as_mut_ptr(), buf.len())
+            (self.read)(
+                self.user_data,
+                disc,
+                file,
+                offset,
+                buf.as_mut_ptr(),
+                buf.len(),
+            )
         };
         FfiError::check(code)
     }
@@ -173,14 +188,22 @@ struct Stop(AtomicI32);
 impl Stop {
     /// Records `code` if nothing has stopped the call yet.
     fn set(&self, code: i32) {
-        let _first = self.0.compare_exchange(0, code, Ordering::Relaxed, Ordering::Relaxed);
+        let _first = self.0.compare_exchange(
+            0,
+            code,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
     }
 
     /// The status a callback stopped the call with, if one did.
     fn status(&self) -> Option<SsStatus> {
         match self.0.load(Ordering::Relaxed) {
             0 => None,
-            code => Some(FfiError::check(code).map_or_else(SsStatus::from, |()| SsStatus::Ok)),
+            code => Some(
+                FfiError::check(code)
+                    .map_or_else(SsStatus::from, |()| SsStatus::Ok),
+            ),
         }
     }
 }
@@ -227,7 +250,10 @@ struct Reporter {
 
 impl Reporter {
     fn new(host: Option<HostProgress>, stop: Arc<Stop>) -> Self {
-        Self { host: host.map(|host| Mutex::new((host, Counts::default()))), stop }
+        Self {
+            host: host.map(|host| Mutex::new((host, Counts::default()))),
+            stop,
+        }
     }
 
     /// Changes `stage`'s count with `update` and sends it, unless the host
@@ -252,7 +278,8 @@ impl Reporter {
         // `ssmd_compressor_set_progress`'s contract makes `callback` safe to
         // call with `user_data` from this thread, one call at a time, and
         // the lock held, the only way to reach `callback`, keeps it to that.
-        let code = unsafe { (host.callback)(host.user_data, &raw const report) };
+        let code =
+            unsafe { (host.callback)(host.user_data, &raw const report) };
         if code != SsCallbackStatus::Ok as i32 {
             self.stop.set(code);
         }
@@ -297,7 +324,7 @@ impl Reporter {
 
 /// How the chunked discs read their files.
 type ReadFn = Box<
-    dyn Fn(usize, usize, u64, &mut [u8]) -> Result<(), FfiError> + Send + Sync
+    dyn Fn(usize, usize, u64, &mut [u8]) -> Result<(), FfiError> + Send + Sync,
 >;
 
 /// How the chunked discs check for a stop between chunks.
@@ -316,7 +343,9 @@ enum Stage {
     Chunked(Chunked),
     /// Compressed. The prefix is only held, so the pointer to it that
     /// compressing gave stays valid until the compressor is freed.
-    Compressed { _prefix: Vec<u8> },
+    Compressed {
+        _prefix: Vec<u8>,
+    },
 }
 
 /// A set of discs being compressed into an SSMD archive. Get one from
@@ -364,7 +393,10 @@ impl SsmdCompressor {
 
     /// The status for a call's `result`: the one a progress callback
     /// stopped it with, if one did, or else the result's.
-    fn finish<T>(&self, result: Result<T, SpriteShrinkCDError>) -> Result<T, SsStatus> {
+    fn finish<T>(
+        &self,
+        result: Result<T, SpriteShrinkCDError>,
+    ) -> Result<T, SsStatus> {
         match (self.stop.status(), result) {
             (Some(status), Ok(_)) => Err(status),
             (Some(status), Err(err)) if err.is_cancelled() => Err(status),
@@ -379,7 +411,8 @@ impl SsmdCompressor {
 
     /// The total size of the discs' files.
     fn disc_size(&self) -> u64 {
-        self.discs.iter()
+        self.discs
+            .iter()
             .flat_map(|disc| disc.file_sizes.iter())
             .fold(0, |total, &size| total.saturating_add(size))
     }
@@ -393,7 +426,8 @@ impl SsmdCompressor {
             SS_STORAGE_SOURCE => ChunkStorage::Source,
             _ => return Err(SsStatus::InvalidArgument),
         };
-        if ![HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128].contains(&options.hash_type) {
+        if ![HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128].contains(&options.hash_type)
+        {
             return Err(SsStatus::UnsupportedHashType);
         }
         /*Checked here too, so every option refused leaves the previous
@@ -413,11 +447,13 @@ impl SsmdCompressor {
             reporter.start(SsStage::Classifying, size);
             self.stopped()?;
             let host = self.read;
-            let read: ReadFn = Box::new(move |disc, file, offset, buf: &mut [u8]| {
-                host.read(disc, file, offset, buf)
-            });
+            let read: ReadFn =
+                Box::new(move |disc, file, offset, buf: &mut [u8]| {
+                    host.read(disc, file, offset, buf)
+                });
             let stop = Arc::clone(&self.stop);
-            let cancelled: CancelledFn = Box::new(move || stop.status().is_some());
+            let cancelled: CancelledFn =
+                Box::new(move || stop.status().is_some());
             let analysed = analyse_discs(
                 self.discs.clone(),
                 read,
@@ -461,8 +497,12 @@ impl SsmdCompressor {
         let chunked = self.chunked()?;
         self.clear_stop();
         let size = match chunked {
-            Chunked::U64(discs) => discs.test_compression(level, dictionary_size, workers),
-            Chunked::U128(discs) => discs.test_compression(level, dictionary_size, workers),
+            Chunked::U64(discs) => {
+                discs.test_compression(level, dictionary_size, workers)
+            }
+            Chunked::U128(discs) => {
+                discs.test_compression(level, dictionary_size, workers)
+            }
         };
         self.finish(size)
     }
@@ -484,8 +524,12 @@ impl SsmdCompressor {
     fn verify(&mut self, workers: usize) -> Result<(), SsStatus> {
         let chunked = self.chunked()?;
         let total = match chunked {
-            Chunked::U64(discs) => discs.toc().iter().map(|entry| entry.uncompressed_size).sum(),
-            Chunked::U128(discs) => discs.toc().iter().map(|entry| entry.uncompressed_size).sum(),
+            Chunked::U64(discs) => {
+                discs.toc().iter().map(|entry| entry.uncompressed_size).sum()
+            }
+            Chunked::U128(discs) => {
+                discs.toc().iter().map(|entry| entry.uncompressed_size).sum()
+            }
         };
         let reporter = self.reporter();
         reporter.start(SsStage::Verifying, total);
@@ -509,16 +553,20 @@ impl SsmdCompressor {
         if !dictionary_size_fits(options.dictionary_size) {
             return Err(SsStatus::InvalidArgument);
         }
-        let dictionary_training = decode_dictionary_training(options.dictionary_training)?;
+        let dictionary_training =
+            decode_dictionary_training(options.dictionary_training)?;
         /*Compressing consumes the chunks, so the stage goes back to New
         unless it succeeds.*/
-        let Stage::Chunked(chunked) = std::mem::replace(&mut self.stage, Stage::New) else {
+        let Stage::Chunked(chunked) =
+            std::mem::replace(&mut self.stage, Stage::New)
+        else {
             return Err(SsStatus::OutOfOrder);
         };
         /*A compressed compressor can't chunk again.*/
         self.analysed = None;
         let reporter = self.reporter();
-        let progress = move |report: SsmdProgress| reporter.compress_progress(&report);
+        let progress =
+            move |report: SsmdProgress| reporter.compress_progress(&report);
         /*The compressors only check for a stop when they fetch more chunks
         or blocks, so the writes check too. The block or chunk whose report
         asked to stop is the last one written.*/
@@ -537,12 +585,16 @@ impl SsmdCompressor {
             hash_type,
         };
         let compressed = match chunked {
-            Chunked::U64(discs) => {
-                discs.compress(compress_options(HASH_TYPE_XXH3_64), write, progress)
-            }
-            Chunked::U128(discs) => {
-                discs.compress(compress_options(HASH_TYPE_XXH3_128), write, progress)
-            }
+            Chunked::U64(discs) => discs.compress(
+                compress_options(HASH_TYPE_XXH3_64),
+                write,
+                progress,
+            ),
+            Chunked::U128(discs) => discs.compress(
+                compress_options(HASH_TYPE_XXH3_128),
+                write,
+                progress,
+            ),
         };
         let compressed = self.finish(compressed)?;
         let result = SsCompressed {
@@ -600,12 +652,15 @@ unsafe fn read_discs(
         let mut sizes = Vec::with_capacity(disc.sheet.files.len());
         for (file, entry) in disc.sheet.files.iter().enumerate() {
             /*The name came from a nul-terminated string, so holds no nul.*/
-            let name = CString::new(entry.name.as_str()).map_err(|_nul| SsStatus::InvalidCueSheet)?;
+            let name = CString::new(entry.name.as_str())
+                .map_err(|_nul| SsStatus::InvalidCueSheet)?;
             let mut file_size = 0_u64;
             // SAFETY: `name` is a nul-terminated string and `file_size` a
             // `u64`, both live for the whole call. The caller guarantees
             // `size` is safe to call with `user_data` on this thread.
-            let code = unsafe { size(user_data, index, file, name.as_ptr(), &raw mut file_size) };
+            let code = unsafe {
+                size(user_data, index, file, name.as_ptr(), &raw mut file_size)
+            };
             FfiError::check(code)?;
             sizes.push(file_size);
         }
@@ -782,7 +837,8 @@ pub unsafe extern "C" fn ssmd_compressor_set_progress(
         Ok(compressor) => compressor,
         Err(status) => return status,
     };
-    compressor.progress = callback.map(|callback| HostProgress { callback, user_data });
+    compressor.progress =
+        callback.map(|callback| HostProgress { callback, user_data });
     SsStatus::Ok
 }
 
@@ -936,7 +992,8 @@ pub unsafe extern "C" fn ssmd_compressor_test_compression(
         Ok(compressor) => compressor,
         Err(status) => return status,
     };
-    let estimate = compressor.test_compression(level, dictionary_size, worker_count);
+    let estimate =
+        compressor.test_compression(level, dictionary_size, worker_count);
     status(estimate.map(|size| {
         // SAFETY: `out_size` is non-null (checked above), and the caller
         // guarantees it's valid for writing one `uint64_t`, which is `u64`.
