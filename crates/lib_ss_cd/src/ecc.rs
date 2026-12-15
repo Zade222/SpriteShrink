@@ -426,11 +426,12 @@ mod tests {
 
     #[test]
     fn ecc_kernel_matches_bitwise_at_every_level() {
-        for (name, level) in levels() {
-            for (i, sector) in test_sectors().iter().enumerate() {
-                let mut expected = *sector;
-                calc_ecc_bitwise(&mut expected);
+        let levels = levels();
+        for (i, sector) in test_sectors().iter().enumerate() {
+            let mut expected = *sector;
+            calc_ecc_bitwise(&mut expected);
 
+            for &(name, level) in &levels {
                 let mut actual = *sector;
                 calc_ecc_at_level(level, &mut actual);
 
