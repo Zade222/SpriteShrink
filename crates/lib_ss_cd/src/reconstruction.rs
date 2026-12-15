@@ -6,7 +6,7 @@ use std::{
     num::NonZeroUsize,
     ops::Range,
     sync::Arc,
-    thread::scope
+    thread::{ScopedJoinHandle, scope},
 };
 
 use crate::{
@@ -22,14 +22,14 @@ use crate::{
     },
     util::{
         AUDIO_READ_AHEAD, AUDIO_RUN_ITEMS, DATA_READ_AHEAD, DATA_RUN_ITEMS,
-        UtilError,
+        OrderedPool, OrderedStream, UtilError,
         read_stored_at, spawn_data_fetcher, spawn_ordered_decoders,
         spawn_ordered_pool
     },
 };
 
 use flume::{
-    bounded,
+    Receiver, bounded,
 };
 use sprite_shrink::{
     ChunkDecompressor, ChunkLocation, Hashable, SpriteShrinkError,
@@ -188,6 +188,74 @@ pub(crate) fn subheader_for(
 }
 
 
+/// A disc's sector types, and its subheader and exception IDs, one entry
+/// per sector, with the archive's tables the IDs point into.
+struct SectorTables<'a> {
+    types: Vec<SectorType>,
+    subheader_ids: Vec<Option<u16>>,
+    exception_ids: Vec<Option<u32>>,
+    exception_index: &'a [u64],
+    exception_blob: &'a [u8],
+    subheader_table: &'a [[u8; 8]],
+}
+
+impl<'a> SectorTables<'a> {
+    /// Expands `manifest`'s sector map, subheader index and exception
+    /// index.
+    ///
+    /// # Errors
+    ///
+    /// `ReconstructionError::ExceptionSectorOutOfRange` for an exception
+    /// entry past the disc's last sector.
+    fn new<H>(
+        manifest: &DiscManifest<H>,
+        exception_index: &'a [u64],
+        exception_blob: &'a [u8],
+        subheader_table: &'a [[u8; 8]],
+    ) -> Result<Self, SpriteShrinkCDError> {
+        let types = expand_sector_map(&manifest.rle_sector_map);
+        let subheader_ids = expand_subheader_map(&manifest.subheader_index, types.len());
+        let exception_ids = expand_exception_index(&manifest.disc_exception_index, types.len())?;
+        Ok(Self {
+            types,
+            subheader_ids,
+            exception_ids,
+            exception_index,
+            exception_blob,
+            subheader_table,
+        })
+    }
+
+    /// The subheader (or Mode 1 reserved bytes) of data sector `i`, of type
+    /// `sector_type`, and its exception data if it has any.
+    ///
+    /// # Errors
+    ///
+    /// For a sector with no subheader, or an ID or exception offset that
+    /// points outside the archive's tables.
+    fn data_sector(
+        &self,
+        i: usize,
+        sector_type: SectorType,
+    ) -> Result<(&'a [u8; 8], Option<&'a [u8]>), ReconstructionError> {
+        // `transpose` turns the `Option<Result>` from the lookup into a
+        // `Result<Option>`, so `?` can return the error.
+        let exception = self.exception_ids.get(i).copied().flatten()
+            .map(|excep_id| exception_data_for(
+                self.exception_index,
+                self.exception_blob,
+                excep_id,
+                sector_type.excep_size()
+            ))
+            .transpose()?;
+
+        let data_id = self.subheader_ids.get(i).copied().flatten()
+            .ok_or(ReconstructionError::MissingSubheader(i))?;
+        Ok((subheader_for(self.subheader_table, data_id)?, exception))
+    }
+}
+
+
 /// Walks a disc's LBA map in sector order and gives each sector the frame
 /// number its header holds.
 ///
@@ -327,101 +395,36 @@ where
         BATCH_SIZE
     );
 
-    let expanded_sector_types = expand_sector_map(&manifest.rle_sector_map);
-    let total_sectors = expanded_sector_types.len();
-
-    let subheader_map = expand_subheader_map(
-        &manifest.subheader_index,
-        total_sectors
-    );
-    let expand_disc_excep_idx = expand_exception_index(
-        &manifest.disc_exception_index,
-        total_sectors
-    )?;
+    let tables = SectorTables::new(manifest, exception_index, exception_blob, subheader_data)?;
+    let total_sectors = tables.types.len();
     let mut msf_offsets = MsfOffsets::new(&manifest.lba_map);
+    let mut data = FetchedStream::new(data_rx, "Data fetcher failed");
+    let mut audio = FetchedStream::new(audio_rx, "Audio fetcher failed");
 
     let mut hasher = Xxh3::new();
-    let mut data_buffer: VecDeque<Vec<u8>> = VecDeque::new();
-    let mut current_data_buf_size = 0usize;
-    let mut audio_buffer:VecDeque<Vec<u8>> = VecDeque::new();
-    let mut current_audio_buf_size = 0usize;
 
     /*`check_manifest` caps a disc at MAX_DISC_SECTORS, so a u32 counter
     can't overflow.*/
-    for ((i, sector_type), sector_idx) in
-        expanded_sector_types.iter().enumerate().zip(0_u32..)
-    {
-
-        let result = match sector_type {
+    for ((i, sector_type), sector_idx) in tables.types.iter().enumerate().zip(0_u32..) {
+        let reconstructed_sector = match sector_type {
             SectorType::Audio | SectorType::PregapAudio |
             SectorType::ZeroedAudio => {
-                let mut reconstructed_sector = [0u8; 2352];
-                while current_audio_buf_size < 2352 {
-                    let batch = audio_rx
-                        .recv()
-                        //The only receive error is a closed channel.
-                        .map_err(|_disconnected| ReconstructionError::InternalError(
-                            "Audio fetcher failed".to_string()
-                        ))??;
-                    for chunk in batch {
-                        current_audio_buf_size += chunk.len();
-                        audio_buffer.push_back(chunk);
-                    }
-
-                }
-                let audio_data = drain_buffer(&mut audio_buffer, 2352);
-                current_audio_buf_size -= 2352;
-                reconstructed_sector.copy_from_slice(&audio_data);
-                Ok(reconstructed_sector)
+                let mut sector = [0u8; 2352];
+                sector.copy_from_slice(&audio.take(2352)?);
+                sector
             }
             _ => {
-                let needed = sector_type.data_size();
-
-                while current_data_buf_size < needed as usize {
-                    let batch = data_rx
-                        .recv()
-                        //The only receive error is a closed channel.
-                        .map_err(|_disconnected| ReconstructionError::InternalError(
-                            "Data fetcher failed".to_string()
-                        ))??;
-                    for chunk in batch {
-                        current_data_buf_size += chunk.len();
-                        data_buffer.push_back(chunk);
-                    }
-
-                }
-                let user_data = drain_buffer(
-                    &mut data_buffer,
-                    needed as usize
-                );
-                current_data_buf_size -= needed as usize;
-
-                // `transpose` turns the `Option<Result>` from the lookup
-                // into a `Result<Option>`, so `?` can return the error.
-                let exception = expand_disc_excep_idx.get(i).copied().flatten()
-                    .map(|excep_id| exception_data_for(
-                        exception_index,
-                        exception_blob,
-                        excep_id,
-                        sector_type.excep_size()
-                    ))
-                    .transpose()?;
-
-                let data_id = subheader_map.get(i).copied().flatten()
-                    .ok_or(ReconstructionError::MissingSubheader(i))?;
-                let metadata = subheader_for(subheader_data, data_id)?;
-
+                let user_data = data.take(sector_type.data_size() as usize)?;
+                let (metadata, exception) = tables.data_sector(i, *sector_type)?;
                 rebuild_sector_simd(
                     &user_data,
                     metadata,
                     *sector_type,
                     msf_offsets.sector_num(sector_idx),
                     exception,
-                )
+                )?
             }
         };
-
-        let reconstructed_sector = result?;
 
         hasher.update(&reconstructed_sector);
 
@@ -463,6 +466,51 @@ fn check_integrity_hash(
             orig_hash: format!("{stored:02x}"),
             calc_hash: format!("{calculated:02x}"),
         }.into())
+    }
+}
+
+
+/// The output of one of `verify_disc_integrity`'s fetch threads, taken a
+/// sector's worth at a time.
+struct FetchedStream {
+    rx: Receiver<Result<Vec<Vec<u8>>, SpriteShrinkCDError>>,
+    /// Received chunks or blocks not taken yet, in order.
+    buffer: VecDeque<Vec<u8>>,
+    /// The bytes in `buffer`.
+    buffered: usize,
+    /// The error message for a thread that stopped before the disc's end.
+    stopped: &'static str,
+}
+
+impl FetchedStream {
+    fn new(
+        rx: Receiver<Result<Vec<Vec<u8>>, SpriteShrinkCDError>>,
+        stopped: &'static str,
+    ) -> Self {
+        Self { rx, buffer: VecDeque::new(), buffered: 0, stopped }
+    }
+
+    /// The next `n` bytes, receiving batches until that many are buffered.
+    ///
+    /// # Errors
+    ///
+    /// The fetch callback's error, or `ReconstructionError::InternalError`
+    /// with `stopped` if the thread stopped first.
+    fn take(&mut self, n: usize) -> Result<Vec<u8>, SpriteShrinkCDError> {
+        while self.buffered < n {
+            let batch = self.rx
+                .recv()
+                //The only receive error is a closed channel.
+                .map_err(|_disconnected| ReconstructionError::InternalError(
+                    self.stopped.to_string()
+                ))??;
+            for chunk in batch {
+                self.buffered += chunk.len();
+                self.buffer.push_back(chunk);
+            }
+        }
+        self.buffered -= n;
+        Ok(drain_buffer(&mut self.buffer, n))
     }
 }
 
@@ -844,6 +892,119 @@ fn rebuild_batch(mut batch: RebuildBatch<'_>) -> Result<RebuildBatch<'_>, Sprite
     Ok(batch)
 }
 
+/// The rebuild pool `write_disc` hands batches to: each result is the batch
+/// with its sectors rebuilt.
+type RebuildPool<'a> = OrderedPool<
+    RebuildBatch<'a>,
+    Result<RebuildBatch<'a>, SpriteShrinkCDError>,
+>;
+
+/// Gathers the disc's sectors into batches in disc order: audio sectors
+/// from `audio`, and data sectors' user data from `data` with what
+/// `tables` and `msf_offsets` give them. Each full batch, and then the
+/// last, goes to `rebuilds`, and each rebuilt batch, in the same order, to
+/// `write`, which hands it back emptied for reuse.
+///
+/// # Errors
+///
+/// Returns an error if `is_cancelled` returns `true` before a sector, a
+/// stream ends early or fails, a data sector's tables are wrong, or a
+/// rebuild or `write` fails.
+fn gather_sectors<'a, C, W>(
+    tables: &SectorTables<'a>,
+    msf_offsets: &mut MsfOffsets<'_>,
+    data: &mut OrderedStream,
+    audio: &mut OrderedStream,
+    rebuilds: &mut RebuildPool<'a>,
+    is_cancelled: C,
+    mut write: W,
+) -> Result<(), SpriteShrinkCDError>
+where
+    C: Fn() -> bool,
+    W: FnMut(
+        Result<RebuildBatch<'a>, SpriteShrinkCDError>,
+    ) -> Result<RebuildBatch<'a>, SpriteShrinkCDError>,
+{
+    let mut spare: Vec<RebuildBatch> = Vec::new();
+    let mut batch = RebuildBatch::with_capacity();
+
+    /*`check_manifest` caps the disc at MAX_DISC_SECTORS, so the u32 counter
+    can't overflow.*/
+    for ((i, sector_type), sector_idx) in tables.types.iter().enumerate().zip(0_u32..) {
+        if is_cancelled() {
+            return Err(SpriteShrinkError::Cancelled.into());
+        }
+
+        match sector_type {
+            SectorType::Audio | SectorType::PregapAudio |
+            SectorType::ZeroedAudio => {
+                let audio_data = audio.take(2352)?;
+
+                if audio_data.len() != 2352 {
+                    return Err(ReconstructionError::InternalError(
+                        format!("Audio stream ended prematurely. Expected 2352 bytes, got {}", audio_data.len())
+                    ).into());
+                }
+
+                batch.push_audio(audio_data);
+            }
+            _ => {
+                let needed = sector_type.data_size() as usize;
+
+                let user_data = data.take(needed)?;
+
+                if user_data.len() != needed {
+                    return Err(ReconstructionError::InternalError(
+                        format!("Data stream ended prematurely. Expected {needed} bytes, got {}", user_data.len())
+                    ).into());
+                }
+
+                let (metadata, exception) = tables.data_sector(i, *sector_type)?;
+                batch.push_data(
+                    *sector_type,
+                    user_data,
+                    *metadata,
+                    msf_offsets.sector_num(sector_idx),
+                    exception,
+                );
+            }
+        }
+
+        if batch.sector_count == REBUILD_BATCH_SECTORS {
+            let next = spare.pop().unwrap_or_else(RebuildBatch::with_capacity);
+            if let Some(rebuilt) = rebuilds.submit(std::mem::replace(&mut batch, next))? {
+                spare.push(write(rebuilt)?);
+            }
+        }
+    }
+
+    if batch.sector_count > 0
+        && let Some(rebuilt) = rebuilds.submit(batch)?
+    {
+        write(rebuilt)?;
+    }
+    while let Some(rebuilt) = rebuilds.next_result()? {
+        write(rebuilt)?;
+    }
+    Ok(())
+}
+
+/// Joins `workers`, stopping at the first that panicked.
+///
+/// # Errors
+///
+/// `ReconstructionError::ThreadPanic` with `panicked`, if one did.
+fn join_workers(
+    workers: Vec<ScopedJoinHandle<'_, ()>>,
+    panicked: &str,
+) -> Result<(), ReconstructionError> {
+    for worker in workers {
+        worker.join()
+            .map_err(|_panic| ReconstructionError::ThreadPanic(panicked.to_string()))?;
+    }
+    Ok(())
+}
+
 /// Rebuilds the disc `manifest` describes from the archive and writes its
 /// raw image to `writer`, checking it against the manifest's integrity hash.
 ///
@@ -910,21 +1071,15 @@ where
         .map(|block| (block.content_hash, audio_block_len(block.sector_count)))
         .collect();
 
-    let expanded_sector_types = expand_sector_map(&manifest.rle_sector_map);
-    let total_sectors = expanded_sector_types.len();
-
-    let subheader_map = expand_subheader_map(
-        &manifest.subheader_index,
-        total_sectors
-    );
-    let expand_disc_excep_idx = expand_exception_index(
-        &manifest.disc_exception_index,
-        total_sectors
+    let tables = SectorTables::new(
+        manifest,
+        &indices.exception_index,
+        exception_blob,
+        subheader_table,
     )?;
+    let mut msf_offsets = MsfOffsets::new(&manifest.lba_map);
 
     let mut hasher = Xxh3::new();
-
-    let mut msf_offsets = MsfOffsets::new(&manifest.lba_map);
 
     let decoders = match worker_count {
         0 => std::thread::available_parallelism().map_or(1, NonZeroUsize::get),
@@ -987,7 +1142,7 @@ where
         let (mut rebuilds, rebuild_workers) =
             spawn_ordered_pool(scope, rebuilders, &rebuild);
         /*Writes a rebuilt batch and returns it emptied, for reuse.*/
-        let mut write_rebuilt = |rebuilt: Result<_, SpriteShrinkCDError>| {
+        let write_rebuilt = |rebuilt: Result<_, SpriteShrinkCDError>| {
             let mut batch: RebuildBatch = rebuilt?;
             hasher.update(&batch.sectors);
             /*A batch is a few hundred KiB, too little for `BufWriter` to
@@ -999,89 +1154,18 @@ where
             batch.clear();
             Ok::<_, SpriteShrinkCDError>(batch)
         };
-        let mut spare: Vec<RebuildBatch> = Vec::new();
-        let mut batch = RebuildBatch::with_capacity();
-
-        /*`check_manifest` above caps the disc at MAX_DISC_SECTORS, so the
-        u32 counter can't overflow.*/
-        for ((i, sector_type), sector_idx) in
-            expanded_sector_types.iter().enumerate().zip(0_u32..)
-        {
-            if is_cancelled() {
-                return Err(SpriteShrinkError::Cancelled.into());
-            }
-
-            match sector_type {
-                SectorType::Audio | SectorType::PregapAudio |
-                SectorType::ZeroedAudio => {
-                    let audio_data = audio_stream.take(2352)?;
-
-                    if audio_data.len() != 2352 {
-
-                        return Err(ReconstructionError::InternalError(
-                            format!("Audio stream ended prematurely. Expected 2352 bytes, got {}", audio_data.len())
-                        ).into());
-                    }
-
-                    batch.push_audio(audio_data);
-                }
-                _ => {
-                    let needed = sector_type.data_size() as usize;
-
-                    let user_data = data_stream.take(needed)?;
-
-                    if user_data.len() != sector_type.data_size() as usize {
-                        return Err(ReconstructionError::InternalError(
-                            format!("Data stream ended prematurely. Expected {} bytes, got {}", sector_type.data_size(), user_data.len())
-                        ).into());
-                    }
-
-                    let exception = expand_disc_excep_idx.get(i).copied().flatten()
-                        .map(|excep_id| exception_data_for(
-                            &indices.exception_index,
-                            exception_blob,
-                            excep_id,
-                            sector_type.excep_size()
-                        ))
-                        .transpose()?;
-
-                    let data_id = subheader_map.get(i).copied().flatten()
-                        .ok_or(ReconstructionError::MissingSubheader(i))?;
-                    let metadata = subheader_for(subheader_table, data_id)?;
-
-                    batch.push_data(
-                        *sector_type,
-                        user_data,
-                        *metadata,
-                        msf_offsets.sector_num(sector_idx),
-                        exception,
-                    );
-                }
-            }
-
-            if batch.sector_count == REBUILD_BATCH_SECTORS {
-                let next = spare.pop().unwrap_or_else(RebuildBatch::with_capacity);
-                if let Some(rebuilt) = rebuilds.submit(std::mem::replace(&mut batch, next))? {
-                    spare.push(write_rebuilt(rebuilt)?);
-                }
-            }
-        }
-
-        if batch.sector_count > 0
-            && let Some(rebuilt) = rebuilds.submit(batch)?
-        {
-            write_rebuilt(rebuilt)?;
-        }
-        while let Some(rebuilt) = rebuilds.next_result()? {
-            write_rebuilt(rebuilt)?;
-        }
-        drop(spare);
+        gather_sectors(
+            &tables,
+            &mut msf_offsets,
+            &mut data_stream,
+            &mut audio_stream,
+            &mut rebuilds,
+            &is_cancelled,
+            write_rebuilt,
+        )?;
 
         drop(rebuilds);
-        for worker in rebuild_workers {
-            worker.join().map_err(|_panic| ReconstructionError::ThreadPanic(
-                "A sector rebuilding thread panicked.".to_string()))?;
-        }
+        join_workers(rebuild_workers, "A sector rebuilding thread panicked.")?;
 
         /*Every sector is written, so close the streams before joining the
         workers. One with data left over, from a manifest that lists more
@@ -1089,14 +1173,8 @@ where
         drop(data_stream);
         drop(audio_stream);
 
-        for worker in data_workers {
-            worker.join().map_err(|_panic| ReconstructionError::ThreadPanic(
-                "A chunk decoding thread panicked.".to_string()))?;
-        }
-        for worker in audio_workers {
-            worker.join().map_err(|_panic| ReconstructionError::ThreadPanic(
-                "An audio decoding thread panicked.".to_string()))?;
-        }
+        join_workers(data_workers, "A chunk decoding thread panicked.")?;
+        join_workers(audio_workers, "An audio decoding thread panicked.")?;
 
         Ok(())
     })?;
