@@ -274,7 +274,9 @@ impl Reporter {
             SsmdProgress::Audio { total_blocks } => {
                 self.start(SsStage::CompressingAudio, *total_blocks);
             }
-            SsmdProgress::AudioBlockCompressed => self.advance(SsStage::CompressingAudio, 1),
+            SsmdProgress::AudioBlockCompressed => {
+                self.advance(SsStage::CompressingAudio, 1);
+            }
             SsmdProgress::Data(Progress::GeneratingDictionary) => {
                 self.start(SsStage::TrainingDictionary, 0);
             }
@@ -286,7 +288,9 @@ impl Reporter {
             SsmdProgress::Data(Progress::ChunkCompressed) => {
                 self.advance(SsStage::Compressing, 1);
             }
-            SsmdProgress::Data(Progress::Finalizing) => self.start(SsStage::Finalizing, 0),
+            SsmdProgress::Data(Progress::Finalizing) => {
+                self.start(SsStage::Finalizing, 0);
+            }
         }
     }
 }

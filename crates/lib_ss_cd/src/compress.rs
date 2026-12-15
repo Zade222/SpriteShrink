@@ -1714,7 +1714,9 @@ where
             .worker_threads(options.worker_threads);
         let data_progress = Arc::clone(&progress);
         let comp = builder
-            .with_progress(move |report| data_progress(SsmdProgress::Data(report)))
+            .with_progress(move |report| {
+                data_progress(SsmdProgress::Data(report));
+            })
             .build()
             .map_err(|error| StoreError::restore(kept, error.into()))?;
 

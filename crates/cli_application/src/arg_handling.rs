@@ -420,37 +420,7 @@ pub fn validate_args(
 
     //Compression Mode
     if !args.list && !args.metadata && !args.verify && args.extract.is_none() {
-        if args.output.is_none() {
-            return Err(CliError::MissingFlag(
-                "Output path (-o) is required when in compression mode."
-                    .to_string(),
-            ));
-        }
-
-        if let Some(output_path) = &args.output
-            && output_path.is_dir()
-        {
-            return Err(CliError::InvalidPath(
-                "The output path must be a file, not a directory.".to_string()
-            ));
-        }
-
-        if let [only] = args.input.as_slice() && only.is_file() {
-            return Err(CliError::NotEnoughFiles);
-        }
-
-        /*The chunker panics on a window size outside FastCDC's range. The
-        check is only made when compressing, so a bad config value doesn't
-        stop extraction or listing.*/
-        if let Some(window) = args.window
-            && !(MIN_WINDOW_SIZE..=MAX_WINDOW_SIZE).contains(&window.as_u64())
-        {
-            return Err(CliError::InvalidWindowSize(window.as_u64()));
-        }
-
-        if let Some(warning) = dictionary_size_warning(args.dictionary) {
-            warn!("{warning}");
-        }
+        validate_compression_args(args)?;
     }
 
     //Check for existence of input paths
@@ -473,6 +443,41 @@ pub fn validate_args(
                 "When using auto-tune only one, window or dictionary, \
                     parameters can be used.".to_string(),
             ));
+    }
+
+    Ok(())
+}
+
+/// The checks `validate_args` makes only when compressing. Warns about a
+/// dictionary size that has no effect.
+fn validate_compression_args(args: &Args) -> Result<(), CliError> {
+    let Some(output_path) = &args.output else {
+        return Err(CliError::MissingFlag(
+            "Output path (-o) is required when in compression mode."
+                .to_string(),
+        ));
+    };
+    if output_path.is_dir() {
+        return Err(CliError::InvalidPath(
+            "The output path must be a file, not a directory.".to_string()
+        ));
+    }
+
+    if let [only] = args.input.as_slice() && only.is_file() {
+        return Err(CliError::NotEnoughFiles);
+    }
+
+    /*The chunker panics on a window size outside FastCDC's range. The
+    check is only made when compressing, so a bad config value doesn't
+    stop extraction or listing.*/
+    if let Some(window) = args.window
+        && !(MIN_WINDOW_SIZE..=MAX_WINDOW_SIZE).contains(&window.as_u64())
+    {
+        return Err(CliError::InvalidWindowSize(window.as_u64()));
+    }
+
+    if let Some(warning) = dictionary_size_warning(args.dictionary) {
+        warn!("{warning}");
     }
 
     Ok(())
@@ -744,8 +749,7 @@ mod tests {
 
     /// What a case is called, its flags, and whether an error is the one
     /// it should give.
-    type Rejection =
-        (&'static str, &'static [&'static str], fn(&CliError) -> bool);
+    type Rejection = (&'static str, &'static str, fn(&CliError) -> bool);
 
     #[test]
     fn each_documented_rejection_is_made() {
@@ -753,90 +757,88 @@ mod tests {
         let cases: [Rejection; 16] = [
             (
                 "compression output exists",
-                &["-i", "{sub}", "-o", "{old.ssmc}"],
+                "-i {sub} -o {old.ssmc}",
                 |e| matches!(e, CliError::FileExistsError(_)),
             ),
             (
                 "optical with list",
-                &["-i", "{old.ssmc}", "-l", "--mode", "optical"],
+                "-i {old.ssmc} -l --mode optical",
                 |e| matches!(e, CliError::ConflictingArguments(_)),
             ),
             (
                 "optical with extraction",
-                &["-i", "{old.ssmc}", "-o", "{sub}", "-e", "1", "--mode", "optical"],
+                "-i {old.ssmc} -o {sub} -e 1 --mode optical",
                 |e| matches!(e, CliError::ConflictingArguments(_)),
             ),
             (
                 "optical with metadata",
-                &["-i", "{old.ssmc}", "-m", "--mode", "optical"],
+                "-i {old.ssmc} -m --mode optical",
                 |e| matches!(e, CliError::ConflictingArguments(_)),
             ),
             (
                 "split BINs without extraction",
-                &["-i", "{old.ssmc}", "-l", "--split-bins"],
+                "-i {old.ssmc} -l --split-bins",
                 |e| matches!(e, CliError::ConflictingArguments(_)),
             ),
             (
                 "extraction from two inputs",
-                &["-i", "{old.ssmc}", "-i", "{a.bin}", "-o", "{sub}", "-e", "1"],
+                "-i {old.ssmc} -i {a.bin} -o {sub} -e 1",
                 |e| matches!(e, CliError::TooManyFiles(_)),
             ),
             (
                 "extraction range not a number",
-                &["-i", "{old.ssmc}", "-o", "{sub}", "-e", "one"],
+                "-i {old.ssmc} -o {sub} -e one",
                 |e| matches!(e, CliError::InvalidFormRomRange(_)),
             ),
             (
                 "extraction output is a file",
-                &["-i", "{old.ssmc}", "-o", "{a.bin}", "-e", "1"],
+                "-i {old.ssmc} -o {a.bin} -e 1",
                 |e| matches!(e, CliError::InvalidPath(_)),
             ),
             (
                 "extraction without output",
-                &["-i", "{old.ssmc}", "-e", "1"],
+                "-i {old.ssmc} -e 1",
                 |e| matches!(e, CliError::MissingFlag(_)),
             ),
             (
                 "compression without output",
-                &["-i", "{sub}"],
+                "-i {sub}",
                 |e| matches!(e, CliError::MissingFlag(_)),
             ),
             (
                 "compression output is a folder",
-                &["-i", "{a.bin}", "-i", "{b.bin}", "-o", "{sub}", "-f"],
+                "-i {a.bin} -i {b.bin} -o {sub} -f",
                 |e| matches!(e, CliError::InvalidPath(_)),
             ),
             (
                 "compression of one file",
-                &["-i", "{a.bin}", "-o", "{new.ssmc}"],
+                "-i {a.bin} -o {new.ssmc}",
                 |e| matches!(e, CliError::NotEnoughFiles),
             ),
             (
                 "window too small",
-                &["-i", "{sub}", "-o", "{new.ssmc}", "-w", "100"],
+                "-i {sub} -o {new.ssmc} -w 100",
                 |e| matches!(e, CliError::InvalidWindowSize(_)),
             ),
             (
                 "window too large",
-                &["-i", "{sub}", "-o", "{new.ssmc}", "-w", "1GiB"],
+                "-i {sub} -o {new.ssmc} -w 1GiB",
                 |e| matches!(e, CliError::InvalidWindowSize(_)),
             ),
             (
                 "input missing",
-                &["-i", "{missing}", "-l"],
+                "-i {missing} -l",
                 |e| matches!(e, CliError::InvalidPath(_)),
             ),
             (
                 "auto-tune with window and dictionary",
-                &[
-                    "-i", "{sub}", "-o", "{new.ssmc}", "--auto-tune",
-                    "-w", "4kb", "-d", "16kb",
-                ],
+                "-i {sub} -o {new.ssmc} --auto-tune -w 4kb -d 16kb",
                 |e| matches!(e, CliError::ConflictingArguments(_)),
             ),
         ];
         for (what, flags, expected) in cases {
-            match inputs.validate(flags) {
+            let flags: Vec<&str> = flags.split_whitespace().collect();
+            match inputs.validate(&flags) {
                 Err(e) => assert!(expected(&e), "{what}: got {e:?}"),
                 Ok(()) => panic!("{what}: accepted {flags:?}"),
             }

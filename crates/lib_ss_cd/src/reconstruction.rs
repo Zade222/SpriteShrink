@@ -21,8 +21,8 @@ use crate::{
     },
     util::{
         AUDIO_READ_AHEAD, AUDIO_RUN_ITEMS, DATA_READ_AHEAD, DATA_RUN_ITEMS,
-        OrderedPool, OrderedStream, UtilError,
-        read_stored_at, spawn_data_fetcher, spawn_ordered_decoders,
+        OrderedPool, OrderedStream,
+        read_by_hash, spawn_data_fetcher, spawn_ordered_decoders,
         spawn_ordered_pool
     },
 };
@@ -1146,17 +1146,13 @@ where
     dictionary takes longer than decoding a 2 KiB chunk.*/
     let new_decompressor = || ChunkDecompressor::new(dictionary).map_err(external);
     let decode_chunk = |decompressor: &mut ChunkDecompressor, hash: &H, len: usize| {
-        let location = indices.chunk_index.get(hash)
-            .ok_or_else(|| UtilError::MissingHash(hash.to_string()))?;
-        let stored = read_stored_at(&read_stored, *location)?;
+        let stored = read_by_hash(&indices.chunk_index, hash, &read_stored)?;
         decompressor.decompress(&stored, len).map_err(external)
     };
 
     let no_state = || Ok(());
     let decode_block = |_state: &mut (), hash: &H, len: usize| {
-        let location = indices.audio_block_index.get(hash)
-            .ok_or_else(|| UtilError::MissingHash(hash.to_string()))?;
-        let stored = read_stored_at(&read_stored, *location)?;
+        let stored = read_by_hash(&indices.audio_block_index, hash, &read_stored)?;
         decompress_flac_block(&stored, len)
     };
 

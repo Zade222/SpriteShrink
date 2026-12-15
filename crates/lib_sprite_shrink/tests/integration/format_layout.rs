@@ -17,6 +17,7 @@ use sprite_shrink::{
 /// Header from `build_file_header(3, 98, 1, SSMC_UID, 40)`, written out by
 /// hand from the table in SPECIFICATION.md §2.1. Multi-byte fields are little
 /// endian.
+#[rustfmt::skip] // Keeps the field names lined up.
 const GOLDEN_HEADER: [u8; 36] = [
     0x53, 0x53, 0x41, 0x52, 0x43, 0x48, 0x56, 0x31, // magic_num "SSARCHV1"
     0x01, 0x00, 0x02, 0x00,                         // file_version 0x00020001

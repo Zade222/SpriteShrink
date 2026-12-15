@@ -19,7 +19,7 @@ use crate::{
         ReconstructionError, build_decoded_map, exception_data_for,
         expand_subheader_map, rebuild_sector_simd, subheader_for,
     },
-    util::{UtilError, read_stored_at},
+    util::read_by_hash,
 };
 
 /// A raw sector's length.
@@ -349,9 +349,8 @@ where
                 ).into());
         }
 
-        let location = self.indices.chunk_index.get(&chunk.hash)
-            .ok_or_else(|| UtilError::MissingHash(chunk.hash.to_string()))?;
-        let compressed = read_stored_at(&self.read_stored, *location)?;
+        let compressed =
+            read_by_hash(&self.indices.chunk_index, &chunk.hash, &self.read_stored)?;
         let decompressor = match &mut self.decompressor {
             Some(decompressor) => decompressor,
             empty @ None => empty.insert(ChunkDecompressor::new(self.dictionary)?),
@@ -419,10 +418,11 @@ where
         content_hash: H,
         sector_count: u32,
     ) -> Result<Vec<u8>, SpriteShrinkCDError> {
-        let chunk_loc = self.indices.audio_block_index.get(&content_hash)
-            .ok_or_else(|| UtilError::MissingHash(content_hash.to_string()))?;
-
-        let comp_data = read_stored_at(&self.read_stored, *chunk_loc)?;
+        let comp_data = read_by_hash(
+            &self.indices.audio_block_index,
+            &content_hash,
+            &self.read_stored,
+        )?;
         let block_len = audio_block_len(sector_count);
         let decomp = decompress_flac_block(&comp_data, block_len)?;
         /*Decoding stops at the block's length, but a shorter block, such as

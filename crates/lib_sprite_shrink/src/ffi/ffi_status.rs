@@ -285,9 +285,16 @@ mod tests {
         }
     }
 
+    fn assert_statuses(cases: Vec<(SpriteShrinkError, SsStatus)>) {
+        for (error, expected) in cases {
+            let message = error.to_string();
+            assert_eq!(SsStatus::from(error), expected, "{message}");
+        }
+    }
+
     #[test]
-    fn each_error_maps_to_its_status() {
-        let cases: Vec<(SpriteShrinkError, SsStatus)> = vec![
+    fn each_parsing_error_maps_to_its_status() {
+        assert_statuses(vec![
             (ParsingError::InvalidHeader(String::new()).into(), SsStatus::InvalidArchive),
             (ParsingError::ManifestDecodeError(String::new()).into(), SsStatus::InvalidArchive),
             (ParsingError::ChunkTooLong { file: 1, length: 0 }.into(), SsStatus::InvalidArchive),
@@ -302,6 +309,12 @@ mod tests {
                 ParsingError::InvalidEntryName { name: String::new(), reason: "" }.into(),
                 SsStatus::InvalidName,
             ),
+        ]);
+    }
+
+    #[test]
+    fn each_archive_error_maps_to_its_status() {
+        assert_statuses(vec![
             (ArchiveError::Dictionary(String::new()).into(), SsStatus::DictionaryFailed),
             (ArchiveError::CompressionError(String::new()).into(), SsStatus::CompressionFailed),
             (ArchiveError::ZstdError(String::new()).into(), SsStatus::CompressionFailed),
@@ -321,6 +334,17 @@ mod tests {
             (ArchiveError::ManifestEncodeError(String::new()).into(), SsStatus::InternalError),
             (ArchiveError::WorkerError(String::new()).into(), SsStatus::InternalError),
             (ArchiveError::External(String::new()).into(), SsStatus::CallbackError),
+            (
+                ArchiveError::ProcessingError(ProcessingError::HashMismatchError(String::new()))
+                    .into(),
+                SsStatus::VerificationFailed,
+            ),
+        ]);
+    }
+
+    #[test]
+    fn each_other_error_maps_to_its_status() {
+        assert_statuses(vec![
             (ProcessingError::SampleGeneration(String::new()).into(), SsStatus::DictionaryFailed),
             (ProcessingError::HashMismatchError(String::new()).into(), SsStatus::VerificationFailed),
             (ProcessingError::VerificationError(String::new()).into(), SsStatus::VerificationFailed),
@@ -335,17 +359,7 @@ mod tests {
             (SerializationError::External(String::new()).into(), SsStatus::CallbackError),
             (io::Error::other("no threads").into(), SsStatus::InternalError),
             (SpriteShrinkError::External("host failed".into()), SsStatus::CallbackError),
-            (
-                ArchiveError::ProcessingError(ProcessingError::HashMismatchError(String::new()))
-                    .into(),
-                SsStatus::VerificationFailed,
-            ),
-        ];
-
-        for (error, expected) in cases {
-            let message = error.to_string();
-            assert_eq!(SsStatus::from(error), expected, "{message}");
-        }
+        ]);
     }
 
     #[test]
