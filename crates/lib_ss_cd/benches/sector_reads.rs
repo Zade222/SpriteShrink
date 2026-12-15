@@ -451,8 +451,12 @@ fn bench_sector_reads(c: &mut Criterion) {
         .and_then(|header| parse_file_header(header).ok())
         .expect("the header parses");
     match header.hash_type {
-        HASH_TYPE_XXH3_64 => bench_disc(c, &archived_disc::<u64>(bytes, disc_index)),
-        HASH_TYPE_XXH3_128 => bench_disc(c, &archived_disc::<u128>(bytes, disc_index)),
+        HASH_TYPE_XXH3_64 => {
+            bench_disc(c, &archived_disc::<u64>(bytes, disc_index));
+        }
+        HASH_TYPE_XXH3_128 => {
+            bench_disc(c, &archived_disc::<u128>(bytes, disc_index));
+        }
         other => eprintln!("unknown hash type {other}"),
     }
 }

@@ -794,6 +794,32 @@ fn batch_len<T>(
     count
 }
 
+/// Reads the data of `items` with the `read` callback.
+///
+/// # Errors
+///
+/// The callback's error, or `ArchiveError::External` if it doesn't return
+/// one chunk for each item. `coordinate_chunks` would wait forever for a
+/// missing one.
+fn read_items<ERead, R, T>(
+    read: &R,
+    items: &[T],
+) -> Result<Vec<Vec<u8>>, ArchiveError>
+where
+    ERead: std::error::Error + IsCancelled,
+    R: Fn(&[T]) -> Result<Vec<Vec<u8>>, ERead>,
+{
+    let data = read(items).map_err(|e| callback_error(&e))?;
+    if data.len() != items.len() {
+        return Err(ArchiveError::External(format!(
+            "the read callback returned {} chunks for {} hashes",
+            data.len(),
+            items.len()
+        )));
+    }
+    Ok(data)
+}
+
 /// Runs the calling thread's side of `run_pipeline`: reads items' data and
 /// queues it for the workers in runs, and writes the results in order.
 fn coordinate_chunks<ERead, R, S, T, W>(
@@ -863,17 +889,7 @@ where
             if let Some(to_read) = upcoming.get(..count) &&
                 !to_read.is_empty()
             {
-                let data = read(to_read).map_err(|e| callback_error(&e))?;
-
-                /*A missing item would never arrive, and the loop would
-                wait for it forever.*/
-                if data.len() != to_read.len() {
-                    return Err(ArchiveError::External(format!(
-                        "the read callback returned {} chunks for {} hashes",
-                        data.len(),
-                        to_read.len()
-                    )));
-                }
+                let data = read_items(read, to_read)?;
 
                 //Queue the batch as runs.
                 let run_len = split.len(to_read.len());

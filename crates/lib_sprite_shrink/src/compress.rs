@@ -479,7 +479,9 @@ where
                     .collect::<Result<Vec<_>, SpriteShrinkError>>()?;
                 let mut chunks = Vec::with_capacity(hashes.len());
                 let mut buf = Vec::new();
-                self.read_back(&located, &mut buf, |bytes| chunks.push(bytes.to_vec()))?;
+                self.read_back(&located, &mut buf, |bytes| {
+                    chunks.push(bytes.to_vec());
+                })?;
                 Ok(chunks)
             }
         }
@@ -516,7 +518,9 @@ where
                     for chunk in batch {
                         located.push((chunk.hash, Self::location(map, chunk.hash)?));
                     }
-                    self.read_back(&located, &mut buf, |bytes| hasher.update(bytes))?;
+                    self.read_back(&located, &mut buf, |bytes| {
+                        hasher.update(bytes);
+                    })?;
                 }
             }
             unreported += batch.iter().map(|chunk| u64::from(chunk.length)).sum::<u64>();

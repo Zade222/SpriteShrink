@@ -281,28 +281,27 @@ fn read_in_order(archive: *mut SsmcArchive, file: usize, span: usize, buffer: &m
     free_reader(reader);
 }
 
-fn bench_ssmc_reads(c: &mut Criterion) {
-    let files = game_files();
-    let archive_bytes = build_archive(&files);
-
-    // The reads must give back what was stored before their speed counts.
-    let (rom_file, (_, rom)) = files.iter()
-        .enumerate()
-        .find(|(_, (name, _))| name == "game.bin")
-        .expect("the ROM is one of the files");
-    let archive = open(Open::Reader, &archive_bytes);
+/// Checks that the reads give back what was stored; their speed counts for
+/// nothing otherwise.
+fn check_reads(files: &[(String, Vec<u8>)], archive_bytes: &Vec<u8>, rom_file: usize) {
+    let archive = open(Open::Reader, archive_bytes);
     let reader = open_reader(archive, rom_file);
     let mut whole = vec![0; ROM_LEN];
     read(reader, 0, &mut whole);
-    assert!(whole == *rom, "the ROM doesn't read back");
+    let stored = files.get(rom_file).map(|(_, rom)| rom);
+    assert!(stored == Some(&whole), "the ROM doesn't read back");
     free_reader(reader);
     for (file, (_, data)) in files.iter().enumerate() {
         assert_eq!(write_file(archive, file), data.len());
     }
     free(archive);
+}
 
+/// Prints how much heap an open archive holds, and a reader once it has
+/// read the whole ROM.
+fn print_heap_held(file_count: usize, archive_bytes: &Vec<u8>, rom_file: usize) {
     let before = LIVE_BYTES.load(Ordering::Relaxed);
-    let archive = open(Open::Memory, &archive_bytes);
+    let archive = open(Open::Memory, archive_bytes);
     let archive_held = LIVE_BYTES.load(Ordering::Relaxed).saturating_sub(before);
     let reader = open_reader(archive, rom_file);
     let mut buffer = vec![0; 4096];
@@ -314,23 +313,26 @@ fn bench_ssmc_reads(c: &mut Criterion) {
     free_reader(reader);
     free(archive);
     eprintln!(
-        "archive: {} bytes, {} files; an open archive holds {archive_held} bytes, \
-         a reader that has read the ROM {reader_held} more",
+        "archive: {} bytes, {file_count} files; an open archive holds {archive_held} \
+         bytes, a reader that has read the ROM {reader_held} more",
         archive_bytes.len(),
-        files.len(),
     );
+}
 
+fn bench_open(c: &mut Criterion, archive_bytes: &Vec<u8>) {
     let mut group = c.benchmark_group("open");
     for how in [Open::Memory, Open::Reader] {
         group.bench_function(format!("{how:?}"), |b| {
-            b.iter(|| free(open(how, black_box(&archive_bytes))));
+            b.iter(|| free(open(how, black_box(archive_bytes))));
         });
     }
     group.finish();
+}
 
+fn bench_write(c: &mut Criterion, files: &[(String, Vec<u8>)], archive_bytes: &Vec<u8>) {
     let mut group = c.benchmark_group("write");
     group.sample_size(20);
-    let archive = open(Open::Memory, &archive_bytes);
+    let archive = open(Open::Memory, archive_bytes);
     let total: usize = files.iter().map(|(_, data)| data.len()).sum();
     group.throughput(Throughput::Bytes(total as u64));
     group.bench_function("all_files", |b| {
@@ -347,25 +349,28 @@ fn bench_ssmc_reads(c: &mut Criterion) {
     });
     group.finish();
     free(archive);
+}
 
+fn bench_read(c: &mut Criterion, archive_bytes: &Vec<u8>, rom_file: usize) {
     let mut group = c.benchmark_group("read");
     group.sample_size(20);
     for how in [Open::Memory, Open::Reader] {
-        let archive = open(how, &archive_bytes);
-        group.throughput(Throughput::Bytes(ROM_LEN as u64));
-        let mut buffer = vec![0; 4096];
-        group.bench_function(BenchmarkId::new("sequential_4k", format!("{how:?}")), |b| {
-            b.iter(|| read_in_order(archive, rom_file, ROM_LEN, &mut buffer));
-        });
-        group.throughput(Throughput::Bytes(SMALL_READS_SPAN as u64));
-        let mut buffer = vec![0; 512];
-        group.bench_function(BenchmarkId::new("sequential_512", format!("{how:?}")), |b| {
-            b.iter(|| read_in_order(archive, rom_file, SMALL_READS_SPAN, &mut buffer));
-        });
+        let archive = open(how, archive_bytes);
+        for (name, span, read_len) in [
+            ("sequential_4k", ROM_LEN, 4096),
+            ("sequential_512", SMALL_READS_SPAN, 512),
+        ] {
+            group.throughput(Throughput::Bytes(span as u64));
+            let mut buffer = vec![0; read_len];
+            let id = BenchmarkId::new(name, format!("{how:?}"));
+            group.bench_function(id, |b| {
+                b.iter(|| read_in_order(archive, rom_file, span, &mut buffer));
+            });
+        }
         free(archive);
     }
 
-    let archive = open(Open::Memory, &archive_bytes);
+    let archive = open(Open::Memory, archive_bytes);
     let mut rng = XorShift::new(0x5EED_5000);
     let offsets: Vec<usize> = (0..RANDOM_READS)
         .map(|_| {
@@ -385,6 +390,20 @@ fn bench_ssmc_reads(c: &mut Criterion) {
     });
     group.finish();
     free(archive);
+}
+
+fn bench_ssmc_reads(c: &mut Criterion) {
+    let files = game_files();
+    let archive_bytes = build_archive(&files);
+    let rom_file = files.iter()
+        .position(|(name, _)| name == "game.bin")
+        .expect("the ROM is one of the files");
+
+    check_reads(&files, &archive_bytes, rom_file);
+    print_heap_held(files.len(), &archive_bytes, rom_file);
+    bench_open(c, &archive_bytes);
+    bench_write(c, &files, &archive_bytes);
+    bench_read(c, &archive_bytes, rom_file);
 }
 
 criterion_group!(benches, bench_ssmc_reads);

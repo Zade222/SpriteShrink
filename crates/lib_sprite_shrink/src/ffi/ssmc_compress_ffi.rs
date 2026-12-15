@@ -202,7 +202,9 @@ impl Reporter {
     /// Passes on the compressor's report.
     fn compress_progress(&self, progress: &Progress) {
         match *progress {
-            Progress::GeneratingDictionary => self.start(SsStage::TrainingDictionary, 0),
+            Progress::GeneratingDictionary => {
+                self.start(SsStage::TrainingDictionary, 0);
+            }
             // The next report, Compressing, follows at once.
             Progress::DictionaryDone => {}
             Progress::Compressing { total_chunks } => {

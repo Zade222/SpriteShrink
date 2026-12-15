@@ -210,6 +210,27 @@ fn sort_tables(
     (subheader_table, exception_table)
 }
 
+/// What a run of sectors of one type stores: audio sectors whole, and only
+/// the user data of data sectors.
+fn run_bytes(
+    bin: &mut Cursor<Vec<u8>>,
+    start: u32,
+    len: u32,
+    sector_type: SectorType,
+) -> Vec<u8> {
+    let mut region = SectorRegionStream::new(bin, start, len);
+    let mut bytes = Vec::new();
+    if is_audio(sector_type) {
+        region.read_to_end(&mut bytes).unwrap();
+    } else {
+        let run_map = SectorMap { sectors: vec![sector_type; len as usize] };
+        UserDataStream::new(&mut region, &run_map)
+            .read_to_end(&mut bytes)
+            .unwrap();
+    }
+    bytes
+}
+
 /// Archives a disc stored as several BIN files, given in the CUE sheet's
 /// order. The sectors are read from the files joined, as the CLI reads
 /// them.
@@ -250,12 +271,10 @@ fn archive_files(bins: Vec<(&str, Vec<u8>)>, cue: &str) -> Archived {
     let mut run_start = 0u32;
 
     for &(run_len, sector_type) in &rle_sector_map.runs {
-        let mut region = SectorRegionStream::new(&mut source, run_start, run_len);
+        let bytes = run_bytes(&mut source, run_start, run_len, sector_type);
 
         if is_audio(sector_type) {
-            let mut raw = Vec::new();
-            region.read_to_end(&mut raw).unwrap();
-            for (i, block) in raw.chunks(AUDIO_BLOCK_SECTORS * SECTOR).enumerate() {
+            for (i, block) in bytes.chunks(AUDIO_BLOCK_SECTORS * SECTOR).enumerate() {
                 let hash = u64::from_bytes_with_seed(block);
                 if let Entry::Vacant(slot) = audio_blocks.entry(hash) {
                     let flac = compress_audio_block(block, false).unwrap();
@@ -271,14 +290,7 @@ fn archive_files(bins: Vec<(&str, Vec<u8>)>, cue: &str) -> Archived {
                 });
             }
         } else {
-            let run_map = SectorMap {
-                sectors: vec![sector_type; run_len as usize],
-            };
-            let mut user_data = Vec::new();
-            UserDataStream::new(&mut region, &run_map)
-                .read_to_end(&mut user_data)
-                .unwrap();
-            for chunk in user_data.chunks(DATA_CHUNK_LEN) {
+            for chunk in bytes.chunks(DATA_CHUNK_LEN) {
                 let hash = u64::from_bytes_with_seed(chunk);
                 if let Entry::Vacant(slot) = data_chunks.entry(hash) {
                     let zstd = zstd::bulk::compress(chunk, 3).unwrap();

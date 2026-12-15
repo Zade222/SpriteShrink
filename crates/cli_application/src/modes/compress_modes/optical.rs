@@ -92,16 +92,7 @@ where
         .fold(0_u64, |total, &size| total.saturating_add(size));
     let storage = super::chunk_storage(args, total_data_size);
 
-    /*Reads the disc files at an offset, so it can be called from several
-    threads at once, keeping only a few open.*/
-    let read = {
-        let files = InputFiles::new(bin_paths, InputFiles::OPEN_LIMIT);
-        move |disc: usize, file: usize, offset: u64, buf: &mut [u8]| {
-            let index = first_file.get(disc).map(|first| first + file)
-                .ok_or_else(|| CliError::InternalError(format!("no disc {disc}")))?;
-            files.read(index, offset, buf)
-        }
-    };
+    let read = disc_reader(bin_paths, first_file);
     let cancelled = move || !running.load(Ordering::SeqCst);
 
     let threads = args.threads.unwrap_or(0);
@@ -205,6 +196,25 @@ struct Discs {
     /// file by its disc and its place in the sheet; this turns that into
     /// its place in `bin_paths`.
     first_file: Vec<usize>,
+}
+
+/// Returns the callback that reads a disc's file at an offset, given
+/// `Discs::bin_paths` and `Discs::first_file`. It can be called from
+/// several threads at once, and keeps only a few files open.
+fn disc_reader(
+    bin_paths: Vec<PathBuf>,
+    first_file: Vec<usize>,
+) -> impl Fn(usize, usize, u64, &mut [u8]) -> Result<(), CliError>
++ Send
++ Sync
++ 'static {
+    let files = InputFiles::new(bin_paths, InputFiles::OPEN_LIMIT);
+    move |disc, file, offset, buf| {
+        let first = first_file
+            .get(disc)
+            .ok_or_else(|| CliError::InternalError(format!("no disc {disc}")))?;
+        files.read(first + file, offset, buf)
+    }
 }
 
 /// Reads the CUE sheets among `file_paths`, and the M3U playlists there

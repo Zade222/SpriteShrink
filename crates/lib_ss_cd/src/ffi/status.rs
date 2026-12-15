@@ -200,6 +200,13 @@ mod tests {
     use crate::decode::DecodeError;
     use sprite_shrink::{check_entry_name, decompress_chunk};
 
+    fn assert_statuses(cases: Vec<(SpriteShrinkCDError, SsStatus)>) {
+        for (error, expected) in cases {
+            let message = error.to_string();
+            assert_eq!(SsStatus::from(error), expected, "{message}");
+        }
+    }
+
     #[test]
     fn errors_reach_c_as_their_status_however_they_are_wrapped() {
         let boxed = |e: SpriteShrinkError| SpriteShrinkCDError::External(Box::new(e));
@@ -207,7 +214,7 @@ mod tests {
         let written = |e: FfiError| SpriteShrinkCDError::Io(io::Error::other(e));
         // zstd's error for a damaged chunk.
         let damaged = || decompress_chunk(b"not a zstd frame", &[], 16).unwrap_err();
-        let cases: Vec<(SpriteShrinkCDError, SsStatus)> = vec![
+        assert_statuses(vec![
             (
                 DecodeError::InvalidFormatData(String::new()).into(),
                 SsStatus::InvalidArchive,
@@ -267,7 +274,12 @@ mod tests {
                 ReconstructionError::ThreadPanic(String::new()).into(),
                 SsStatus::InternalError,
             ),
-            // Compressing discs.
+        ]);
+    }
+
+    #[test]
+    fn compression_errors_reach_c_as_their_status() {
+        assert_statuses(vec![
             (CompressError::InputChanged(String::new()).into(), SsStatus::VerificationFailed),
             (CompressError::DuplicateDiscName(String::new()).into(), SsStatus::InvalidName),
             (
@@ -277,12 +289,7 @@ mod tests {
             (MapperError::MissingIndex01(1).into(), SsStatus::InvalidCueSheet),
             (MapperError::TooManySubheaders.into(), SsStatus::ArchiveTooLarge),
             (AnalysisError::MalformedBin(String::new()).into(), SsStatus::InvalidArgument),
-        ];
-
-        for (error, expected) in cases {
-            let message = error.to_string();
-            assert_eq!(SsStatus::from(error), expected, "{message}");
-        }
+        ]);
     }
 
     #[test]

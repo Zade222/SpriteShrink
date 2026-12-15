@@ -1,12 +1,13 @@
 use std::{
     error::Error as StdError,
+    fmt::Display,
     thread,
     thread::{Scope, ScopedJoinHandle},
 };
 
 use crate::lib_error_handling::SpriteShrinkCDError;
 
-use sprite_shrink::{ChunkLocation, Hashable};
+use sprite_shrink::{ChunkLocation, ChunkMap, Hashable};
 use thiserror::Error;
 
 
@@ -24,6 +25,29 @@ pub enum UtilError {
 }
 
 
+/// Reads the stored bytes of the chunk or audio block that `index` lists
+/// under `hash`.
+///
+/// # Errors
+///
+/// Returns `UtilError::MissingHash` if `index` doesn't list `hash`, or an
+/// error from [`read_stored_at`].
+pub fn read_by_hash<H, R, E>(
+    index: &ChunkMap<H, ChunkLocation>,
+    hash: &H,
+    read_stored: &R,
+) -> Result<Vec<u8>, SpriteShrinkCDError>
+where
+    H: Hashable + Display,
+    R: Fn(ChunkLocation) -> Result<Vec<u8>, E>,
+    E: StdError + Send + Sync + 'static,
+{
+    let location = index
+        .get(hash)
+        .ok_or_else(|| UtilError::MissingHash(hash.to_string()))?;
+    read_stored_at(read_stored, *location)
+}
+
 /// Calls the host's `read_stored` for the bytes at `location` and checks
 /// it returned all of them. An error from the host is kept as
 /// `SpriteShrinkCDError::External`.
@@ -32,7 +56,7 @@ pub enum UtilError {
 ///
 /// Returns the host's error, or `UtilError::WrongReadLength` if it
 /// returned more or fewer bytes than `location` records.
-pub fn read_stored_at<R, E>(
+fn read_stored_at<R, E>(
     read_stored: &R,
     location: ChunkLocation,
 ) -> Result<Vec<u8>, SpriteShrinkCDError>

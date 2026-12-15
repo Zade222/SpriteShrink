@@ -150,7 +150,9 @@ fn as_exception(sector: &[u8; 2352], exception: SectorType) -> SectorAnalysis {
             kept.extend_from_slice(&sector[2076..]);
         }
         //EDC
-        SectorType::Mode2Form2Exception => kept.extend_from_slice(&sector[2348..]),
+        SectorType::Mode2Form2Exception => {
+            kept.extend_from_slice(&sector[2348..]);
+        }
         //EDC and ECC
         _ => kept.extend_from_slice(&sector[2072..]),
     }

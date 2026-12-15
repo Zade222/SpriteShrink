@@ -325,12 +325,12 @@ fn get_str(
 ) -> Result<String, SsStatus> {
     let mut name = ptr::null();
     match call(&raw mut name) {
-        // SAFETY: on success the library wrote a nul-terminated string
-        // that lives as long as the archive, which `_archive` borrows.
-        SsStatus::Ok => Ok(unsafe { CStr::from_ptr(name) }
-            .to_string_lossy()
-            .into_owned()
-        ),
+        SsStatus::Ok => {
+            // SAFETY: on success the library wrote a nul-terminated string
+            // that lives as long as the archive, which `_archive` borrows.
+            let name = unsafe { CStr::from_ptr(name) };
+            Ok(name.to_string_lossy().into_owned())
+        }
         status => Err(status),
     }
 }
@@ -1413,7 +1413,7 @@ fn a_failing_or_cancelling_callback_stops_the_compressor_with_its_status() {
 }
 
 #[test]
-fn the_compressor_refuses_null_pointers_bad_discs_and_calls_out_of_order() {
+fn creating_a_compressor_refuses_null_pointers_and_bad_discs() {
     let host = Host::new(host_discs());
     let c_discs = host.c_discs();
     let user_data: *mut c_void = ptr::from_ref(&host).cast_mut().cast();
@@ -1455,7 +1455,11 @@ fn the_compressor_refuses_null_pointers_bad_discs_and_calls_out_of_order() {
     short[1].files[1].truncate(SECTOR + 100);
     let short_host = Host::new(short);
     assert_eq!(Compressor::new(&short_host).err(), Some(SsStatus::InvalidArgument));
+}
 
+#[test]
+fn the_compressor_refuses_bad_options_and_calls_out_of_order() {
+    let host = Host::new(host_discs());
     let mut compressor = Compressor::new(&host).unwrap();
     assert_eq!(compressor.unique_size(), Err(SsStatus::OutOfOrder));
     assert_eq!(compressor.test_compression(4096), Err(SsStatus::OutOfOrder));
@@ -1488,6 +1492,14 @@ fn the_compressor_refuses_null_pointers_bad_discs_and_calls_out_of_order() {
         assert_eq!(compressor.compress_with(options), Err(SsStatus::InvalidArgument), "{options:?}");
         assert!(compressor.unique_size().is_ok(), "{options:?}");
     }
+}
+
+#[test]
+fn the_compressor_calls_refuse_null_pointers() {
+    let host = Host::new(host_discs());
+    let mut compressor = Compressor::new(&host).unwrap();
+    let chunk = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY);
+    assert_eq!(compressor.chunk(chunk), SsStatus::Ok);
 
     let null = ptr::null_mut();
     let mut size_out = 0_u64;
