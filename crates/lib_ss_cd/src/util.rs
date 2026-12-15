@@ -53,11 +53,25 @@ where
 }
 
 
+/// A fetch batch ends at this many chunks or blocks: enough to keep the
+/// overhead of calling `get_data` low, and a limit that holds whatever
+/// lengths a manifest records.
+const FETCH_BATCH_ITEMS: usize = 64;
+
+/// A fetch batch also ends once its recorded length reaches this many
+/// bytes, so large chunks don't fill memory. Chunks read back from the
+/// disc files are read at most 1 MiB at a time, so larger batches wouldn't
+/// make the reads any larger.
+const FETCH_BATCH_BYTES: usize = 1024 * 1024;
+
+/// Starts a thread that calls `get_data` for the hashes in `items`, each
+/// given with its recorded length, and sends each batch to `tx` in order.
+/// It stops after an error, which it sends too, or once the receiver is
+/// dropped.
 pub fn spawn_data_fetcher<H, D, E>(
-    hash_list: Vec<H>,
+    items: Vec<(H, usize)>,
     get_data: D,
     tx: flume::Sender<Result<Vec<Vec<u8>>, SpriteShrinkCDError>>,
-    batch_size: usize,
 ) -> thread::JoinHandle<()>
 where
     H: Hashable,
@@ -65,8 +79,9 @@ where
     E: std::error::Error + Send + Sync + 'static,
 {
     thread::spawn(move || {
-        for hashes in hash_list.chunks(batch_size) {
-            match get_data(hashes) {
+        for batch in split_runs(items, FETCH_BATCH_ITEMS, FETCH_BATCH_BYTES) {
+            let hashes: Vec<H> = batch.into_iter().map(|(hash, _)| hash).collect();
+            match get_data(&hashes) {
                 Ok(data) => {
                     if tx.send(Ok(data)).is_err() {
                         break;
@@ -129,16 +144,20 @@ type Run<T> = Vec<(T, usize)>;
 type RunResult = Result<Vec<u8>, SpriteShrinkCDError>;
 
 /// Splits `items` into runs of at most `max_items` items, ending a run
-/// early once its decoded length reaches `RUN_BYTE_TARGET`. Every run
-/// holds at least one item.
-fn split_runs<T>(items: Vec<(T, usize)>, max_items: usize) -> Vec<Run<T>> {
+/// early once its decoded length reaches `byte_target`. Every run holds at
+/// least one item.
+fn split_runs<T>(
+    items: Vec<(T, usize)>,
+    max_items: usize,
+    byte_target: usize,
+) -> Vec<Run<T>> {
     let mut runs = Vec::new();
     let mut run = Vec::new();
     let mut run_bytes = 0usize;
     for (item, len) in items {
         run_bytes = run_bytes.saturating_add(len);
         run.push((item, len));
-        if run.len() >= max_items || run_bytes >= RUN_BYTE_TARGET {
+        if run.len() >= max_items || run_bytes >= byte_target {
             runs.push(std::mem::take(&mut run));
             run_bytes = 0;
         }
@@ -202,7 +221,7 @@ where
     N: Fn() -> Result<S, SpriteShrinkCDError> + Sync,
     D: Fn(&mut S, &T, usize) -> Result<Vec<u8>, SpriteShrinkCDError> + Sync,
 {
-    let runs = split_runs(items, max_run_items);
+    let runs = split_runs(items, max_run_items, RUN_BYTE_TARGET);
     let run_count = runs.len();
     let workers = worker_count_for(&runs, worker_count);
     let depth = channel_depth_for(&runs, workers, read_ahead);
@@ -600,7 +619,7 @@ mod tests {
     #[test]
     fn runs_end_at_their_item_or_byte_limit_and_cap_the_workers() {
         let small: Vec<((), usize)> = vec![((), 2048); 200];
-        let runs = split_runs(small, DATA_RUN_ITEMS);
+        let runs = split_runs(small, DATA_RUN_ITEMS, RUN_BYTE_TARGET);
         let lengths: Vec<usize> = runs.iter().map(Vec::len).collect();
         // 64 chunks of 2 KiB reach the 128 KiB target together.
         assert_eq!(lengths, [64, 64, 64, 8]);
@@ -608,7 +627,7 @@ mod tests {
 
         // 16 MiB items: one per run, and two runs per worker in 64 MiB.
         let large: Vec<((), usize)> = vec![((), 16 << 20); 10];
-        let runs = split_runs(large, DATA_RUN_ITEMS);
+        let runs = split_runs(large, DATA_RUN_ITEMS, RUN_BYTE_TARGET);
         assert_eq!(runs.len(), 10);
         assert_eq!(worker_count_for(&runs, 23), 2);
         assert_eq!(worker_count_for::<()>(&[], 23), 1);
