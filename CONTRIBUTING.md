@@ -105,12 +105,21 @@ When creating your PR, please ensure you fill out the provided Pull Request temp
 
 ### Rustfmt
 
-The codebase isn't formatted with `rustfmt` yet. Its style, such as aligned struct fields and wrapped comments, needs `rustfmt` options that are only available on nightly, so CI doesn't check formatting for now.
+The code is formatted with `rustfmt` from the stable toolchain, at 80 columns. The settings are in `rustfmt.toml`, and CI checks every pull request. Format your changes before you commit them:
 
-Until that changes:
+```bash
+cargo fmt --all
+```
 
-* Match the style of the surrounding code, and keep lines within 80 characters.
-* Don't run `cargo fmt` on whole files or crates. It reformats unrelated code, which makes a pull request hard to review.
+The fuzz targets are a separate workspace. If you change them, run `cargo fmt` in the `fuzz` folder too.
+
+`rustfmt` on stable can't apply these rules, so follow them by hand:
+
+* Wrap comments and long string literals at 80 characters.
+* Group imports in this order, with a blank line between groups: the standard library, other crates, then this crate (`crate`, `super`). Write one `use` per crate.
+* Inside the braces of a `use`, list constants first, then types, then everything else (functions, macros and modules), each in alphabetical order.
+
+Use `#[rustfmt::skip]` only where the layout helps the reader, such as a table of bytes with a comment on each line.
 
 ### Documentation
 

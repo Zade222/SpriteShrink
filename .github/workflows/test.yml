@@ -13,6 +13,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  format:
+    name: Formatting
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      # The fuzz targets are a workspace of their own, which the check above
+      # doesn't reach.
+      - name: Check formatting (fuzz)
+        if: ${{ !cancelled() }}
+        working-directory: fuzz
+        run: cargo fmt --check
+
   test:
     name: Test (${{ matrix.os }})
     strategy:
