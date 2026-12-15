@@ -9,11 +9,9 @@
 use std::{
     collections::{HashMap, HashSet},
     hash::{BuildHasher, Hasher},
-    mem
+    mem,
 };
-use bitcode::{
-    Decode, Encode
-};
+use bitcode::{Decode, Encode};
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
 use zerocopy::{Immutable, IntoBytes, FromBytes};
@@ -21,12 +19,9 @@ use zerocopy::{Immutable, IntoBytes, FromBytes};
 use crate::parsing::CheckedManifest;
 
 use crate::{
-    MAGIC_NUMBER, SUPPORTED_VERSION,
-    lib_error_handling::SpriteShrinkError,
-    parsing::ParsingError,
-    serialization::SerializationError,
+    MAGIC_NUMBER, SUPPORTED_VERSION, lib_error_handling::SpriteShrinkError,
+    parsing::ParsingError, serialization::SerializationError,
 };
-
 
 pub const SSMC_UID: u16 = 0x0000;
 
@@ -220,7 +215,7 @@ pub struct CompressionResult {
     pub dictionary: Vec<u8>,
     pub dictionary_size: u64,
     pub enc_chunk_index: Vec<u8>,
-    pub enc_chunk_index_size: u64
+    pub enc_chunk_index_size: u64,
 }
 
 /// Defines the header structure for an archive file.
@@ -253,30 +248,38 @@ pub struct CompressionResult {
 /// * `data_offset`: The starting offset of the compressed file data.
 #[repr(C)]
 #[derive(
-    Clone, Copy, Debug, Eq, FromBytes, Immutable, IntoBytes, PartialEq, Pod,
-    Zeroable
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    FromBytes,
+    Immutable,
+    IntoBytes,
+    PartialEq,
+    Pod,
+    Zeroable,
 )]
 pub struct FileHeader {
-    pub magic_num:          [u8; 8],
-    pub file_version:       u32,
-    pub file_count:         u32,
-    pub algorithm:          u16,
-    pub hash_type:          u8,
+    pub magic_num: [u8; 8],
+    pub file_version: u32,
+    pub file_count: u32,
+    pub algorithm: u16,
+    pub hash_type: u8,
     #[expect(
         clippy::pub_underscore_fields,
         reason = "padding in the on-disk layout; public so the header can be \
                   built as a struct literal, and renaming it breaks callers"
     )]
-    pub _pad1:              u8,
-    pub format_id:          u16,
+    pub _pad1: u8,
+    pub format_id: u16,
     #[expect(
         clippy::pub_underscore_fields,
         reason = "padding in the on-disk layout; public so the header can be \
                   built as a struct literal, and renaming it breaks callers"
     )]
-    pub _pad2:              [u8; 2],
-    pub enc_toc_offset:     u32,
-    pub enc_toc_length:     u32,
+    pub _pad2: [u8; 2],
+    pub enc_toc_offset: u32,
+    pub enc_toc_length: u32,
     pub format_data_offset: u32,
 }
 
@@ -315,26 +318,27 @@ impl FileHeader {
             SerializationError::ArchiveTooLarge(format!("{file_count} files"))
         })?;
 
-        let toc_too_large = || SerializationError::ArchiveTooLarge(format!(
-            "the table of contents is {enc_toc_length} bytes"
-        ));
-        let enc_toc_length = u32::try_from(enc_toc_length)
-            .ok()
-            .ok_or_else(toc_too_large)?;
+        let toc_too_large = || {
+            SerializationError::ArchiveTooLarge(format!(
+                "the table of contents is {enc_toc_length} bytes"
+            ))
+        };
+        let enc_toc_length =
+            u32::try_from(enc_toc_length).ok().ok_or_else(toc_too_large)?;
         let format_data_offset = Self::HEADER_SIZE
             .checked_add(enc_toc_length)
             .ok_or_else(toc_too_large)?;
 
         Ok(FileHeader {
-            magic_num:      MAGIC_NUMBER,
-            file_version:   SUPPORTED_VERSION,
+            magic_num: MAGIC_NUMBER,
+            file_version: SUPPORTED_VERSION,
             file_count,
-            algorithm:      algorithm_code,
+            algorithm: algorithm_code,
             hash_type,
-            _pad1:          0,
+            _pad1: 0,
             format_id,
-            _pad2:          [0, 0],
-            enc_toc_offset:     Self::HEADER_SIZE,
+            _pad2: [0, 0],
+            enc_toc_offset: Self::HEADER_SIZE,
             enc_toc_length,
             format_data_offset,
         })
@@ -347,16 +351,16 @@ impl FileHeader {
     #[must_use]
     pub fn to_le_bytes(&self) -> [u8; size_of::<Self>()] {
         bytemuck::cast(FileHeader {
-            magic_num:          self.magic_num,
-            file_version:       self.file_version.to_le(),
-            file_count:         self.file_count.to_le(),
-            algorithm:          self.algorithm.to_le(),
-            hash_type:          self.hash_type,
-            _pad1:              0,
-            format_id:          self.format_id.to_le(),
-            _pad2:              [0; 2],
-            enc_toc_offset:     self.enc_toc_offset.to_le(),
-            enc_toc_length:     self.enc_toc_length.to_le(),
+            magic_num: self.magic_num,
+            file_version: self.file_version.to_le(),
+            file_count: self.file_count.to_le(),
+            algorithm: self.algorithm.to_le(),
+            hash_type: self.hash_type,
+            _pad1: 0,
+            format_id: self.format_id.to_le(),
+            _pad2: [0; 2],
+            enc_toc_offset: self.enc_toc_offset.to_le(),
+            enc_toc_length: self.enc_toc_length.to_le(),
             format_data_offset: self.format_data_offset.to_le(),
         })
     }
@@ -372,16 +376,16 @@ impl FileHeader {
     pub fn from_le_bytes(bytes: &[u8; size_of::<Self>()]) -> Self {
         let raw: FileHeader = bytemuck::cast(*bytes);
         FileHeader {
-            magic_num:          raw.magic_num,
-            file_version:       u32::from_le(raw.file_version),
-            file_count:         u32::from_le(raw.file_count),
-            algorithm:          u16::from_le(raw.algorithm),
-            hash_type:          raw.hash_type,
-            _pad1:              0,
-            format_id:          u16::from_le(raw.format_id),
-            _pad2:              [0; 2],
-            enc_toc_offset:     u32::from_le(raw.enc_toc_offset),
-            enc_toc_length:     u32::from_le(raw.enc_toc_length),
+            magic_num: raw.magic_num,
+            file_version: u32::from_le(raw.file_version),
+            file_count: u32::from_le(raw.file_count),
+            algorithm: u16::from_le(raw.algorithm),
+            hash_type: raw.hash_type,
+            _pad1: 0,
+            format_id: u16::from_le(raw.format_id),
+            _pad2: [0; 2],
+            enc_toc_offset: u32::from_le(raw.enc_toc_offset),
+            enc_toc_length: u32::from_le(raw.enc_toc_length),
             format_data_offset: u32::from_le(raw.format_data_offset),
         }
     }
@@ -403,15 +407,26 @@ impl FileHeader {
 ///   the order needed for reconstruction.
 #[derive(Clone, Debug, Decode, Deserialize, Encode, Serialize)]
 pub struct FileManifestParent<H> {
-    pub chunk_count:    u64,
+    pub chunk_count: u64,
     pub chunk_metadata: Vec<SSAChunkMeta<H>>,
 }
 
-
 #[repr(C)]
 #[derive(
-    Clone, Copy, Debug, Decode, Deserialize, Encode, Eq, FromBytes, Immutable,
-    IntoBytes, PartialEq, Pod, Serialize, Zeroable
+    Clone,
+    Copy,
+    Debug,
+    Decode,
+    Deserialize,
+    Encode,
+    Eq,
+    FromBytes,
+    Immutable,
+    IntoBytes,
+    PartialEq,
+    Pod,
+    Serialize,
+    Zeroable,
 )]
 pub struct FileRegion {
     pub offset: u64,
@@ -446,18 +461,27 @@ impl FileRegion {
     ///
     /// `ParsingError::SectionOutOfBounds` if a region's end doesn't fit in
     /// a `u64` or is past `data_start`: the metadata comes before the data.
-    pub fn metadata_end(regions: &[Self], data_start: u64) -> Result<u64, SpriteShrinkError> {
-        let end = regions.iter().try_fold(0, |end, region| {
-            Some(end.max(region.offset.checked_add(region.length)?))
-        }).ok_or_else(|| ParsingError::SectionOutOfBounds(
+    pub fn metadata_end(
+        regions: &[Self],
+        data_start: u64,
+    ) -> Result<u64, SpriteShrinkError> {
+        let end = regions
+            .iter()
+            .try_fold(0, |end, region| {
+                Some(end.max(region.offset.checked_add(region.length)?))
+            })
+            .ok_or_else(|| {
+                ParsingError::SectionOutOfBounds(
             "A metadata section ends past the largest possible file size."
                 .to_string()
-        ))?;
+        )
+            })?;
         if end > data_start {
             return Err(ParsingError::SectionOutOfBounds(format!(
                 "The metadata ends at {end}, past the start of the stored \
                 data at {data_start}."
-            )).into());
+            ))
+            .into());
         }
         Ok(end)
     }
@@ -476,7 +500,10 @@ impl FileRegion {
         section: &str,
     ) -> Result<&'a [u8], SpriteShrinkError> {
         let range = self.offset.checked_add(self.length).and_then(|end| {
-            Some(usize::try_from(self.offset).ok()?..usize::try_from(end).ok()?)
+            Some(
+                usize::try_from(self.offset).ok()?
+                    ..usize::try_from(end).ok()?,
+            )
         });
 
         range.and_then(|range| bytes.get(range)).ok_or_else(|| {
@@ -486,7 +513,8 @@ impl FileRegion {
                 self.offset,
                 self.length,
                 bytes.len()
-            )).into()
+            ))
+            .into()
         })
     }
 }
@@ -497,13 +525,13 @@ impl FileRegion {
 /// [`parse_ssmc_prefix`]: crate::parse_ssmc_prefix
 #[derive(Clone, Debug)]
 pub struct ParsedSSMC<H> {
-    pub header:      FileHeader,
+    pub header: FileHeader,
     pub format_data: SSMCFormatData,
-    pub toc:         Vec<SSMCTocEntry>,
+    pub toc: Vec<SSMCTocEntry>,
     /// One per file, in table of contents order, each checked to describe
     /// its file.
-    pub manifests:   Vec<CheckedManifest<H>>,
-    pub dictionary:  Vec<u8>,
+    pub manifests: Vec<CheckedManifest<H>>,
+    pub dictionary: Vec<u8>,
     /// Where each chunk is stored. Unlike the encoded index, each `offset`
     /// is a position in the archive file, so a host can seek straight to
     /// it.
@@ -542,7 +570,6 @@ pub enum Progress {
     Finalizing,
 }
 
-
 /// Metadata describing a single chunk that must be read for a seek request.
 ///
 /// `SeekMetadata` is produced by [`CheckedManifest::seek_chunks`]. It
@@ -566,10 +593,10 @@ pub enum Progress {
 ///   implement the traits required by the surrounding APIs (`Copy`, `Eq`,
 ///   etc.).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SeekMetadata<H>{
+pub struct SeekMetadata<H> {
     pub hash: H,
     pub start_offset: u64,
-    pub end_offset: u64
+    pub end_offset: u64,
 }
 
 /// Implementation of helper method for [`SeekMetadata`].
@@ -609,7 +636,7 @@ impl<H> SeekMetadata<H> {
 ///
 /// [`chunk_layout_order`]: crate::chunk_layout_order
 #[derive(Debug)]
-pub struct SerializedData<H>{
+pub struct SerializedData<H> {
     pub ser_file_manifest: Vec<FileManifestParent<H>>,
     pub archive_toc: Vec<SSMCTocEntry>,
     pub sorted_hashes: Vec<H>,
@@ -654,24 +681,31 @@ impl<H> Default for SerializedData<H> {
 ///   original, uncompressed file.
 /// * `length`: The size of the chunk in bytes.
 #[derive(Clone, Copy, Debug, Decode, Deserialize, Encode, Serialize)]
-pub struct SSAChunkMeta<H>{
-    pub hash:   H,
+pub struct SSAChunkMeta<H> {
+    pub hash: H,
     pub offset: u64,
     pub length: u32,
 }
 
 #[repr(C)]
 #[derive(
-    Clone, Copy, Debug, Eq, FromBytes, Immutable, IntoBytes, PartialEq, Pod,
-    Zeroable
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    FromBytes,
+    Immutable,
+    IntoBytes,
+    PartialEq,
+    Pod,
+    Zeroable,
 )]
 pub struct SSMCFormatData {
-    pub enc_manifest:       FileRegion,
-    pub data_dictionary:    FileRegion,
-    pub enc_chunk_index:    FileRegion,
-    pub data_offset:        u64,
+    pub enc_manifest: FileRegion,
+    pub data_dictionary: FileRegion,
+    pub enc_chunk_index: FileRegion,
+    pub data_offset: u64,
 }
-
 
 impl SSMCFormatData {
     pub const SIZE: u64 = mem::size_of::<SSMCFormatData>() as u64;
@@ -688,19 +722,18 @@ impl SSMCFormatData {
         let enc_chunk_idx_offset = data_dict_offset + data_dict_length;
         let data_offset = enc_chunk_idx_offset + enc_chunk_idx_length;
 
-
         SSMCFormatData {
             enc_manifest: FileRegion {
                 offset: enc_man_offset,
-                length: enc_man_length as u64
+                length: enc_man_length as u64,
             },
             data_dictionary: FileRegion {
                 offset: data_dict_offset,
-                length: data_dict_length
+                length: data_dict_length,
             },
             enc_chunk_index: FileRegion {
                 offset: enc_chunk_idx_offset,
-                length: enc_chunk_idx_length
+                length: enc_chunk_idx_length,
             },
             data_offset,
         }
@@ -736,18 +769,30 @@ impl SSMCFormatData {
     /// a `u64` or is past `data_offset`.
     ///
     /// [`parse_ssmc_prefix`]: crate::parse_ssmc_prefix
-    pub fn metadata_end(&self, header: &FileHeader) -> Result<u64, SpriteShrinkError> {
-        FileRegion::metadata_end(&[
-            FileRegion { offset: 0, length: FileHeader::HEADER_SIZE.into() },
-            FileRegion {
-                offset: header.enc_toc_offset.into(),
-                length: header.enc_toc_length.into(),
-            },
-            FileRegion { offset: header.format_data_offset.into(), length: Self::SIZE },
-            self.enc_manifest,
-            self.data_dictionary,
-            self.enc_chunk_index,
-        ], self.data_offset)
+    pub fn metadata_end(
+        &self,
+        header: &FileHeader,
+    ) -> Result<u64, SpriteShrinkError> {
+        FileRegion::metadata_end(
+            &[
+                FileRegion {
+                    offset: 0,
+                    length: FileHeader::HEADER_SIZE.into(),
+                },
+                FileRegion {
+                    offset: header.enc_toc_offset.into(),
+                    length: header.enc_toc_length.into(),
+                },
+                FileRegion {
+                    offset: header.format_data_offset.into(),
+                    length: Self::SIZE,
+                },
+                self.enc_manifest,
+                self.data_dictionary,
+                self.enc_chunk_index,
+            ],
+            self.data_offset,
+        )
     }
 
     /// Returns the format data as it's stored in an archive, with every
@@ -755,10 +800,10 @@ impl SSMCFormatData {
     #[must_use]
     pub fn to_le_bytes(&self) -> [u8; size_of::<Self>()] {
         bytemuck::cast(SSMCFormatData {
-            enc_manifest:    FileRegion::to_le(self.enc_manifest),
+            enc_manifest: FileRegion::to_le(self.enc_manifest),
             data_dictionary: FileRegion::to_le(self.data_dictionary),
             enc_chunk_index: FileRegion::to_le(self.enc_chunk_index),
-            data_offset:     self.data_offset.to_le(),
+            data_offset: self.data_offset.to_le(),
         })
     }
 
@@ -768,15 +813,17 @@ impl SSMCFormatData {
     pub fn from_le_bytes(bytes: &[u8; size_of::<Self>()]) -> Self {
         let raw: SSMCFormatData = bytemuck::cast(*bytes);
         SSMCFormatData {
-            enc_manifest:    FileRegion::from_le(raw.enc_manifest),
+            enc_manifest: FileRegion::from_le(raw.enc_manifest),
             data_dictionary: FileRegion::from_le(raw.data_dictionary),
             enc_chunk_index: FileRegion::from_le(raw.enc_chunk_index),
-            data_offset:     u64::from_le(raw.data_offset),
+            data_offset: u64::from_le(raw.data_offset),
         }
     }
 }
 
-#[derive(Decode, Encode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(
+    Decode, Encode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq,
+)]
 pub struct SSMCTocEntry {
     pub filename: String,
     pub uncompressed_size: u64,

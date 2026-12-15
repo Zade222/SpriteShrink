@@ -13,7 +13,8 @@ use crate::{
     manifest_check::check_manifest,
     lib_error_handling::SpriteShrinkCDError,
     lib_structs::{
-        DataChunkLayout, DecodedSectorInfo, DiscManifest, SSMDIndices, SectorType,
+        DataChunkLayout, DecodedSectorInfo, DiscManifest, SSMDIndices,
+        SectorType,
     },
     reconstruction::{
         ReconstructionError, build_decoded_map, exception_data_for,
@@ -127,7 +128,8 @@ where
         check_manifest(manifest).map_err(ReconstructionError::from)?;
         let sectors = build_decoded_map(&manifest.rle_sector_map);
         check_order(manifest, sectors.len())?;
-        let subheaders = expand_subheader_map(&manifest.subheader_index, sectors.len());
+        let subheaders =
+            expand_subheader_map(&manifest.subheader_index, sectors.len());
 
         Ok(Self {
             manifest,
@@ -182,19 +184,22 @@ where
         first_sector: u32,
         out: &mut [[u8; SECTOR_LEN]],
     ) -> Result<(), SpriteShrinkCDError> {
-        let in_range = (first_sector as usize).checked_add(out.len())
+        let in_range = (first_sector as usize)
+            .checked_add(out.len())
             .is_some_and(|end| end <= self.sectors.len());
         if !in_range {
             return Err(ReconstructionError::SectorOutOfRange {
                 first: first_sector,
                 count: out.len(),
                 total_sectors: self.sectors.len(),
-            }.into());
+            }
+            .into());
         }
         let count = out.len();
         for (i, sector) in out.iter_mut().enumerate() {
             // A disc has far fewer than `u32::MAX` sectors.
-            let sector_idx = u32::try_from(i).ok()
+            let sector_idx = u32::try_from(i)
+                .ok()
                 .and_then(|i| first_sector.checked_add(i))
                 .ok_or(ReconstructionError::SectorOutOfRange {
                     first: first_sector,
@@ -228,11 +233,16 @@ where
             SectorType::Audio | SectorType::PregapAudio => {
                 return self.read_audio(sector_idx, out);
             }
-            SectorType::Mode1 | SectorType::Mode1Exception |
-            SectorType::Mode2Form1 | SectorType::Mode2Form1Exception |
-            SectorType::Mode2Form2 | SectorType::Mode2Form2Exception |
-            SectorType::PregapMode1 | SectorType::PregapMode1Exception |
-            SectorType::PregapMode2 | SectorType::PregapMode2Exception => {
+            SectorType::Mode1
+            | SectorType::Mode1Exception
+            | SectorType::Mode2Form1
+            | SectorType::Mode2Form1Exception
+            | SectorType::Mode2Form2
+            | SectorType::Mode2Form2Exception
+            | SectorType::PregapMode1
+            | SectorType::PregapMode1Exception
+            | SectorType::PregapMode2
+            | SectorType::PregapMode2Exception => {
                 let (user_data, _) = sector_data.split_at_mut(user_len);
                 self.read_user_data(sector_idx, info.stream_offset, user_data)?;
             }
@@ -244,8 +254,9 @@ where
                 *out = [0; SECTOR_LEN];
                 return Ok(());
             }
-            SectorType::ZeroedMode1Data | SectorType::ZeroedMode2Data |
-            SectorType::None => {}
+            SectorType::ZeroedMode1Data
+            | SectorType::ZeroedMode2Data
+            | SectorType::None => {}
         }
 
         /*Only the exception types store exception data, and few sectors
@@ -253,20 +264,27 @@ where
         it's in sector order.*/
         let exceptions = &self.manifest.disc_exception_index;
         let exception = (sector_type.excep_size() > 0)
-            .then(|| exceptions.binary_search_by_key(&sector_idx, |&(sector, _)| sector).ok())
+            .then(|| {
+                exceptions
+                    .binary_search_by_key(&sector_idx, |&(sector, _)| sector)
+                    .ok()
+            })
             .flatten()
             .and_then(|entry| exceptions.get(entry))
-            .map(|&(_, excep_id)| exception_data_for(
-                &self.indices.exception_index,
-                self.exception_blob,
-                excep_id,
-                sector_type.excep_size()
-            ))
+            .map(|&(_, excep_id)| {
+                exception_data_for(
+                    &self.indices.exception_index,
+                    self.exception_blob,
+                    excep_id,
+                    sector_type.excep_size(),
+                )
+            })
             .transpose()?;
 
-        let data_id = self.subheaders.get(sector_idx_usize)
-            .copied().flatten()
-            .ok_or(ReconstructionError::MissingSubheader(sector_idx_usize))?;
+        let data_id =
+            self.subheaders.get(sector_idx_usize).copied().flatten().ok_or(
+                ReconstructionError::MissingSubheader(sector_idx_usize),
+            )?;
         let metadata = subheader_for(self.subheader_table, data_id)?;
 
         *out = rebuild_sector_simd(
@@ -290,7 +308,8 @@ where
         // The layout is borrowed from the manifest, not from `self`, so the
         // chunk cache can change while it's walked.
         let layout = &self.manifest.data_stream_layout;
-        let mark = self.chunk_marks
+        let mark = self
+            .chunk_marks
             .partition_point(|&start| start <= stream_offset)
             .saturating_sub(1);
         let mut position = mark * CHUNK_MARK_STRIDE;
@@ -302,14 +321,17 @@ where
         cover. The sector then comes up short, and is refused rather than
         returned with zeros it never held.*/
         while !rest.is_empty() {
-            let chunk = layout.get(position)
+            let chunk = layout
+                .get(position)
                 .ok_or(ReconstructionError::MissingSectorData(sector_idx))?;
-            let chunk_end = chunk_start.saturating_add(u64::from(chunk.uncomp_len));
+            let chunk_end =
+                chunk_start.saturating_add(u64::from(chunk.uncomp_len));
 
             if chunk_end > offset {
                 let data = self.chunk(chunk)?;
                 // `offset` is in this chunk, so the skip is below its length.
-                let skip = usize::try_from(offset - chunk_start).unwrap_or(usize::MAX);
+                let skip =
+                    usize::try_from(offset - chunk_start).unwrap_or(usize::MAX);
                 let available = data.get(skip..).ok_or_else(|| {
                     ReconstructionError::InternalError(
                         "Data chunk too short for requested slice".into(),
@@ -336,24 +358,35 @@ where
         /*The chunk just read is the likeliest, and it's at the back. A hit
         moves to the back, so the chunk evicted is the least recently used:
         one a game keeps returning to, such as a directory, stays.*/
-        let cached = self.chunks.iter()
-            .rposition(|(hash, len, _)| *hash == chunk.hash && *len == chunk.uncomp_len);
+        let cached = self.chunks.iter().rposition(|(hash, len, _)| {
+            *hash == chunk.hash && *len == chunk.uncomp_len
+        });
         if let Some(cached) = cached {
             if let Some(hit) = self.chunks.remove(cached) {
                 self.chunks.push_back(hit);
             }
-            return self.chunks.back()
+            return self
+                .chunks
+                .back()
                 .map(|(_, _, data)| data.as_slice())
-                .ok_or_else(|| ReconstructionError::InternalError(
-                    "Cached chunk missing".into()
-                ).into());
+                .ok_or_else(|| {
+                    ReconstructionError::InternalError(
+                        "Cached chunk missing".into(),
+                    )
+                    .into()
+                });
         }
 
-        let compressed =
-            read_by_hash(&self.indices.chunk_index, &chunk.hash, &self.read_stored)?;
+        let compressed = read_by_hash(
+            &self.indices.chunk_index,
+            &chunk.hash,
+            &self.read_stored,
+        )?;
         let decompressor = match &mut self.decompressor {
             Some(decompressor) => decompressor,
-            empty @ None => empty.insert(ChunkDecompressor::new(self.dictionary)?),
+            empty @ None => {
+                empty.insert(ChunkDecompressor::new(self.dictionary)?)
+            }
         };
         let data = decompressor.decompress_checked(
             &compressed,
@@ -386,25 +419,34 @@ where
             .partition_point(|block| block.start_sector <= sector_idx)
             .checked_sub(1)
             .and_then(|at| blocks.get(at))
-            .filter(|block| sector_idx - block.start_sector < block.sector_count)
+            .filter(|block| {
+                sector_idx - block.start_sector < block.sector_count
+            })
             .ok_or(ReconstructionError::MissingSectorData(sector_idx))?;
 
-        let cached = self.audio_block.as_ref().is_some_and(|(hash, count, _)| {
-            *hash == block.content_hash && *count == block.sector_count
-        });
+        let cached =
+            self.audio_block.as_ref().is_some_and(|(hash, count, _)| {
+                *hash == block.content_hash && *count == block.sector_count
+            });
         if !cached {
-            let decoded = self.read_audio_block(block.content_hash, block.sector_count)?;
-            self.audio_block = Some((block.content_hash, block.sector_count, decoded));
+            let decoded =
+                self.read_audio_block(block.content_hash, block.sector_count)?;
+            self.audio_block =
+                Some((block.content_hash, block.sector_count, decoded));
         }
 
         /*`new` checked a block holds at most `MAX_AUDIO_BLOCK_SECTORS`
         sectors, so this fits even a 32-bit `usize`.*/
         let start = (sector_idx - block.start_sector) as usize * SECTOR_LEN;
-        let sector = self.audio_block.as_ref()
+        let sector = self
+            .audio_block
+            .as_ref()
             .and_then(|(_, _, decoded)| decoded.get(start..start + SECTOR_LEN))
-            .ok_or_else(|| ReconstructionError::InternalError(
-                "Audio block too short for requested sector".into()
-            ))?;
+            .ok_or_else(|| {
+                ReconstructionError::InternalError(
+                    "Audio block too short for requested sector".into(),
+                )
+            })?;
         out.copy_from_slice(sector);
         Ok(())
     }
@@ -433,7 +475,8 @@ where
                 sector_type: "Audio block".into(),
                 expected: block_len,
                 actual: decomp.len(),
-            }.into());
+            }
+            .into());
         }
 
         let actual = H::from_bytes_with_seed(&decomp);
@@ -441,7 +484,8 @@ where
             return Err(ReconstructionError::AudioBlockHashMismatch {
                 expected: content_hash.to_string(),
                 actual: actual.to_string(),
-            }.into());
+            }
+            .into());
         }
         Ok(decomp)
     }
@@ -454,11 +498,14 @@ fn check_order<H>(
     manifest: &DiscManifest<H>,
     total_sectors: usize,
 ) -> Result<(), ReconstructionError> {
-    let blocks_in_order = manifest.audio_block_map.windows(2).all(|pair| match pair {
-        [block, next] => block.start_sector.checked_add(block.sector_count)
-            .is_some_and(|end| end <= next.start_sector),
-        _ => true,
-    });
+    let blocks_in_order =
+        manifest.audio_block_map.windows(2).all(|pair| match pair {
+            [block, next] => block
+                .start_sector
+                .checked_add(block.sector_count)
+                .is_some_and(|end| end <= next.start_sector),
+            _ => true,
+        });
     if !blocks_in_order {
         return Err(ReconstructionError::UnorderedIndex("audio block map"));
     }
@@ -466,21 +513,28 @@ fn check_order<H>(
         return Err(ReconstructionError::UnorderedIndex("LBA map"));
     }
     let exceptions = &manifest.disc_exception_index;
-    if !exceptions.windows(2).all(|pair| matches!(pair, [(sector, _), (next, _)] if sector < next)) {
+    if !exceptions
+        .windows(2)
+        .all(|pair| matches!(pair, [(sector, _), (next, _)] if sector < next))
+    {
         return Err(ReconstructionError::UnorderedIndex("exception index"));
     }
     // In order, so the last entry has the highest sector.
     if let Some(&(sector, _)) = exceptions.last()
         && sector as usize >= total_sectors
     {
-        return Err(ReconstructionError::ExceptionSectorOutOfRange { sector, total_sectors });
+        return Err(ReconstructionError::ExceptionSectorOutOfRange {
+            sector,
+            total_sectors,
+        });
     }
     Ok(())
 }
 
 /// The data stream offset of every `CHUNK_MARK_STRIDE`th chunk in `layout`.
 fn chunk_marks<H>(layout: &[DataChunkLayout<H>]) -> Vec<u64> {
-    let mut marks = Vec::with_capacity(layout.len().div_ceil(CHUNK_MARK_STRIDE));
+    let mut marks =
+        Vec::with_capacity(layout.len().div_ceil(CHUNK_MARK_STRIDE));
     let mut offset = 0u64;
     for (position, chunk) in layout.iter().enumerate() {
         if position % CHUNK_MARK_STRIDE == 0 {
@@ -507,7 +561,6 @@ fn frame_number(lba_map: &[(u32, u32)], sector_idx: u32) -> u32 {
     sector_idx.saturating_add(offset)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,7 +572,11 @@ mod tests {
 
     #[test]
     fn frame_numbers_match_a_walk_in_order() {
-        for lba_map in [vec![], vec![(10, 150)], vec![(0, 150), (100, 250), (100, 300), (200, 1000)]] {
+        for lba_map in [
+            vec![],
+            vec![(10, 150)],
+            vec![(0, 150), (100, 250), (100, 300), (200, 1000)],
+        ] {
             let mut walk = MsfOffsets::new(&lba_map);
             for sector in 0..300 {
                 assert_eq!(
@@ -532,7 +589,12 @@ mod tests {
     }
 
     fn block(start_sector: u32, sector_count: u32) -> ContentBlock<u64> {
-        ContentBlock { start_sector, sector_count, content_hash: 0, sector_type: SectorType::Audio }
+        ContentBlock {
+            start_sector,
+            sector_count,
+            content_hash: 0,
+            sector_type: SectorType::Audio,
+        }
     }
 
     #[test]
@@ -540,7 +602,9 @@ mod tests {
         let manifest = DiscManifest {
             files: crate::lib_structs::one_file(100),
             lba_map: vec![(0, 150), (50, 150)],
-            rle_sector_map: RleSectorMap { runs: vec![(100, SectorType::Audio)] },
+            rle_sector_map: RleSectorMap {
+                runs: vec![(100, SectorType::Audio)],
+            },
             audio_block_map: vec![block(0, 16), block(16, 16)],
             data_stream_layout: Vec::new(),
             subheader_index: Vec::new(),
@@ -550,12 +614,29 @@ mod tests {
         check_order(&manifest, 100).unwrap();
 
         for (audio_block_map, lba_map, table) in [
-            (vec![block(0, 16), block(15, 16)], manifest.lba_map.clone(), "audio block map"),
-            (vec![block(16, 16), block(0, 16)], manifest.lba_map.clone(), "audio block map"),
-            (vec![block(u32::MAX, 2), block(0, 1)], manifest.lba_map.clone(), "audio block map"),
-            (manifest.audio_block_map.clone(), vec![(50, 150), (0, 150)], "LBA map"),
+            (
+                vec![block(0, 16), block(15, 16)],
+                manifest.lba_map.clone(),
+                "audio block map",
+            ),
+            (
+                vec![block(16, 16), block(0, 16)],
+                manifest.lba_map.clone(),
+                "audio block map",
+            ),
+            (
+                vec![block(u32::MAX, 2), block(0, 1)],
+                manifest.lba_map.clone(),
+                "audio block map",
+            ),
+            (
+                manifest.audio_block_map.clone(),
+                vec![(50, 150), (0, 150)],
+                "LBA map",
+            ),
         ] {
-            let unordered = DiscManifest { lba_map, audio_block_map, ..manifest.clone() };
+            let unordered =
+                DiscManifest { lba_map, audio_block_map, ..manifest.clone() };
             assert!(
                 matches!(check_order(&unordered, 100), Err(ReconstructionError::UnorderedIndex(t)) if t == table),
                 "{table}"
@@ -563,16 +644,25 @@ mod tests {
         }
 
         for exceptions in [vec![(5, 0), (3, 1)], vec![(3, 0), (3, 1)]] {
-            let unordered = DiscManifest { disc_exception_index: exceptions, ..manifest.clone() };
+            let unordered = DiscManifest {
+                disc_exception_index: exceptions,
+                ..manifest.clone()
+            };
             assert!(matches!(
                 check_order(&unordered, 100),
                 Err(ReconstructionError::UnorderedIndex("exception index"))
             ));
         }
-        let past_the_end = DiscManifest { disc_exception_index: vec![(3, 0), (100, 1)], ..manifest };
+        let past_the_end = DiscManifest {
+            disc_exception_index: vec![(3, 0), (100, 1)],
+            ..manifest
+        };
         assert!(matches!(
             check_order(&past_the_end, 100),
-            Err(ReconstructionError::ExceptionSectorOutOfRange { sector: 100, total_sectors: 100 })
+            Err(ReconstructionError::ExceptionSectorOutOfRange {
+                sector: 100,
+                total_sectors: 100
+            })
         ));
     }
 
@@ -583,7 +673,9 @@ mod tests {
         let manifest = DiscManifest::<u64> {
             files: crate::lib_structs::one_file(u32::MAX),
             lba_map: Vec::new(),
-            rle_sector_map: RleSectorMap { runs: vec![(u32::MAX, SectorType::Mode1)] },
+            rle_sector_map: RleSectorMap {
+                runs: vec![(u32::MAX, SectorType::Mode1)],
+            },
             audio_block_map: Vec::new(),
             data_stream_layout: Vec::new(),
             subheader_index: Vec::new(),
@@ -597,8 +689,19 @@ mod tests {
         };
         let read_stored = |_| Ok::<_, std::io::Error>(Vec::new());
         assert!(matches!(
-            DiscReconstructor::new(&manifest, &indices, &[], read_stored, &[], &[]),
-            Err(SpriteShrinkCDError::Reconstruction(ReconstructionError::Manifest(ManifestError::TooManySectors { .. })))
+            DiscReconstructor::new(
+                &manifest,
+                &indices,
+                &[],
+                read_stored,
+                &[],
+                &[]
+            ),
+            Err(SpriteShrinkCDError::Reconstruction(
+                ReconstructionError::Manifest(
+                    ManifestError::TooManySectors { .. }
+                )
+            ))
         ));
     }
 
@@ -619,12 +722,16 @@ mod tests {
             let data = vec![fill; CHUNK_LEN as usize];
             let hash = u64::from_bytes_with_seed(&data);
             let compressed = zstd::bulk::compress(&data, 3).unwrap();
-            indices.chunk_index.insert(hash, ChunkLocation {
-                offset: stored.len() as u64,
-                compressed_length: u32::try_from(compressed.len()).unwrap(),
-            });
+            indices.chunk_index.insert(
+                hash,
+                ChunkLocation {
+                    offset: stored.len() as u64,
+                    compressed_length: u32::try_from(compressed.len()).unwrap(),
+                },
+            );
             stored.extend_from_slice(&compressed);
-            data_stream_layout.push(DataChunkLayout { hash, uncomp_len: CHUNK_LEN });
+            data_stream_layout
+                .push(DataChunkLayout { hash, uncomp_len: CHUNK_LEN });
         }
         let manifest = DiscManifest {
             files: crate::lib_structs::one_file(0),
@@ -640,13 +747,26 @@ mod tests {
         let read_stored = |location: ChunkLocation| {
             reads.set(reads.get() + 1);
             let start = usize::try_from(location.offset).unwrap();
-            Ok::<_, std::io::Error>(stored[start..start + location.compressed_length as usize].to_vec())
+            Ok::<_, std::io::Error>(
+                stored[start..start + location.compressed_length as usize]
+                    .to_vec(),
+            )
         };
-        let mut reader = DiscReconstructor::new(&manifest, &indices, &[], read_stored, &[], &[]).unwrap();
+        let mut reader = DiscReconstructor::new(
+            &manifest,
+            &indices,
+            &[],
+            read_stored,
+            &[],
+            &[],
+        )
+        .unwrap();
 
         let mut user_data = [0; 2048];
         for _ in 0..2 {
-            reader.read_user_data(0, u64::from(CHUNK_LEN) - 1000, &mut user_data).unwrap();
+            reader
+                .read_user_data(0, u64::from(CHUNK_LEN) - 1000, &mut user_data)
+                .unwrap();
             assert_eq!((user_data[999], user_data[1000]), (1, 2));
         }
         assert_eq!(reads.get(), 2);

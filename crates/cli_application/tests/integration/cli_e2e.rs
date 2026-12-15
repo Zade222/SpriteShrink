@@ -41,9 +41,12 @@ fn crlf(sheet: &str) -> String {
 fn extract_first(archive: &Path, out_dir: &Path) {
     fs::create_dir_all(out_dir).unwrap();
     run_cli(&[
-        "-i", archive.to_str().unwrap(),
-        "-o", out_dir.to_str().unwrap(),
-        "-e", "1",
+        "-i",
+        archive.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "-e",
+        "1",
     ]);
 }
 
@@ -67,9 +70,12 @@ fn blank_data_disc_is_archived_without_a_dictionary() {
     .unwrap();
 
     let stdout = stdout_of(&[
-        "--mode", "optical",
-        "-i", input_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "--mode",
+        "optical",
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
     assert!(stdout.contains(NO_DICTIONARY_NOTE), "stdout:\n{stdout}");
 
@@ -89,8 +95,10 @@ fn rom_set_is_archived_with_a_dictionary() {
     }
 
     let stdout = stdout_of(&[
-        "-i", input_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
     assert!(!stdout.contains(NO_DICTIONARY_NOTE), "stdout:\n{stdout}");
 }
@@ -106,8 +114,10 @@ fn archived_rom_set(dir: &Path) -> (PathBuf, Vec<(String, Vec<u8>)>) {
         fs::write(input_dir.join(name), data).unwrap();
     }
     run_cli(&[
-        "-i", input_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
     files.sort_by(|a, b| a.0.cmp(&b.0));
     (archive, files)
@@ -169,10 +179,14 @@ fn metadata_lists_each_disc_as_json() {
     )
     .unwrap();
     run_cli(&[
-        "--mode", "optical",
-        "-i", tmp.path().join("first").to_str().unwrap(),
-        "-i", tmp.path().join("second").to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "--mode",
+        "optical",
+        "-i",
+        tmp.path().join("first").to_str().unwrap(),
+        "-i",
+        tmp.path().join("second").to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
 
     let stdout = stdout_of(&["-i", archive.to_str().unwrap(), "-m"]);
@@ -293,7 +307,8 @@ before decoding failed. Now it's refused from the format data first.*/
 fn listing_refuses_a_toc_length_that_runs_into_the_data() {
     let tmp = TempDir::new().unwrap();
     let mut bytes = fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/compat/v2.1/roms.ssmc"),
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/compat/v2.1/roms.ssmc"),
     )
     .unwrap();
     let header = parse_file_header(&bytes[..36]).unwrap();
@@ -304,7 +319,10 @@ fn listing_refuses_a_toc_length_that_runs_into_the_data() {
     fs::write(&archive, &bytes).unwrap();
 
     let printed = failure_output(&["-i", archive.to_str().unwrap(), "--list"]);
-    assert!(printed.contains("past the start of the stored data"), "output:\n{printed}");
+    assert!(
+        printed.contains("past the start of the stored data"),
+        "output:\n{printed}"
+    );
 }
 
 #[test]
@@ -315,9 +333,12 @@ fn library_errors_are_reported_with_their_detail() {
     let archive = patched_fixture(tmp.path(), 0, b'X');
 
     let printed = failure_output(&[
-        "-i", archive.to_str().unwrap(),
-        "-o", out_dir.to_str().unwrap(),
-        "-e", "1",
+        "-i",
+        archive.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "-e",
+        "1",
     ]);
 
     // The library's own message, not only the stage that failed.
@@ -344,9 +365,12 @@ fn a_damaged_chunk_stops_extraction() {
     let archive = patched_fixture(tmp.path(), offset, fixture[offset] ^ 1);
 
     let printed = failure_output(&[
-        "-i", archive.to_str().unwrap(),
-        "-o", out_dir.to_str().unwrap(),
-        "-e", "1-3",
+        "-i",
+        archive.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "-e",
+        "1-3",
     ]);
     assert!(
         printed.contains("Chunk failed its integrity check"),
@@ -368,8 +392,12 @@ fn verify_passes_every_fixture_archive() {
     for dir in ["baseline", "compat/v2.1"] {
         for name in ["roms.ssmc", "disc.ssmd"] {
             let archive = fixtures.join(dir).join(name);
-            let printed = stdout_of(&["-i", archive.to_str().unwrap(), "--verify"]);
-            assert!(printed.contains("no errors found"), "{dir}/{name}:\n{printed}");
+            let printed =
+                stdout_of(&["-i", archive.to_str().unwrap(), "--verify"]);
+            assert!(
+                printed.contains("no errors found"),
+                "{dir}/{name}:\n{printed}"
+            );
         }
     }
 }
@@ -380,10 +408,9 @@ the end of the SSMD one (a data chunk whose hash doesn't match).*/
 #[test]
 fn a_damaged_archive_fails_verification() {
     let tmp = TempDir::new().unwrap();
-    for (name, from_end, entry) in [
-        ("roms.ssmc", 140, "other game.bin"),
-        ("disc.ssmd", 1000, "disc.bin"),
-    ] {
+    for (name, from_end, entry) in
+        [("roms.ssmc", 140, "other game.bin"), ("disc.ssmd", 1000, "disc.bin")]
+    {
         let mut bytes = fs::read(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/compat/v2.1")
@@ -395,7 +422,8 @@ fn a_damaged_archive_fails_verification() {
         let archive = tmp.path().join(name);
         fs::write(&archive, &bytes).unwrap();
 
-        let printed = failure_output(&["-i", archive.to_str().unwrap(), "--verify"]);
+        let printed =
+            failure_output(&["-i", archive.to_str().unwrap(), "--verify"]);
         assert!(
             printed.contains(&format!("{entry} failed verification")),
             "{name}:\n{printed}"
@@ -439,7 +467,10 @@ fn a_log_folder_that_cant_be_created_is_warned_about() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "stderr:\n{stderr}");
-    assert!(stderr.contains("nothing is logged to a file"), "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("nothing is logged to a file"),
+        "stderr:\n{stderr}"
+    );
 }
 
 /*A config folder that couldn't be created stopped the run with the error's
@@ -477,9 +508,8 @@ fn json_output_in_the_config_lists_as_json() {
     // The first run writes the default config.
     let table = output_with_config_in(tmp.path(), &list);
     assert!(table.status.success());
-    let config = tmp
-        .path()
-        .join("config/spriteshrink/SpriteShrink-config.toml");
+    let config =
+        tmp.path().join("config/spriteshrink/SpriteShrink-config.toml");
     let text = fs::read_to_string(&config).unwrap();
     assert!(text.contains("json_output = false"), "{text}");
     let text = text.replace("json_output = false", "json_output = true");
@@ -500,10 +530,15 @@ fn json_output_in_the_config_lists_as_json() {
         fs::write(input_dir.join(name), data).unwrap();
     }
     let new_archive = tmp.path().join("new.ssmc");
-    let compressed = output_with_config_in(tmp.path(), &[
-        "-i", input_dir.to_str().unwrap(),
-        "-o", new_archive.to_str().unwrap(),
-    ]);
+    let compressed = output_with_config_in(
+        tmp.path(),
+        &[
+            "-i",
+            input_dir.to_str().unwrap(),
+            "-o",
+            new_archive.to_str().unwrap(),
+        ],
+    );
     assert!(
         compressed.status.success(),
         "{}",
@@ -603,8 +638,10 @@ fn rejected_arguments_exit_with_failure() {
     // `-o existing` writes `existing.ssmc` too, so it's refused the same way.
     for output in [existing.clone(), tmp.path().join("existing")] {
         let printed = failure_output(&[
-            "-i", input_dir.to_str().unwrap(),
-            "-o", output.to_str().unwrap(),
+            "-i",
+            input_dir.to_str().unwrap(),
+            "-o",
+            output.to_str().unwrap(),
         ]);
         assert!(printed.contains("File already exists"), "output:\n{printed}");
         assert_eq!(fs::read(&existing).unwrap(), b"keep me");
@@ -622,17 +659,27 @@ fn a_config_value_of_the_wrong_type_is_shown_with_its_line_and_reason() {
     let input_dir = two_roms(tmp.path());
     let config_dir = tmp.path().join("config/spriteshrink");
     fs::create_dir_all(&config_dir).unwrap();
-    fs::write(config_dir.join("SpriteShrink-config.toml"), "compression_level = \"high\"\n")
-        .unwrap();
+    fs::write(
+        config_dir.join("SpriteShrink-config.toml"),
+        "compression_level = \"high\"\n",
+    )
+    .unwrap();
 
-    let output = output_with_config_in(tmp.path(), &[
-        "-i", input_dir.to_str().unwrap(),
-        "-o", tmp.path().join("out.ssmc").to_str().unwrap(),
-    ]);
+    let output = output_with_config_in(
+        tmp.path(),
+        &[
+            "-i",
+            input_dir.to_str().unwrap(),
+            "-o",
+            tmp.path().join("out.ssmc").to_str().unwrap(),
+        ],
+    );
 
     assert!(reported_error(&output));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    for expected in ["line 1, column 21", "compression_level = \"high\"", "expected u8"] {
+    for expected in
+        ["line 1, column 21", "compression_level = \"high\"", "expected u8"]
+    {
         assert!(stderr.contains(expected), "no {expected:?} in:\n{stderr}");
     }
 }
@@ -645,7 +692,11 @@ fn an_unknown_config_key_is_warned_about_on_stderr() {
     let tmp = TempDir::new().unwrap();
     let config_dir = tmp.path().join("config/spriteshrink");
     fs::create_dir_all(&config_dir).unwrap();
-    fs::write(config_dir.join("SpriteShrink-config.toml"), "compresion_level = 5\n").unwrap();
+    fs::write(
+        config_dir.join("SpriteShrink-config.toml"),
+        "compresion_level = 5\n",
+    )
+    .unwrap();
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/compat/v2.1/roms.ssmc");
     let metadata = ["-i", archive.to_str().unwrap(), "-m"];
@@ -655,7 +706,10 @@ fn an_unknown_config_key_is_warned_about_on_stderr() {
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout), stdout_of(&metadata));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("unknown setting \"compresion_level\""), "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("unknown setting \"compresion_level\""),
+        "stderr:\n{stderr}"
+    );
 }
 
 /// `-o` gets the archive's extension appended unless it already ends in
@@ -681,7 +735,10 @@ fn the_archive_is_named_after_the_output_path() {
             "-o {output}: {}",
             String::from_utf8_lossy(&result.stderr)
         );
-        assert!(tmp.path().join(written).is_file(), "-o {output} didn't write {written}");
+        assert!(
+            tmp.path().join(written).is_file(),
+            "-o {output} didn't write {written}"
+        );
     }
 }
 
@@ -695,8 +752,8 @@ fn inputs_and_outputs_run_cannot_use_are_rejected() {
     let empty = tmp.path().join("empty");
     fs::create_dir_all(&empty).unwrap();
     let missing = tmp.path().join("missing");
-    let baseline = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/baseline");
+    let baseline =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/baseline");
     let [roms, empty, missing, roms_archive, disc_archive] = [
         roms,
         empty,
@@ -758,8 +815,10 @@ fn an_archive_with_an_unsafe_name_is_refused_by_every_read_mode() {
         fs::write(input_dir.join("b.bin"), tiled_bytes(2, 4096)).unwrap();
         let built = tmp.path().join("built.ssmc");
         run_cli(&[
-            "-i", input_dir.to_str().unwrap(),
-            "-o", built.to_str().unwrap(),
+            "-i",
+            input_dir.to_str().unwrap(),
+            "-o",
+            built.to_str().unwrap(),
         ]);
         let archive = tmp.path().join("unsafe.ssmc");
         fs::write(&archive, with_name(&fs::read(&built).unwrap(), name))
@@ -768,7 +827,8 @@ fn an_archive_with_an_unsafe_name_is_refused_by_every_read_mode() {
         fs::create_dir_all(&out_dir).unwrap();
 
         let archive = archive.to_str().unwrap();
-        let extract = ["-i", archive, "-o", out_dir.to_str().unwrap(), "-e", "1"];
+        let extract =
+            ["-i", archive, "-o", out_dir.to_str().unwrap(), "-e", "1"];
         let list = ["-i", archive, "--list"];
         let metadata = ["-i", archive, "--metadata"];
         for args in [&extract[..], &list[..], &metadata[..]] {
@@ -796,16 +856,32 @@ fn an_archive_whose_names_clash_is_refused() {
     fs::write(input_dir.join(stand_in_for("A.BIN")), tiled_bytes(2, 4096))
         .unwrap();
     let built = tmp.path().join("built.ssmc");
-    run_cli(&["-i", input_dir.to_str().unwrap(), "-o", built.to_str().unwrap()]);
+    run_cli(&[
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        built.to_str().unwrap(),
+    ]);
     let archive = tmp.path().join("clash.ssmc");
-    fs::write(&archive, with_name(&fs::read(&built).unwrap(), "A.BIN")).unwrap();
+    fs::write(&archive, with_name(&fs::read(&built).unwrap(), "A.BIN"))
+        .unwrap();
     let out_dir = tmp.path().join("extract");
     fs::create_dir_all(&out_dir).unwrap();
 
     for force in [&[][..], &["-f"][..]] {
-        let args = ["-i", archive.to_str().unwrap(), "-o", out_dir.to_str().unwrap(), "-e", "1-2"];
+        let args = [
+            "-i",
+            archive.to_str().unwrap(),
+            "-o",
+            out_dir.to_str().unwrap(),
+            "-e",
+            "1-2",
+        ];
         let printed = failure_output(&[&args[..], force].concat());
-        assert!(printed.contains("two files to one name"), "{force:?}:\n{printed}");
+        assert!(
+            printed.contains("two files to one name"),
+            "{force:?}:\n{printed}"
+        );
         assert!(fs::read_dir(&out_dir).unwrap().next().is_none(), "{force:?}");
     }
 }
@@ -819,8 +895,10 @@ fn files_already_in_the_output_folder_are_left_alone() {
     let input_dir = two_roms(tmp.path());
     let archive = tmp.path().join("roms.ssmc");
     run_cli(&[
-        "-i", input_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
     let out_dir = tmp.path().join("extract");
     fs::create_dir_all(&out_dir).unwrap();
@@ -851,17 +929,29 @@ fn extraction_replaces_an_existing_file_only_with_force() {
     let input_dir = two_roms(tmp.path());
     let archive = tmp.path().join("roms.ssmc");
     run_cli(&[
-        "-i", input_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
     let out_dir = tmp.path().join("extract");
     fs::create_dir_all(&out_dir).unwrap();
     let existing = out_dir.join("a.bin");
     fs::write(&existing, b"my edited copy").unwrap();
-    let args = ["-i", archive.to_str().unwrap(), "-o", out_dir.to_str().unwrap(), "-e", "1-2"];
+    let args = [
+        "-i",
+        archive.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "-e",
+        "1-2",
+    ];
 
     let printed = failure_output(&args);
-    assert!(printed.contains("already in the output folder"), "output:\n{printed}");
+    assert!(
+        printed.contains("already in the output folder"),
+        "output:\n{printed}"
+    );
     assert!(printed.contains("a.bin"), "output:\n{printed}");
     assert_eq!(fs::read(&existing).unwrap(), b"my edited copy");
     assert!(!out_dir.join("b.bin").exists(), "b.bin was written");
@@ -887,8 +977,10 @@ fn an_input_name_other_systems_cannot_use_is_refused_up_front() {
     let archive = tmp.path().join("roms.ssmc");
 
     let printed = failure_output(&[
-        "-i", input_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
 
     assert!(
@@ -909,8 +1001,10 @@ fn a_skipped_subfolder_is_not_called_a_symbolic_link() {
     let archive = tmp.path().join("roms.ssmc");
 
     let output = cli_output(&[
-        "-i", input_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -961,21 +1055,30 @@ fn an_audio_only_disc_is_archived_and_extracted() {
     fs::write(input_dir.join("disc.cue"), cue).unwrap();
 
     run_cli(&[
-        "--mode", "optical",
-        "-i", input_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "--mode",
+        "optical",
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
     extract_first(&archive, &out_dir);
 
     let extracted = fs::read(out_dir.join("disc.bin")).unwrap();
     assert_bytes_eq(&extracted, &image, "disc.bin");
-    assert_eq!(fs::read_to_string(out_dir.join("disc.cue")).unwrap(), crlf(cue));
+    assert_eq!(
+        fs::read_to_string(out_dir.join("disc.cue")).unwrap(),
+        crlf(cue)
+    );
 
     // Again without -f: both files are there, and both are named.
     let printed = failure_output(&[
-        "-i", archive.to_str().unwrap(),
-        "-o", out_dir.to_str().unwrap(),
-        "-e", "1",
+        "-i",
+        archive.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "-e",
+        "1",
     ]);
     assert!(
         printed.contains("disc.bin") && printed.contains("disc.cue"),
@@ -1004,19 +1107,30 @@ fn unicode_spaces_separate_cue_words() {
                   \x20 TRACK\u{3000}02 AUDIO\n\
                   \x20   PREGAP\u{A0}00:02:00\n\
                   \x20   INDEX 01\u{2003}00:02:00\n";
-    let plain = spaced.replace(|c: char| c.is_whitespace() && !c.is_ascii(), " ");
+    let plain =
+        spaced.replace(|c: char| c.is_whitespace() && !c.is_ascii(), " ");
     fs::write(input_dir.join("disc.bin"), &image).unwrap();
     fs::write(input_dir.join("disc.cue"), spaced).unwrap();
 
     run_cli(&[
-        "--mode", "optical",
-        "-i", input_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "--mode",
+        "optical",
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
     extract_first(&archive, &out_dir);
 
-    assert_bytes_eq(&fs::read(out_dir.join("disc.bin")).unwrap(), &image, "disc.bin");
-    assert_eq!(fs::read_to_string(out_dir.join("disc.cue")).unwrap(), crlf(&plain));
+    assert_bytes_eq(
+        &fs::read(out_dir.join("disc.bin")).unwrap(),
+        &image,
+        "disc.bin",
+    );
+    assert_eq!(
+        fs::read_to_string(out_dir.join("disc.cue")).unwrap(),
+        crlf(&plain)
+    );
 }
 
 /// An Enhanced CD: audio in the first session, data in the second, each
@@ -1055,17 +1169,24 @@ fn a_disc_in_two_files_is_extracted_joined_or_as_its_files() {
     fs::write(input_dir.join("disc.cue"), cue).unwrap();
 
     run_cli(&[
-        "--mode", "optical",
-        "-i", input_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "--mode",
+        "optical",
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
     /*With --low-memory the audio is read back from the second file, at
     its own offsets, so the archive must come out the same.*/
     let low_memory = tmp.path().join("low_memory.ssmd");
     run_cli(&[
-        "--mode", "optical", "--low-memory",
-        "-i", input_dir.to_str().unwrap(),
-        "-o", low_memory.to_str().unwrap(),
+        "--mode",
+        "optical",
+        "--low-memory",
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        low_memory.to_str().unwrap(),
     ]);
     assert_bytes_eq(
         &fs::read(&low_memory).unwrap(),
@@ -1090,15 +1211,25 @@ fn a_disc_in_two_files_is_extracted_joined_or_as_its_files() {
 
     fs::create_dir_all(&split_dir).unwrap();
     run_cli(&[
-        "-i", archive.to_str().unwrap(),
-        "-o", split_dir.to_str().unwrap(),
-        "-e", "1",
+        "-i",
+        archive.to_str().unwrap(),
+        "-o",
+        split_dir.to_str().unwrap(),
+        "-e",
+        "1",
         "--split-bins",
     ]);
     for (name, original) in [("track1.bin", &data), ("track2.bin", &audio)] {
-        assert_bytes_eq(&fs::read(split_dir.join(name)).unwrap(), original, name);
+        assert_bytes_eq(
+            &fs::read(split_dir.join(name)).unwrap(),
+            original,
+            name,
+        );
     }
-    assert_eq!(fs::read_to_string(split_dir.join("disc.cue")).unwrap(), crlf(cue));
+    assert_eq!(
+        fs::read_to_string(split_dir.join("disc.cue")).unwrap(),
+        crlf(cue)
+    );
     assert!(!split_dir.join("disc.bin").exists());
 }
 
@@ -1110,7 +1241,8 @@ fn an_auto_tuned_disc_archive_extracts_the_disc() {
     let tmp = TempDir::new().unwrap();
     let input_dir = tmp.path().join("input");
     fs::create_dir_all(&input_dir).unwrap();
-    let disc = [vec![0_u8; 150 * 2352], tiled_bytes(0xA0D1_0003, 150 * 2352)].concat();
+    let disc =
+        [vec![0_u8; 150 * 2352], tiled_bytes(0xA0D1_0003, 150 * 2352)].concat();
     fs::write(input_dir.join("disc.bin"), &disc).unwrap();
     let cue = "FILE \"disc.bin\" BINARY\n\
                \x20 TRACK 01 MODE2/2352\n\
@@ -1119,18 +1251,28 @@ fn an_auto_tuned_disc_archive_extracts_the_disc() {
                \x20   INDEX 01 00:02:00\n";
     fs::write(input_dir.join("disc.cue"), cue).unwrap();
 
-    for (name, extra) in [("memory", None), ("low_memory", Some("--low-memory"))] {
+    for (name, extra) in
+        [("memory", None), ("low_memory", Some("--low-memory"))]
+    {
         let archive = tmp.path().join(format!("{name}.ssmd"));
         let out_dir = tmp.path().join(name);
         let mut args = vec![
-            "--mode", "optical", "--auto-tune",
-            "-i", input_dir.to_str().unwrap(),
-            "-o", archive.to_str().unwrap(),
+            "--mode",
+            "optical",
+            "--auto-tune",
+            "-i",
+            input_dir.to_str().unwrap(),
+            "-o",
+            archive.to_str().unwrap(),
         ];
         args.extend(extra);
         run_cli(&args);
         extract_first(&archive, &out_dir);
-        assert_bytes_eq(&fs::read(out_dir.join("disc.bin")).unwrap(), &disc, name);
+        assert_bytes_eq(
+            &fs::read(out_dir.join("disc.bin")).unwrap(),
+            &disc,
+            name,
+        );
     }
 }
 
@@ -1155,7 +1297,11 @@ fn gdroms_and_discs_with_sessions_are_always_extracted_as_their_files() {
     let archive = tmp.path().join("discs.ssmd");
     let discs = [
         ("gdrom", GDROM_CUE, [("track1.bin", 150), ("track3.bin", 300)]),
-        ("enhanced", TWO_SESSION_CUE, [("track1.bin", 150), ("track2.bin", 150)]),
+        (
+            "enhanced",
+            TWO_SESSION_CUE,
+            [("track1.bin", 150), ("track2.bin", 150)],
+        ),
     ];
     let mut inputs = Vec::new();
     for (title, cue, files) in discs {
@@ -1169,18 +1315,25 @@ fn gdroms_and_discs_with_sessions_are_always_extracted_as_their_files() {
     }
 
     run_cli(&[
-        "--mode", "optical",
-        "-i", inputs[0].to_str().unwrap(),
-        "-i", inputs[1].to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "--mode",
+        "optical",
+        "-i",
+        inputs[0].to_str().unwrap(),
+        "-i",
+        inputs[1].to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
 
     let together = tmp.path().join("together");
     fs::create_dir_all(&together).unwrap();
     let printed = failure_output(&[
-        "-i", archive.to_str().unwrap(),
-        "-o", together.to_str().unwrap(),
-        "-e", "1-2",
+        "-i",
+        archive.to_str().unwrap(),
+        "-o",
+        together.to_str().unwrap(),
+        "-e",
+        "1-2",
     ]);
     assert!(
         printed.contains("extract each disc into its own folder")
@@ -1194,9 +1347,12 @@ fn gdroms_and_discs_with_sessions_are_always_extracted_as_their_files() {
         let out_dir = tmp.path().join(format!("{title}_out"));
         fs::create_dir_all(&out_dir).unwrap();
         run_cli(&[
-            "-i", archive.to_str().unwrap(),
-            "-o", out_dir.to_str().unwrap(),
-            "-e", index,
+            "-i",
+            archive.to_str().unwrap(),
+            "-o",
+            out_dir.to_str().unwrap(),
+            "-e",
+            index,
         ]);
         for (name, sectors) in files {
             assert_bytes_eq(
@@ -1234,15 +1390,21 @@ fn a_file_name_with_a_folder_rules_out_extracting_the_disc_split() {
     .unwrap();
 
     run_cli(&[
-        "--mode", "optical",
-        "-i", input_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "--mode",
+        "optical",
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
     fs::create_dir_all(&out_dir).unwrap();
     let printed = failure_output(&[
-        "-i", archive.to_str().unwrap(),
-        "-o", out_dir.to_str().unwrap(),
-        "-e", "1",
+        "-i",
+        archive.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "-e",
+        "1",
         "--split-bins",
     ]);
     assert!(
@@ -1253,7 +1415,11 @@ fn a_file_name_with_a_folder_rules_out_extracting_the_disc_split() {
     assert_eq!(fs::read_dir(&out_dir).unwrap().count(), 0);
 
     extract_first(&archive, &out_dir);
-    assert_bytes_eq(&fs::read(out_dir.join("disc.bin")).unwrap(), &image, "disc.bin");
+    assert_bytes_eq(
+        &fs::read(out_dir.join("disc.bin")).unwrap(),
+        &image,
+        "disc.bin",
+    );
 
     // A GD-ROM is only extracted as its files, so one whose names can't be
     // written back is refused before it's compressed.
@@ -1262,9 +1428,12 @@ fn a_file_name_with_a_folder_rules_out_extracting_the_disc_split() {
     fs::write(input_dir.join("track1.bin"), vec![0_u8; 150 * 2352]).unwrap();
     let gdrom_archive = tmp.path().join("gdrom.ssmd");
     let printed = failure_output(&[
-        "--mode", "optical",
-        "-i", input_dir.to_str().unwrap(),
-        "-o", gdrom_archive.to_str().unwrap(),
+        "--mode",
+        "optical",
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        gdrom_archive.to_str().unwrap(),
     ]);
     assert!(
         printed.contains("can't be archived")
@@ -1285,15 +1454,22 @@ fn both_modes_write_128_bit_archives_on_request() {
     let image = write_blank_disc(&disc_dir, "disc", 300);
 
     run_cli(&[
-        "-i", input_dir.to_str().unwrap(),
-        "-o", roms.to_str().unwrap(),
-        "-b", "128",
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        roms.to_str().unwrap(),
+        "-b",
+        "128",
     ]);
     run_cli(&[
-        "--mode", "optical",
-        "-i", disc_dir.to_str().unwrap(),
-        "-o", disc.to_str().unwrap(),
-        "-b", "128",
+        "--mode",
+        "optical",
+        "-i",
+        disc_dir.to_str().unwrap(),
+        "-o",
+        disc.to_str().unwrap(),
+        "-b",
+        "128",
     ]);
 
     for archive in [&roms, &disc] {
@@ -1309,9 +1485,12 @@ fn both_modes_write_128_bit_archives_on_request() {
 
     fs::create_dir_all(&out_dir).unwrap();
     run_cli(&[
-        "-i", roms.to_str().unwrap(),
-        "-o", out_dir.to_str().unwrap(),
-        "-e", "1-2",
+        "-i",
+        roms.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "-e",
+        "1-2",
     ]);
     extract_first(&disc, &out_dir);
     for name in ["a.bin", "b.bin"] {
@@ -1342,15 +1521,22 @@ fn discs_from_different_folders_read_their_own_bin_files() {
     let two = write_blank_disc(&second_dir, "two", 320);
 
     run_cli(&[
-        "--mode", "optical",
-        "-i", first_dir.to_str().unwrap(),
-        "-i", second_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "--mode",
+        "optical",
+        "-i",
+        first_dir.to_str().unwrap(),
+        "-i",
+        second_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
     run_cli(&[
-        "-i", archive.to_str().unwrap(),
-        "-o", out_dir.to_str().unwrap(),
-        "-e", "1-2",
+        "-i",
+        archive.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "-e",
+        "1-2",
     ]);
 
     assert_bytes_eq(&fs::read(out_dir.join("one.bin")).unwrap(), &one, "one");
@@ -1375,9 +1561,12 @@ fn a_cue_sheet_the_parser_refuses_stops_the_run_before_anything_is_written() {
     .unwrap();
 
     let printed = failure_output(&[
-        "--mode", "optical",
-        "-i", input_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "--mode",
+        "optical",
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
     assert!(
         printed.contains("The session lines are out of order"),
@@ -1401,9 +1590,12 @@ fn a_cue_sheet_that_is_not_utf8_is_read() {
     fs::write(titled.join("game.cue"), sheet).unwrap();
     let archive = tmp.path().join("titled.ssmd");
     run_cli(&[
-        "--mode", "optical",
-        "-i", titled.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "--mode",
+        "optical",
+        "-i",
+        titled.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
     assert!(archive.exists());
 
@@ -1417,9 +1609,12 @@ fn a_cue_sheet_that_is_not_utf8_is_read() {
     )
     .unwrap();
     let printed = failure_output(&[
-        "--mode", "optical",
-        "-i", named.to_str().unwrap(),
-        "-o", tmp.path().join("named.ssmd").to_str().unwrap(),
+        "--mode",
+        "optical",
+        "-i",
+        named.to_str().unwrap(),
+        "-o",
+        tmp.path().join("named.ssmd").to_str().unwrap(),
     ]);
     assert!(
         printed.contains("g\u{FFFD}me.bin") && !printed.contains("panicked"),
@@ -1439,9 +1634,12 @@ fn optical_mode_without_cue_files_says_what_is_missing() {
     }
 
     let printed = failure_output(&[
-        "--mode", "optical",
-        "-i", input_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "--mode",
+        "optical",
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
     assert!(
         printed.contains("Optical mode needs a .cue file for each disc"),
@@ -1465,16 +1663,21 @@ fn an_auto_tuned_archive_extracts_the_original_files() {
     }
 
     run_cli(&[
-        "-i", input_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
         "--auto-tune",
     ]);
 
     let range = format!("1-{}", files.len());
     run_cli(&[
-        "-i", archive.to_str().unwrap(),
-        "-o", out_dir.to_str().unwrap(),
-        "-e", &range,
+        "-i",
+        archive.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "-e",
+        &range,
     ]);
     for (name, data) in &files {
         let extracted = fs::read(out_dir.join(name)).unwrap();
@@ -1493,16 +1696,21 @@ fn auto_tune_handles_too_little_data_for_a_dictionary() {
     // Two 4 KiB ROMs cut into too few chunks to train a dictionary on, so
     // every auto-tune estimate has to work without one.
     let stdout = stdout_of(&[
-        "-i", input_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
         "--auto-tune",
     ]);
     assert!(stdout.contains(NO_DICTIONARY_NOTE), "stdout:\n{stdout}");
 
     run_cli(&[
-        "-i", archive.to_str().unwrap(),
-        "-o", out_dir.to_str().unwrap(),
-        "-e", "1-2",
+        "-i",
+        archive.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "-e",
+        "1-2",
     ]);
     for name in ["a.bin", "b.bin"] {
         let extracted = fs::read(out_dir.join(name)).unwrap();
@@ -1519,9 +1727,12 @@ fn files_sharing_a_name_are_rejected() {
     let archive = tmp.path().join("roms.ssmc");
 
     let printed = failure_output(&[
-        "-i", first.to_str().unwrap(),
-        "-i", second.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "-i",
+        first.to_str().unwrap(),
+        "-i",
+        second.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
     for name in ["a.bin", "b.bin"] {
         assert!(printed.contains(name), "output:\n{printed}");
@@ -1543,10 +1754,14 @@ fn discs_sharing_a_cue_name_are_rejected() {
     let archive = tmp.path().join("discs.ssmd");
 
     let printed = failure_output(&[
-        "--mode", "optical",
-        "-i", first_dir.to_str().unwrap(),
-        "-i", second_dir.to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "--mode",
+        "optical",
+        "-i",
+        first_dir.to_str().unwrap(),
+        "-i",
+        second_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
     assert!(printed.contains("duplicate file names"), "output:\n{printed}");
     assert!(printed.contains("game"), "output:\n{printed}");
@@ -1560,9 +1775,12 @@ fn the_same_file_given_twice_is_not_a_conflict() {
     let archive = tmp.path().join("roms.ssmc");
 
     run_cli(&[
-        "-i", input_dir.to_str().unwrap(),
-        "-i", input_dir.join("a.bin").to_str().unwrap(),
-        "-o", archive.to_str().unwrap(),
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-i",
+        input_dir.join("a.bin").to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
     ]);
 }
 

@@ -8,9 +8,8 @@ use std::{
 };
 
 use sprite_shrink::{
-    HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128,
-    FileHeader, Hashable, check_entry_name, parse_file_header,
-    ffi::SsStatus,
+    HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, FileHeader, Hashable,
+    check_entry_name, parse_file_header, ffi::SsStatus,
 };
 
 use crate::{
@@ -34,12 +33,14 @@ use crate::{
 // `Option` so a null pointer from C is a `None` to check, not undefined
 // behaviour; cbindgen writes it as a plain function pointer. It spells the
 // signature out, as cbindgen doesn't follow an alias inside `Option`.
-pub type SsmdReadFn = Option<unsafe extern "C" fn(
-    user_data: *mut c_void,
-    offset: u64,
-    buffer: *mut u8,
-    length: usize,
-) -> i32>;
+pub type SsmdReadFn = Option<
+    unsafe extern "C" fn(
+        user_data: *mut c_void,
+        offset: u64,
+        buffer: *mut u8,
+        length: usize,
+    ) -> i32,
+>;
 
 /// [`SsmdReadFn`] once checked not to be null.
 pub(crate) type ReadCallback = unsafe extern "C" fn(
@@ -72,7 +73,11 @@ unsafe impl Send for Source {}
 
 impl Source {
     /// The archive's bytes from `offset` to `offset + length`.
-    pub(crate) fn read(&self, offset: u64, length: usize) -> Result<Vec<u8>, FfiError> {
+    pub(crate) fn read(
+        &self,
+        offset: u64,
+        length: usize,
+    ) -> Result<Vec<u8>, FfiError> {
         match *self {
             Self::Memory { data, len } => {
                 // SAFETY: `ssmd_archive_open_memory`'s contract: `data` is
@@ -82,8 +87,11 @@ impl Source {
                 // call that borrows the handle, nor while one of its disc
                 // readers lives (`ssmd_disc_reader_open`'s contract).
                 let bytes = unsafe { slice::from_raw_parts(data, len) };
-                usize::try_from(offset).ok()
-                    .and_then(|start| bytes.get(start..start.checked_add(length)?))
+                usize::try_from(offset)
+                    .ok()
+                    .and_then(|start| {
+                        bytes.get(start..start.checked_add(length)?)
+                    })
                     .map(<[u8]>::to_vec)
                     .ok_or(FfiError::PastEnd { offset, length })
             }
@@ -93,7 +101,8 @@ impl Source {
                 allocated for it. A Vec can't hold more than isize::MAX
                 bytes, which only a damaged length asks for, as no chunk
                 is stored that long.*/
-                let in_archive = u64::try_from(length).ok()
+                let in_archive = u64::try_from(length)
+                    .ok()
                     .and_then(|length| offset.checked_add(length))
                     .is_some_and(|end| end <= size);
                 if !in_archive || isize::try_from(length).is_err() {
@@ -160,7 +169,8 @@ impl fmt::Debug for SsmdArchive {
 impl SsmdArchive {
     /// Parses the metadata in `prefix`, which may run past it.
     fn open(prefix: &[u8], source: Source) -> Result<Self, SsStatus> {
-        let header = prefix.get(..FileHeader::HEADER_SIZE as usize)
+        let header = prefix
+            .get(..FileHeader::HEADER_SIZE as usize)
             .ok_or(SsStatus::InvalidArchive)?;
         let header = parse_file_header(header)?;
         let parsed = match header.hash_type {
@@ -181,7 +191,9 @@ impl SsmdArchive {
 }
 
 fn disc_infos<H>(parsed: &ParsedSSMD<H>) -> Result<Vec<DiscInfo>, SsStatus> {
-    parsed.toc.iter()
+    parsed
+        .toc
+        .iter()
         .zip(&parsed.disc_manifests)
         .map(|(entry, manifest)| {
             /*`parse_ssmd_prefix` has checked every disc name with
@@ -190,9 +202,12 @@ fn disc_infos<H>(parsed: &ParsedSSMD<H>) -> Result<Vec<DiscInfo>, SsStatus> {
             let name = CString::new(entry.filename.as_str())
                 .map_err(|_nul_byte| SsStatus::InvalidName)?;
             let size = disc_size(manifest);
-            let files: Vec<FileInfo> = manifest.files.iter()
+            let files: Vec<FileInfo> = manifest
+                .files
+                .iter()
                 .map(|file| FileInfo {
-                    name: check_entry_name(&file.name).ok()
+                    name: check_entry_name(&file.name)
+                        .ok()
                         .and_then(|()| CString::new(file.name.as_str()).ok()),
                     size: u64::from(file.sector_count) * 2352,
                 })
@@ -212,7 +227,10 @@ fn disc_infos<H>(parsed: &ParsedSSMD<H>) -> Result<Vec<DiscInfo>, SsStatus> {
 
 /// The disc's length in bytes, as `write_disc` writes it.
 fn disc_size<H>(manifest: &DiscManifest<H>) -> u64 {
-    manifest.rle_sector_map.runs.iter()
+    manifest
+        .rle_sector_map
+        .runs
+        .iter()
         .fold(0_u64, |total, &(count, _)| total.saturating_add(count.into()))
         .saturating_mul(2352)
 }
@@ -227,7 +245,8 @@ fn unsplittable<H>(
 ) -> Option<SsStatus> {
     /*Damage first: a disc reader refuses only a disc whose files don't add
     up, so that must show even when a name is unusable too.*/
-    let total = files.iter().fold(0_u64, |total, file| total.saturating_add(file.size));
+    let total =
+        files.iter().fold(0_u64, |total, file| total.saturating_add(file.size));
     if total != size {
         return Some(SsStatus::DamagedData);
     }
@@ -259,7 +278,9 @@ unsafe fn write_out<T>(out: *mut T, value: T) -> SsStatus {
 ///
 /// A non-null `archive` must come from one of the open functions and not
 /// have been freed; the reference must not outlive it.
-unsafe fn archive_ref<'a>(archive: *const SsmdArchive) -> Result<&'a SsmdArchive, SsStatus> {
+unsafe fn archive_ref<'a>(
+    archive: *const SsmdArchive,
+) -> Result<&'a SsmdArchive, SsStatus> {
     // SAFETY: the caller guarantees a non-null `archive` points to a live
     // `SsmdArchive` boxed by `into_handle`, which nothing mutates.
     unsafe { archive.as_ref() }.ok_or(SsStatus::NullArgument)
@@ -397,9 +418,13 @@ pub unsafe extern "C" fn ssmd_archive_open_reader(
 /// Reads the archive's metadata prefix through `source`: the header, then
 /// the format data it points to, then everything up to the end of the last
 /// metadata section.
-fn read_prefix(source: &Source, archive_size: u64) -> Result<Vec<u8>, SsStatus> {
+fn read_prefix(
+    source: &Source,
+    archive_size: u64,
+) -> Result<Vec<u8>, SsStatus> {
     let read = |offset: u64, length: u64| {
-        let end = offset.checked_add(length).ok_or(SsStatus::ArchiveTooLarge)?;
+        let end =
+            offset.checked_add(length).ok_or(SsStatus::ArchiveTooLarge)?;
         if end > archive_size {
             return Err(SsStatus::ArchiveTooLarge);
         }
@@ -530,7 +555,9 @@ pub unsafe extern "C" fn ssmd_disc_name(
 ) -> SsStatus {
     // SAFETY: the caller guarantees `archive` is null or a live handle and
     // `out_name` null or valid for writing one pointer.
-    unsafe { disc_value(archive, disc, out_name, |info| Ok(info.name.as_ptr())) }
+    unsafe {
+        disc_value(archive, disc, out_name, |info| Ok(info.name.as_ptr()))
+    }
 }
 
 /// Writes the disc's length in bytes to `out_size`: what writing it
@@ -588,7 +615,9 @@ pub unsafe extern "C" fn ssmd_disc_collection(
 ) -> SsStatus {
     // SAFETY: the caller guarantees `archive` is null or a live handle and
     // `out_collection` null or valid for writing one `u8`.
-    unsafe { disc_value(archive, disc, out_collection, |info| Ok(info.collection)) }
+    unsafe {
+        disc_value(archive, disc, out_collection, |info| Ok(info.collection))
+    }
 }
 
 /// Writes whether the disc can only be written as its original files to
@@ -619,7 +648,12 @@ pub unsafe extern "C" fn ssmd_disc_keeps_layout(
     // SAFETY: the caller guarantees `archive` is null or a live handle and
     // `out_keeps_layout` null or valid for writing one `bool`.
     unsafe {
-        disc_value(archive, disc, out_keeps_layout, |info| Ok(info.keeps_layout))
+        disc_value(
+            archive,
+            disc,
+            out_keeps_layout,
+            |info| Ok(info.keeps_layout),
+        )
     }
 }
 
@@ -722,7 +756,8 @@ pub unsafe extern "C" fn ssmd_disc_file_size(
     // `out_size` null or valid for writing one `u64`.
     unsafe {
         disc_value(archive, disc, out_size, |info| {
-            info.files.get(file)
+            info.files
+                .get(file)
                 .map(|file| file.size)
                 .ok_or(SsStatus::FileOutOfRange)
         })
@@ -800,7 +835,8 @@ fn cue_sheet<H: Hashable>(
     split: bool,
 ) -> Result<String, SsStatus> {
     let info = archive.disc(disc)?;
-    let manifest = parsed.disc_manifests.get(disc).ok_or(SsStatus::DiscOutOfRange)?;
+    let manifest =
+        parsed.disc_manifests.get(disc).ok_or(SsStatus::DiscOutOfRange)?;
     if split {
         Ok(generate_split_cue_string(manifest))
     } else if info.keeps_layout {

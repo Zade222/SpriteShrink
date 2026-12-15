@@ -32,7 +32,12 @@ pub fn shows_progress(args: &Args) -> bool {
 
 /// A bar of `total` units drawn with `template`, or a hidden one if `show`
 /// is false.
-fn bar(show: bool, total: u64, template: &str, message: &'static str) -> ProgressBar {
+fn bar(
+    show: bool,
+    total: u64,
+    template: &str,
+    message: &'static str,
+) -> ProgressBar {
     if !show {
         return ProgressBar::hidden();
     }
@@ -90,7 +95,8 @@ impl CompressionProgress {
 
             /*A panic elsewhere while the lock was held leaves at worst a
             half-drawn bar, so a poisoned lock is still used.*/
-            let mut current = current.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut current =
+                current.lock().unwrap_or_else(PoisonError::into_inner);
             match progress {
                 Progress::GeneratingDictionary => {
                     *current = Some(dictionary_spinner());
@@ -119,7 +125,8 @@ impl CompressionProgress {
 
     /// Finishes the chunk bar once the builder returns.
     pub fn finish(&self) {
-        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut current =
+            self.current.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(bar) = current.take() {
             bar.finish_with_message("Compression complete.");
         }

@@ -12,25 +12,20 @@ use std::{
     path::PathBuf,
     process::ExitCode,
     sync::{
-        Arc, atomic::{AtomicBool, Ordering}
+        Arc,
+        atomic::{AtomicBool, Ordering},
     },
 };
 
 use clap::{CommandFactory, FromArgMatches};
 use ctrlc::set_handler;
 use sprite_shrink::{IsCancelled, check_entry_name};
-use tracing::{
-    debug,
-    error,
-    warn,
-};
+use tracing::{debug, error, warn};
 
 mod modes;
 use modes::{
     run_extraction, run_info, run_verify,
-    compress_modes::{
-        run_default_compression
-    }
+    compress_modes::{run_default_compression},
 };
 
 mod archive_parser;
@@ -41,9 +36,7 @@ mod auto_tune;
 mod cli_types;
 mod error_handling;
 use error_handling::{
-    LOG_FILE_ONLY,
-    CliError,
-    config_error_report, initiate_logging
+    LOG_FILE_ONLY, CliError, config_error_report, initiate_logging,
 };
 mod progress;
 mod storage_io;
@@ -51,11 +44,10 @@ use crate::{
     cli_types::SpriteShrinkConfig,
     modes::compress_modes::run_optical_compression,
     storage_io::{
-        LoadedConfig,
-        entry_name, cleanup_old_logs, disc_title, duplicate_names,
-        files_from_dirs, load_config, organize_paths, parent_dir,
-        config_path, log_dir, unknown_key_warnings,
-    }
+        LoadedConfig, entry_name, cleanup_old_logs, disc_title,
+        duplicate_names, files_from_dirs, load_config, organize_paths,
+        parent_dir, config_path, log_dir, unknown_key_warnings,
+    },
 };
 mod utils;
 
@@ -105,10 +97,7 @@ const EXIT_CANCELLED: u8 = 130;
 ///   path for extraction).a
 /// - Any error propagated from the underlying `run_compression`,
 ///   `run_extraction`, or `run_info` functions.
-fn run(
-    args: &Args,
-    running: Arc<AtomicBool>
-) -> Result<(), CliError> {
+fn run(args: &Args, running: Arc<AtomicBool>) -> Result<(), CliError> {
     let (mut file_paths, dir_paths) = organize_paths(&args.input);
 
     if !dir_paths.is_empty() {
@@ -124,7 +113,7 @@ fn run(
             if file_paths.len() > 1 {
                 return Err(CliError::TooManyFiles(
                     "Only one input file is supported for extraction."
-                    .to_string(),
+                        .to_string(),
                 ));
             }
             let file_path = file_paths.first().ok_or(CliError::NoFilesFound)?;
@@ -133,41 +122,37 @@ fn run(
             let indices = parse_rom_indices(extract_str, file_count)?;
 
             let output_path = args.output.as_ref().ok_or_else(|| {
-                CliError::MissingFlag("Output path (-o, --output) is required \
-                    for extraction.".to_string())
+                CliError::MissingFlag(
+                    "Output path (-o, --output) is required \
+                    for extraction."
+                        .to_string(),
+                )
             })?;
 
             debug!("Mode: Extract");
-            run_extraction(
-                file_path,
-                output_path,
-                &indices,
-                args,
-                &running,
-            )?;
+            run_extraction(file_path, output_path, &indices, args, &running)?;
         }
 
-        (None, true) =>{
-            match file_paths.as_slice() {
-                [file_path] => {
-                    debug!("Mode: Info");
-                    run_info(file_path, args.metadata || args.json_output)?;
-                },
-                [] => return Err(CliError::NoFilesFound),
-                _ => {
-                    if !dir_paths.is_empty() {
-                        return Err(CliError::DirectoryNotSupported(
-                            "Metadata flag does not support ingesting \
-                            directories.".to_string(),
-                        ));
-                    }
-                    return Err(CliError::TooManyFiles(
-                        "Only one file is supported with metadata flag."
+        (None, true) => match file_paths.as_slice() {
+            [file_path] => {
+                debug!("Mode: Info");
+                run_info(file_path, args.metadata || args.json_output)?;
+            }
+            [] => return Err(CliError::NoFilesFound),
+            _ => {
+                if !dir_paths.is_empty() {
+                    return Err(CliError::DirectoryNotSupported(
+                        "Metadata flag does not support ingesting \
+                            directories."
                             .to_string(),
                     ));
                 }
+                return Err(CliError::TooManyFiles(
+                    "Only one file is supported with metadata flag."
+                        .to_string(),
+                ));
             }
-        }
+        },
         (None, false) => {
             debug!("Mode: Compress");
 
@@ -200,7 +185,7 @@ fn run(
                         running,
                     )?;
                 }
-                "default" =>{
+                "default" => {
                     run_default_compression(
                         file_paths,
                         &archive_path,
@@ -209,7 +194,7 @@ fn run(
                         running,
                     )?;
                 }
-                _ =>  return Err(CliError::InvalidMode(args.mode.clone()))
+                _ => return Err(CliError::InvalidMode(args.mode.clone())),
             }
         }
 
@@ -239,9 +224,11 @@ fn verify(
     let file_path = match file_paths {
         [file_path] => file_path,
         [] => return Err(CliError::NoFilesFound),
-        _ => return Err(CliError::TooManyFiles(
-            "Only one archive can be verified at a time.".to_string(),
-        )),
+        _ => {
+            return Err(CliError::TooManyFiles(
+                "Only one archive can be verified at a time.".to_string(),
+            ));
+        }
     };
     debug!("Mode: Verify");
     run_verify(file_path, args, running)
@@ -265,10 +252,12 @@ fn check_input_names(
     let name_of = if mode == "optical" { disc_title } else { entry_name };
     for path in file_paths {
         if let Some(name) = name_of(path) {
-            check_entry_name(&name).map_err(|err| CliError::UnusableName(
-                path.display().to_string(),
-                err.to_string(),
-            ))?;
+            check_entry_name(&name).map_err(|err| {
+                CliError::UnusableName(
+                    path.display().to_string(),
+                    err.to_string(),
+                )
+            })?;
         }
     }
 
@@ -280,10 +269,8 @@ fn check_input_names(
     let lines: Vec<String> = duplicates
         .iter()
         .map(|(name, paths)| {
-            let paths: Vec<String> = paths
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect();
+            let paths: Vec<String> =
+                paths.iter().map(|path| path.display().to_string()).collect();
             format!("  {name}: {}", paths.join(", "))
         })
         .collect();
@@ -308,7 +295,8 @@ fn setup_ctrlc_handler() -> Arc<AtomicBool> {
 
     set_handler(move || {
         r.store(false, Ordering::SeqCst);
-    }).expect("Error setting Ctrl-C handler");
+    })
+    .expect("Error setting Ctrl-C handler");
 
     running
 }
@@ -367,10 +355,9 @@ const NO_CONFIG_FOLDER: &str = if cfg!(windows) {
 ///   [`finish`] picked: non-zero if the operation failed or was cancelled.
 /// - `Err(CliError)` if argument parsing, loading the config or starting
 ///   logging fails. Rust prints the error and exits with status 1.
-fn main() -> Result<ExitCode, CliError>{
+fn main() -> Result<ExitCode, CliError> {
     #[cfg(feature = "dhat-heap")]
     let _dhat = Profiler::new_heap();
-
 
     let running = setup_ctrlc_handler();
 
@@ -392,21 +379,32 @@ fn main() -> Result<ExitCode, CliError>{
                 let contents = fs::read_to_string(&path).ok();
                 eprintln!(
                     "{}",
-                    config_error_report(&path, contents.as_deref(), e.message(), e.span())
+                    config_error_report(
+                        &path,
+                        contents.as_deref(),
+                        e.message(),
+                        e.span()
+                    )
                 );
                 return Ok(ExitCode::FAILURE);
             }
             Err(e @ CliError::ConfigCreate(..)) => {
                 /*There was no file, and the one that couldn't be written
                 would have held only the defaults.*/
-                (SpriteShrinkConfig::default(), vec![format!(
-                    "{e}. The default settings are used; --ignore-config \
+                (
+                    SpriteShrinkConfig::default(),
+                    vec![format!(
+                        "{e}. The default settings are used; --ignore-config \
                     turns this warning off."
-                )])
+                    )],
+                )
             }
             Err(e) => {
                 //The logger isn't started yet, so this goes straight to stderr.
-                eprintln!("Couldn't load the configuration file {}: {e}", path.display());
+                eprintln!(
+                    "Couldn't load the configuration file {}: {e}",
+                    path.display()
+                );
                 return Ok(ExitCode::FAILURE);
             }
         }
@@ -430,11 +428,8 @@ fn main() -> Result<ExitCode, CliError>{
     let log_dir = log_dir();
 
     //Initiate logging
-    let _guard = initiate_logging(
-        final_args.quiet,
-        log_level,
-        log_dir.as_deref()
-    )?;
+    let _guard =
+        initiate_logging(final_args.quiet, log_level, log_dir.as_deref())?;
 
     /*These were found before logging started, so they're printed
     directly, to stderr like the logger's warnings: `--metadata` and
@@ -456,7 +451,7 @@ fn main() -> Result<ExitCode, CliError>{
     match validate_args(&final_args, &matches) {
         Ok(()) => {
             debug!("Command-line arguments are valid.");
-        },
+        }
         Err(e) => {
             //Printed directly, so `--quiet` doesn't hide it.
             error!(target: LOG_FILE_ONLY, error = %e, "Invalid command-line \

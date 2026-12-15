@@ -62,7 +62,9 @@ fn tune_window<T>(
         }
         Ok(estimate)
     })?;
-    let kept = kept.and_then(|(window, _, chunked)| (window == window_size).then_some(chunked));
+    let kept = kept.and_then(|(window, _, chunked)| {
+        (window == window_size).then_some(chunked)
+    });
     Ok((window_size, kept))
 }
 
@@ -97,13 +99,17 @@ fn finish_archive(
 ) -> Result<(), CliError> {
     /*Called once compress has returned, so everything is written.
     into_inner flushes and returns any error, which a drop would discard.*/
-    let mut tmp_file = writer.into_inner().map_err(IntoInnerError::into_error)?;
+    let mut tmp_file =
+        writer.into_inner().map_err(IntoInnerError::into_error)?;
 
     let existing = ExistingFile::from_force(args.force);
     write_archive(final_output_path, existing, prefix, &mut tmp_file)?;
 
     let archive_size = fs::metadata(final_output_path)?.len();
-    info!("{}", compression_summary(final_output_path, input_size, archive_size));
+    info!(
+        "{}",
+        compression_summary(final_output_path, input_size, archive_size)
+    );
     Ok(())
 }
 
@@ -129,7 +135,6 @@ fn note_if_no_dictionary(requested_size: u64, trained_size: u64) {
     }
 }
 
-
 pub fn run_default_compression(
     file_paths: Vec<PathBuf>,
     archive_path: &Path,
@@ -143,21 +148,20 @@ pub fn run_default_compression(
             archive_path,
             args,
             HashType::Xxh3_64,
-            running
+            running,
         ),
         128 => default_compression::<u128>(
             file_paths,
             archive_path,
             args,
             HashType::Xxh3_128,
-            running
+            running,
         ),
         _ => Err(CliError::InvalidHashBitLength(
             "Must be 64 or 128.".to_string(),
         )),
     }
 }
-
 
 pub fn run_optical_compression(
     file_paths: Vec<PathBuf>,
@@ -172,14 +176,14 @@ pub fn run_optical_compression(
             archive_path,
             args,
             HashType::Xxh3_64,
-            running
+            running,
         ),
         128 => compress_optical_mode::<u128>(
             file_paths,
             archive_path,
             args,
             HashType::Xxh3_128,
-            running
+            running,
         ),
         _ => Err(CliError::InvalidHashBitLength(
             "Must be 64 or 128.".to_string(),

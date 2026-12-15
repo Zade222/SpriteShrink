@@ -39,7 +39,6 @@ fn calc_ecc_at_level(level: Level, sector: &mut [u8; SECTOR_LEN]) {
     dispatch!(level, simd => ecc_kernel(simd, sector));
 }
 
-
 /// Bytes 12..2248 of a sector, as the ECC sees them: 26 rows of 86 bytes
 /// (43 little-endian words). Rows 0..24 are the header and user data,
 /// rows 24 and 25 the P parity, which Q also covers.
@@ -63,7 +62,6 @@ const MAX_LANES: usize = 64;
 const Q_COL_LEN: usize = Q_LEN + MAX_LANES;
 // The repeat after the words is one full copy and part of another.
 const _: () = assert!(Q_LEN <= MAX_LANES && MAX_LANES <= 2 * Q_LEN);
-
 
 /// The P and Q parity of a 2352-byte sector, at SIMD level `simd`.
 ///
@@ -117,8 +115,14 @@ fn ecc_kernel_with<S: Simd, const P_VECS: usize, const Q_VECS: usize>(
     // Plain asserts, not `const` ones: every arm of `ecc_kernel`'s match is
     // compiled for every level, including arms the level never takes. In
     // the arm it takes, each is constant and true, so it compiles away.
-    assert!(P_VECS * lanes >= ROW_LEN && P_VECS * lanes <= 2 * MAX_LANES, "P vectors");
-    assert!(Q_VECS * lanes >= Q_LEN && Q_VECS * lanes <= MAX_LANES, "Q vectors");
+    assert!(
+        P_VECS * lanes >= ROW_LEN && P_VECS * lanes <= 2 * MAX_LANES,
+        "P vectors"
+    );
+    assert!(
+        Q_VECS * lanes >= Q_LEN && Q_VECS * lanes <= MAX_LANES,
+        "Q vectors"
+    );
     let zero = S::u8s::splat(simd, 0);
 
     // Each LFSR step needs the one before it, so one vector's steps run one
@@ -177,7 +181,6 @@ fn ecc_kernel_with<S: Simd, const P_VECS: usize, const Q_VECS: usize>(
     sector[Q_START + Q_LEN..].copy_from_slice(&q0_bytes[..Q_LEN]);
 }
 
-
 /// One Q step: every vector takes column `col`'s byte for its diagonals.
 /// `offset` is 2c % 52 for column c, and moves on to the next column's.
 #[inline(always)]
@@ -221,7 +224,11 @@ const Q_TILE: usize = 8;
     reason = "c < 43 and r < 26, so the furthest read ends at \
               12 + 25 * 86 + 2 * 42 + 2 = 2248"
 )]
-fn fill_q_column(sector: &[u8; SECTOR_LEN], c: usize, col: &mut [u8; Q_COL_LEN]) {
+fn fill_q_column(
+    sector: &[u8; SECTOR_LEN],
+    c: usize,
+    col: &mut [u8; Q_COL_LEN],
+) {
     let (words, repeats) = col.split_at_mut(Q_LEN);
     for (r, word) in words.as_chunks_mut::<2>().0.iter_mut().enumerate() {
         let at = ROW_START + r * ROW_LEN + 2 * c;
@@ -247,7 +254,10 @@ pub(crate) enum EdcSpan {
 
 /// The EDC of a sector laid out as `span`: the CD-ROM CRC-32 of the bytes
 /// it covers, little-endian.
-pub(crate) fn calculate_edc(sector: &[u8; SECTOR_LEN], span: EdcSpan) -> [u8; 4] {
+pub(crate) fn calculate_edc(
+    sector: &[u8; SECTOR_LEN],
+    span: EdcSpan,
+) -> [u8; 4] {
     let covered = match span {
         EdcSpan::Mode1 => &sector[..2064],
         EdcSpan::Mode2Form1 => &sector[16..2072],
@@ -310,7 +320,9 @@ fn gen_all_q_par_bitwise(sector: &[u8; SECTOR_LEN]) -> [u8; 2 * Q_LEN] {
     let mut q1_words = [[0_u8; 2]; ROWS];
     let mut q0_words = [[0_u8; 2]; ROWS];
 
-    for (d, (q1_word, q0_word)) in q1_words.iter_mut().zip(&mut q0_words).enumerate() {
+    for (d, (q1_word, q0_word)) in
+        q1_words.iter_mut().zip(&mut q0_words).enumerate()
+    {
         //Locals, so the running parity stays in registers.
         let (mut s1, mut s0) = ([0_u8; 2], [0_u8; 2]);
         for col in 0..WORDS_PER_ROW {
@@ -328,7 +340,6 @@ fn gen_all_q_par_bitwise(sector: &[u8; SECTOR_LEN]) -> [u8; 2 * Q_LEN] {
     q_parity
 }
 
-
 /// Computes the P and Q parity of a sector in place, one byte at a time:
 /// the fallback without SIMD, and the tests' reference. P is written first
 /// because Q covers it.
@@ -339,7 +350,6 @@ pub(crate) fn calc_ecc_bitwise(sector: &mut [u8; SECTOR_LEN]) {
     let ecc_q = gen_all_q_par_bitwise(sector);
     sector[Q_START..].copy_from_slice(&ecc_q);
 }
-
 
 #[inline]
 fn gf_mul_scalar(feedback: u8) -> (u8, u8) {
@@ -363,13 +373,11 @@ fn gf_mul_2_3<S: Simd>(feedback: S::u8s) -> (S::u8s, S::u8s) {
     (times_2, times_2 ^ feedback)
 }
 
-
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
 
     use super::*;
-
 
     /// Sectors from a fixed-seed xorshift generator, plus solid fills. The
     /// 0x80 and 0xFF fills set the top bit of every byte, which is the case
@@ -380,11 +388,8 @@ mod tests {
     /// the kernel tests took it about 6 minutes instead of 20 seconds.
     fn test_sectors() -> Vec<[u8; SECTOR_LEN]> {
         let generated = if cfg!(miri) { 1 } else { 64 };
-        let mut sectors = vec![
-            [0x00; SECTOR_LEN],
-            [0x80; SECTOR_LEN],
-            [0xFF; SECTOR_LEN],
-        ];
+        let mut sectors =
+            vec![[0x00; SECTOR_LEN], [0x80; SECTOR_LEN], [0xFF; SECTOR_LEN]];
 
         let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
         for _ in 0..generated {
@@ -484,10 +489,7 @@ mod tests {
         for feedback in 0..=u8::MAX {
             assert_eq!(
                 gf_mul_scalar(feedback),
-                (
-                    gf_mul_reference(feedback, 2),
-                    gf_mul_reference(feedback, 3)
-                ),
+                (gf_mul_reference(feedback, 2), gf_mul_reference(feedback, 3)),
                 "feedback {feedback:#04x}"
             );
         }

@@ -24,8 +24,7 @@ use sprite_shrink::{
     SpriteShrinkError,
 };
 use sprite_shrink_cd::{
-    NO_COLLECTION,
-    CueSheet, DiscInput, SpriteShrinkCDError, SsmdProgress,
+    NO_COLLECTION, CueSheet, DiscInput, SpriteShrinkCDError, SsmdProgress,
     analyse_discs, parse_cue_sheet, split_bins_problem,
 };
 use tracing::{debug, warn};
@@ -71,11 +70,7 @@ pub(super) fn compress_optical_mode<H>(
     running: Arc<AtomicBool>,
 ) -> Result<(), CliError>
 where
-    H: Hashable +
-        Debug +
-        Display +
-        Encode +
-        Ord
+    H: Hashable + Debug + Display + Encode + Ord,
 {
     debug!("Running optical bin/cue compression mode.");
 
@@ -84,10 +79,12 @@ where
 
     set_priority()?;
 
-    let Discs { inputs: discs, bin_paths, first_file } = read_discs(file_paths)?;
+    let Discs { inputs: discs, bin_paths, first_file } =
+        read_discs(file_paths)?;
     /*Only used to decide whether the discs fit in memory, which a total
     past u64::MAX doesn't.*/
-    let total_data_size = discs.iter()
+    let total_data_size = discs
+        .iter()
         .flat_map(|disc| disc.file_sizes.iter())
         .fold(0_u64, |total, &size| total.saturating_add(size));
     let storage = super::chunk_storage(args, total_data_size);
@@ -97,7 +94,8 @@ where
 
     let threads = args.threads.unwrap_or(0);
     let level = i32::from(args.compression_level);
-    let mut window_size = args.window.map_or(DEFAULT_WINDOW_SIZE, |size| size.as_u64());
+    let mut window_size =
+        args.window.map_or(DEFAULT_WINDOW_SIZE, |size| size.as_u64());
     let mut dictionary_size =
         args.dictionary.map_or(DEFAULT_DICTIONARY_SIZE, |size| size.as_u64());
     let show_progress = shows_progress(args);
@@ -116,21 +114,26 @@ where
     let mut kept = None;
     if args.auto_tune && args.window.is_none() {
         let search = Search::optical_window(DEFAULT_WINDOW_SIZE);
-        (window_size, kept) = super::tune_window(args, search, storage, |window_size| {
-            let options = ChunkOptions {
-                window_size,
-                worker_threads: threads,
-                storage: ChunkStorage::Source,
-            };
-            let trial = analysed.chunk::<H, _>(options, |_| {})?;
-            Ok((trial.test_compression(level, dictionary_size, threads)?, trial))
-        })?;
+        (window_size, kept) =
+            super::tune_window(args, search, storage, |window_size| {
+                let options = ChunkOptions {
+                    window_size,
+                    worker_threads: threads,
+                    storage: ChunkStorage::Source,
+                };
+                let trial = analysed.chunk::<H, _>(options, |_| {})?;
+                Ok((
+                    trial.test_compression(level, dictionary_size, threads)?,
+                    trial,
+                ))
+            })?;
     }
 
     let chunked = if let Some(trial) = kept {
         trial
     } else {
-        let chunking_bar = byte_bar(show_progress, total_data_size, "Chunking discs...");
+        let chunking_bar =
+            byte_bar(show_progress, total_data_size, "Chunking discs...");
         let chunked = analysed.chunk::<H, _>(
             ChunkOptions { window_size, worker_threads: threads, storage },
             |bytes| chunking_bar.inc(bytes),
@@ -144,16 +147,20 @@ where
         dictionary_size = auto_tune_dict(
             args,
             Search::optical_dictionary(DEFAULT_DICTIONARY_SIZE),
-            |dictionary_size| Ok(chunked.test_compression(level, dictionary_size, threads)?),
+            |dictionary_size| {
+                Ok(chunked.test_compression(level, dictionary_size, threads)?)
+            },
         )?;
     }
 
     let verification_bar = byte_bar(
         show_progress,
         chunked.toc().iter().map(|toc| toc.uncompressed_size).sum(),
-        "Verifying discs..."
+        "Verifying discs...",
     );
-    disc_verification(chunked.verify(threads, |bytes| verification_bar.inc(bytes)))?;
+    disc_verification(
+        chunked.verify(threads, |bytes| verification_bar.inc(bytes)),
+    )?;
     verification_bar.finish_with_message("Disc verification passed!");
     debug!("Disc verification passed!");
 
@@ -185,7 +192,6 @@ where
     )
 }
 
-
 /// The discs whose CUE sheets are among the input paths, and their files.
 struct Discs {
     /// Each disc's sheet, file sizes and playlist group.
@@ -210,9 +216,9 @@ fn disc_reader(
 + 'static {
     let files = InputFiles::new(bin_paths, InputFiles::OPEN_LIMIT);
     move |disc, file, offset, buf| {
-        let first = first_file
-            .get(disc)
-            .ok_or_else(|| CliError::InternalError(format!("no disc {disc}")))?;
+        let first = first_file.get(disc).ok_or_else(|| {
+            CliError::InternalError(format!("no disc {disc}"))
+        })?;
         files.read(first + file, offset, buf)
     }
 }
@@ -231,17 +237,21 @@ fn read_discs(file_paths: Vec<PathBuf>) -> Result<Discs, CliError> {
     let mut discs = Vec::new();
     let mut bin_paths = Vec::new();
     let mut first_file = Vec::new();
-    for cue_path in file_paths.into_iter().filter(|path| has_extension(path, "cue")) {
+    for cue_path in
+        file_paths.into_iter().filter(|path| has_extension(path, "cue"))
+    {
         /*Sheets are decoded lossily. Ones saved as Shift-JIS or Windows-1252
         usually have non-ASCII text only in TITLE, PERFORMER or REM lines,
         which the parser drops. A FILE name that isn't UTF-8 decodes with
         U+FFFD and is then reported as a file that can't be found.*/
         let bytes = fs::read(&cue_path)
             .map_err(|err| CliError::CueRead(cue_path.clone(), err))?;
-        let name = cue_path.file_stem().ok_or_else(|| CliError::UnusableName(
-            cue_path.display().to_string(),
-            "it has no file name".to_string(),
-        ))?;
+        let name = cue_path.file_stem().ok_or_else(|| {
+            CliError::UnusableName(
+                cue_path.display().to_string(),
+                "it has no file name".to_string(),
+            )
+        })?;
         let sheet = parse_cue_sheet(
             &name.to_string_lossy(),
             &String::from_utf8_lossy(&bytes),
@@ -249,10 +259,12 @@ fn read_discs(file_paths: Vec<PathBuf>) -> Result<Discs, CliError> {
         check_original_names(&sheet, &cue_path)?;
 
         /*A sheet's FILE paths are relative to its CUE file's folder.*/
-        let cue_dir = cue_path.parent().ok_or_else(|| CliError::InternalError(format!(
-            "Could not determine base directory from CUE path: {}",
-            cue_path.display()
-        )))?;
+        let cue_dir = cue_path.parent().ok_or_else(|| {
+            CliError::InternalError(format!(
+                "Could not determine base directory from CUE path: {}",
+                cue_path.display()
+            ))
+        })?;
         first_file.push(bin_paths.len());
         let mut file_sizes = Vec::with_capacity(sheet.files.len());
         for file in &sheet.files {
@@ -263,7 +275,8 @@ fn read_discs(file_paths: Vec<PathBuf>) -> Result<Discs, CliError> {
             file_sizes.push(size);
             bin_paths.push(path);
         }
-        let collection_id = collection_map.get(&playlist_key(&sheet.source_filename))
+        let collection_id = collection_map
+            .get(&playlist_key(&sheet.source_filename))
             .copied()
             .unwrap_or(NO_COLLECTION);
         discs.push(DiscInput { sheet, file_sizes, collection_id });
@@ -273,7 +286,6 @@ fn read_discs(file_paths: Vec<PathBuf>) -> Result<Discs, CliError> {
     }
     Ok(Discs { inputs: discs, bin_paths, first_file })
 }
-
 
 /// The progress callback for compressing the discs: a bar for the audio
 /// blocks, made once the library reports how many there are, and
@@ -286,11 +298,13 @@ fn ssmd_progress(
     let audio_bar: OnceLock<ProgressBar> = OnceLock::new();
     move |report| match report {
         SsmdProgress::Audio { total_blocks } => {
-            audio_bar.get_or_init(|| count_bar(
-                show_progress,
-                total_blocks,
-                "Compressing audio blocks..."
-            ));
+            audio_bar.get_or_init(|| {
+                count_bar(
+                    show_progress,
+                    total_blocks,
+                    "Compressing audio blocks...",
+                )
+            });
         }
         SsmdProgress::AudioBlockCompressed => {
             if let Some(bar) = audio_bar.get() {
@@ -308,11 +322,12 @@ fn ssmd_progress(
     }
 }
 
-
 /// `result`, the discs' verification, as the run reports it: for a disc
 /// that doesn't rebuild, the details are printed and the error is "Disc
 /// verification failed".
-fn disc_verification(result: Result<(), SpriteShrinkCDError>) -> Result<(), CliError> {
+fn disc_verification(
+    result: Result<(), SpriteShrinkCDError>,
+) -> Result<(), CliError> {
     match result {
         Ok(()) => Ok(()),
         Err(err) if err.is_integrity_mismatch() => {
@@ -322,7 +337,6 @@ fn disc_verification(result: Result<(), SpriteShrinkCDError>) -> Result<(), CliE
         Err(err) => Err(err.into()),
     }
 }
-
 
 /// Reads the M3U playlists among `file_paths` and returns the group each
 /// listed disc belongs to, keyed by [`playlist_key`] of its CUE file stem.
@@ -350,7 +364,8 @@ fn playlist_groups(
         let bytes = fs::read(path)
             .map_err(|err| CliError::PlaylistRead(path.clone(), err))?;
         let content = String::from_utf8_lossy(&bytes);
-        let keys: Vec<String> = content.lines()
+        let keys: Vec<String> = content
+            .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
             .filter_map(|line| Path::new(line).file_stem())
@@ -391,7 +406,10 @@ fn playlist_key(stem: &str) -> String {
 ///
 /// Returns `CliError::UnusableName` for a GD-ROM or disc with sessions
 /// whose files can't be written back under their names.
-fn check_original_names(sheet: &CueSheet, cue_path: &Path) -> Result<(), CliError> {
+fn check_original_names(
+    sheet: &CueSheet,
+    cue_path: &Path,
+) -> Result<(), CliError> {
     let Some(problem) = split_bins_problem(sheet) else {
         return Ok(());
     };
@@ -453,9 +471,13 @@ mod tests {
     fn a_playlist_line_groups_its_disc_whatever_the_case() {
         let tmp = tempfile::TempDir::new().unwrap();
         let playlist = tmp.path().join("set.m3u");
-        fs::write(&playlist, "ONE.cue
+        fs::write(
+            &playlist,
+            "ONE.cue
 Two.CUE
-").unwrap();
+",
+        )
+        .unwrap();
 
         let groups = playlist_groups(&[playlist]).unwrap();
         assert_eq!(groups.get(&playlist_key("one")), Some(&0));
@@ -465,11 +487,16 @@ Two.CUE
     /*A playlist that wasn't UTF-8, or couldn't be read, was skipped without
     a word, and its discs weren't grouped.*/
     #[test]
-    fn a_playlist_that_isnt_utf8_groups_its_discs_and_one_that_cant_be_read_is_an_error() {
+    fn a_playlist_that_isnt_utf8_groups_its_discs_and_one_that_cant_be_read_is_an_error()
+     {
         let tmp = tempfile::TempDir::new().unwrap();
         let shift_jis = tmp.path().join("set.m3u");
         // A comment in Shift-JIS ("disc" in katakana), then an ASCII entry.
-        fs::write(&shift_jis, b"# \x83\x66\x83\x42\x83\x58\x83\x4e\ndisc.cue\n").unwrap();
+        fs::write(
+            &shift_jis,
+            b"# \x83\x66\x83\x42\x83\x58\x83\x4e\ndisc.cue\n",
+        )
+        .unwrap();
         let groups = playlist_groups(std::slice::from_ref(&shift_jis)).unwrap();
         assert_eq!(groups.get(&playlist_key("disc")), Some(&0));
 

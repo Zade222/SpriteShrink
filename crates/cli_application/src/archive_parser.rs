@@ -5,21 +5,17 @@
 //! header and the metadata before the compressed data, which are the
 //! core components needed to locate and extract the contained files.
 
-use std::{
-    hash::Hash,
-    path::Path,
-};
+use std::{hash::Hash, path::Path};
 
 use bitcode::Decode;
 use serde::Deserialize;
 
 use sprite_shrink::{
-    FileHeader, ParsedSSMC, SSMCFormatData,
-    parse_file_header, parse_format_data, parse_ssmc_prefix,
+    FileHeader, ParsedSSMC, SSMCFormatData, parse_file_header,
+    parse_format_data, parse_ssmc_prefix,
 };
 use sprite_shrink_cd::{
-    ParsedSSMD, SSMDFormatData,
-    decode_ssmd_format_data, parse_ssmd_prefix,
+    ParsedSSMD, SSMDFormatData, decode_ssmd_format_data, parse_ssmd_prefix,
 };
 
 use crate::error_handling::CliError;
@@ -45,11 +41,7 @@ use crate::storage_io::read_file_data;
 pub fn get_file_header(file_path: &Path) -> Result<FileHeader, CliError> {
     let header_size = FileHeader::HEADER_SIZE as usize;
 
-    let byte_header_data: Vec<u8> = read_file_data(
-        file_path,
-        0,
-        header_size
-    )?;
+    let byte_header_data: Vec<u8> = read_file_data(file_path, 0, header_size)?;
 
     let header: FileHeader = parse_file_header(&byte_header_data)?;
 
@@ -67,17 +59,20 @@ pub fn get_file_header(file_path: &Path) -> Result<FileHeader, CliError> {
 /// - `CliError::RangeParse` if `range` isn't a list of numbers and ranges.
 /// - `CliError::InvalidRomIndex` if an index is 0 or greater than
 ///   `file_count`.
-pub fn parse_rom_indices(range: &str, file_count: u32)
-    -> Result<Vec<usize>, CliError>
-{
+pub fn parse_rom_indices(
+    range: &str,
+    file_count: u32,
+) -> Result<Vec<usize>, CliError> {
     let indices = range_parser::parse::<u32>(range)?;
 
     if indices.contains(&0) {
         return Err(CliError::InvalidRomIndex(
-            "ROM indexes start at 1, so 0 names no file.".to_string()
+            "ROM indexes start at 1, so 0 names no file.".to_string(),
         ));
     }
-    if let Some(&max) = indices.iter().max() && max > file_count {
+    if let Some(&max) = indices.iter().max()
+        && max > file_count
+    {
         return Err(CliError::InvalidRomIndex(format!(
             "One or more ROM indexes are invalid. The requested index \
             {max} is out of the valid range (1-{file_count})."
@@ -131,11 +126,14 @@ where
 /// Returns `ParsingError::SectionOutOfBounds` (inside the library error)
 /// if a metadata section ends past the start of the stored data, or an
 /// error from reading or parsing the format data.
-pub fn ssmc_metadata_end(file_path: &Path, header: &FileHeader) -> Result<u64, CliError> {
+pub fn ssmc_metadata_end(
+    file_path: &Path,
+    header: &FileHeader,
+) -> Result<u64, CliError> {
     let bin_format_data = read_file_data(
         file_path,
         header.format_data_offset.into(),
-        size_of::<SSMCFormatData>()
+        size_of::<SSMCFormatData>(),
     )?;
     let format_data = parse_format_data(&bin_format_data)?;
     Ok(format_data.metadata_end(header)?)
@@ -173,11 +171,14 @@ where
 /// # Errors
 ///
 /// As [`ssmc_metadata_end`].
-pub fn ssmd_metadata_end(file_path: &Path, header: &FileHeader) -> Result<u64, CliError> {
+pub fn ssmd_metadata_end(
+    file_path: &Path,
+    header: &FileHeader,
+) -> Result<u64, CliError> {
     let bin_format_data = read_file_data(
         file_path,
         header.format_data_offset.into(),
-        size_of::<SSMDFormatData>()
+        size_of::<SSMDFormatData>(),
     )?;
     let format_data = decode_ssmd_format_data(&bin_format_data)?;
     Ok(format_data.metadata_end(header)?)
@@ -215,11 +216,8 @@ pub fn get_toc<T, E>(
 where
     CliError: From<E>,
 {
-    let enc_toc_data = read_file_data(
-        file_path,
-        toc_offset.into(),
-        toc_length
-    )?;
+    let enc_toc_data =
+        read_file_data(file_path, toc_offset.into(), toc_length)?;
 
     Ok(parse_toc(&enc_toc_data)?)
 }
@@ -231,10 +229,7 @@ mod tests {
     #[test]
     fn indices_become_zero_based_positions() {
         assert_eq!(parse_rom_indices("1", 1).unwrap(), [0]);
-        assert_eq!(
-            parse_rom_indices("1,3-5", 5).unwrap(),
-            [0, 2, 3, 4]
-        );
+        assert_eq!(parse_rom_indices("1,3-5", 5).unwrap(), [0, 2, 3, 4]);
     }
 
     #[test]
@@ -242,10 +237,7 @@ mod tests {
         assert_eq!(parse_rom_indices("255-256", 256).unwrap(), [254, 255]);
         // A repeat is dropped, so a file isn't extracted over itself.
         assert_eq!(parse_rom_indices("2,1,2,1-2", 2).unwrap(), [1, 0]);
-        assert_eq!(
-            parse_rom_indices("70000", 70_000).unwrap(),
-            [69_999]
-        );
+        assert_eq!(parse_rom_indices("70000", 70_000).unwrap(), [69_999]);
     }
 
     #[test]
@@ -263,8 +255,10 @@ mod tests {
     fn an_index_past_the_file_count_is_rejected() {
         let err = parse_rom_indices("2-4", 3).unwrap_err();
         assert!(
-            err.to_string().contains("requested index 4 is out of the valid \
-                range (1-3)"),
+            err.to_string().contains(
+                "requested index 4 is out of the valid \
+                range (1-3)"
+            ),
             "{err}"
         );
         assert!(matches!(

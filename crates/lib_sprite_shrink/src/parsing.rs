@@ -6,20 +6,15 @@
 //! index. It also defines critical constants, such as the magic number
 //! and supported version, to ensure file integrity and compatibility.
 
-
-use bitcode::{
-    Decode, decode
-};
+use bitcode::{Decode, decode};
 use serde::{Deserialize};
 use thiserror::Error;
 
 use crate::lib_error_handling::SpriteShrinkError;
 use crate::processing::MAX_CHUNK_LEN;
 use crate::lib_structs::{
-    SSMC_UID,
-    HashType,
-    ChunkLocation, ChunkMap, FileHeader, FileManifestParent, FileRegion,
-    ParsedSSMC, SSMCTocEntry, SSMCFormatData
+    SSMC_UID, HashType, ChunkLocation, ChunkMap, FileHeader,
+    FileManifestParent, FileRegion, ParsedSSMC, SSMCTocEntry, SSMCFormatData,
 };
 
 /// The most bytes zstd compresses a chunk of `MAX_CHUNK_LEN` to: its
@@ -78,7 +73,11 @@ fn supported_formats(oldest: u32, newest: u32) -> String {
     if oldest == newest {
         format!("format {}", format_version(newest))
     } else {
-        format!("formats {} to {}", format_version(oldest), format_version(newest))
+        format!(
+            "formats {} to {}",
+            format_version(oldest),
+            format_version(newest)
+        )
     }
 }
 
@@ -210,7 +209,6 @@ const _: () = assert!(
 /// critical for reliable deduplication.
 pub static SS_SEED: u64 = 0x4202_8030_1019_2019;
 
-
 /// Parses the binary header data from a sprite-shrink archive.
 ///
 /// This function takes a slice of bytes from the beginning of an archive
@@ -231,14 +229,15 @@ pub static SS_SEED: u64 = 0x4202_8030_1019_2019;
 ///   [`SpriteShrinkError::unsupported_version`] gives the version;
 /// - or the hash type is one this library doesn't know.
 pub fn parse_file_header(
-    header_data: &[u8]
+    header_data: &[u8],
 ) -> Result<FileHeader, SpriteShrinkError> {
     let Ok(header_bytes) = header_data.try_into() else {
         return Err(ParsingError::InvalidHeader(format!(
             "Header must be {} bytes, got {}.",
             FileHeader::HEADER_SIZE,
             header_data.len()
-        )).into());
+        ))
+        .into());
     };
     let file_header = FileHeader::from_le_bytes(header_bytes);
 
@@ -246,7 +245,8 @@ pub fn parse_file_header(
     if file_header.magic_num != MAGIC_NUMBER {
         return Err(ParsingError::InvalidHeader(
             "File Magic Number is invalid.".to_string(),
-        ).into());
+        )
+        .into());
     }
 
     /*Only the versions from OLDEST_SUPPORTED_VERSION up to this library's
@@ -280,10 +280,10 @@ pub fn parse_file_header(
 /// `SpriteShrinkError::Parsing` if the bytes don't decode, because they're
 /// damaged or aren't a manifest.
 pub fn parse_file_metadata<H>(
-    manifest_data: &[u8]
+    manifest_data: &[u8],
 ) -> Result<Vec<FileManifestParent<H>>, SpriteShrinkError>
 where
-    for<'de> H: serde::Deserialize<'de> + Decode<'de>
+    for<'de> H: serde::Deserialize<'de> + Decode<'de>,
 {
     let file_manifest = decode(manifest_data)
         .map_err(|e| ParsingError::ManifestDecodeError(e.to_string()))?;
@@ -309,7 +309,7 @@ where
 ///
 /// `SpriteShrinkError::Parsing` if the bytes don't decode.
 pub fn parse_file_chunk_index<H>(
-    chunk_index_data: &[u8]
+    chunk_index_data: &[u8],
 ) -> Result<ChunkMap<H, ChunkLocation>, SpriteShrinkError>
 where
     for<'de> H: Eq + std::hash::Hash + Deserialize<'de> + Decode<'de>,
@@ -317,13 +317,11 @@ where
     let bin_chunk_index: Vec<(H, ChunkLocation)> = decode(chunk_index_data)
         .map_err(|e| ParsingError::IndexDecodeError(e.to_string()))?;
 
-    let chunk_index: ChunkMap<H, ChunkLocation> = bin_chunk_index
-        .into_iter()
-        .collect();
+    let chunk_index: ChunkMap<H, ChunkLocation> =
+        bin_chunk_index.into_iter().collect();
 
     Ok(chunk_index)
 }
-
 
 /// A file manifest whose chunks have been checked to describe one file, in
 /// order, with the size they add up to.
@@ -349,9 +347,11 @@ impl<H> CheckedManifest<H> {
     ///
     /// Returns `ParsingError::InvalidManifest` saying which rule the
     /// manifest breaks.
-    pub fn new(manifest: FileManifestParent<H>) -> Result<Self, SpriteShrinkError> {
-        let size = manifest_size(&manifest)
-            .map_err(ParsingError::InvalidManifest)?;
+    pub fn new(
+        manifest: FileManifestParent<H>,
+    ) -> Result<Self, SpriteShrinkError> {
+        let size =
+            manifest_size(&manifest).map_err(ParsingError::InvalidManifest)?;
         Ok(Self { manifest, size })
     }
 
@@ -395,9 +395,9 @@ fn manifest_size<H>(manifest: &FileManifestParent<H>) -> Result<u64, String> {
                 chunk.offset
             ));
         }
-        end = end.checked_add(chunk.length.into()).ok_or_else(|| format!(
-            "chunk {number} ends past the largest possible file size"
-        ))?;
+        end = end.checked_add(chunk.length.into()).ok_or_else(|| {
+            format!("chunk {number} ends past the largest possible file size")
+        })?;
     }
     Ok(end)
 }
@@ -411,7 +411,7 @@ fn manifest_size<H>(manifest: &FileManifestParent<H>) -> Result<u64, String> {
 /// `ParsingError::InvalidEntryName` for the first entry whose name can't be
 /// used as a file name.
 pub fn parse_file_toc(
-    enc_toc_data: &[u8]
+    enc_toc_data: &[u8],
 ) -> Result<Vec<SSMCTocEntry>, SpriteShrinkError> {
     let bin_toc: Vec<SSMCTocEntry> = decode(enc_toc_data)
         .map_err(|e| ParsingError::TOCDecodeError(e.to_string()))?;
@@ -423,7 +423,6 @@ pub fn parse_file_toc(
     Ok(bin_toc)
 }
 
-
 /// Reads an SSMC archive's format data, which gives where each of the
 /// archive's sections is.
 ///
@@ -432,14 +431,15 @@ pub fn parse_file_toc(
 /// `SpriteShrinkError::Parsing` if `format_data` isn't
 /// [`SSMCFormatData::SIZE`] bytes.
 pub fn parse_format_data(
-    format_data: &[u8]
+    format_data: &[u8],
 ) -> Result<SSMCFormatData, SpriteShrinkError> {
     let Ok(format_bytes) = format_data.try_into() else {
         return Err(ParsingError::InvalidFormatData(format!(
             "Format data must be {} bytes, got {}.",
             SSMCFormatData::SIZE,
             format_data.len()
-        )).into());
+        ))
+        .into());
     };
 
     Ok(SSMCFormatData::from_le_bytes(format_bytes))
@@ -472,33 +472,31 @@ pub fn parse_format_data(
 /// compresses `MAX_CHUNK_LEN` to at most, or a chunk's absolute offset
 /// doesn't fit in a `u64`.
 pub fn parse_ssmc_prefix<H>(
-    prefix: &[u8]
+    prefix: &[u8],
 ) -> Result<ParsedSSMC<H>, SpriteShrinkError>
 where
     for<'de> H: Eq + std::hash::Hash + Deserialize<'de> + Decode<'de>,
 {
     /*Every section read below must also be listed in
     SSMCFormatData::metadata_end, or readers load too little to open the archive.*/
-    let header_region = FileRegion {
-        offset: 0,
-        length: FileHeader::HEADER_SIZE.into(),
-    };
+    let header_region =
+        FileRegion { offset: 0, length: FileHeader::HEADER_SIZE.into() };
     let header = parse_file_header(header_region.bytes_in(prefix, "header")?)?;
 
     if header.format_id != SSMC_UID {
         return Err(ParsingError::InvalidHeader(format!(
             "Format ID {:#06x} is not an SSMC archive.",
             header.format_id
-        )).into());
+        ))
+        .into());
     }
 
     let format_data_region = FileRegion {
         offset: header.format_data_offset.into(),
         length: SSMCFormatData::SIZE,
     };
-    let format_data = parse_format_data(
-        format_data_region.bytes_in(prefix, "format data")?
-    )?;
+    let format_data =
+        parse_format_data(format_data_region.bytes_in(prefix, "format data")?)?;
     /*The same check readers make before loading the prefix, made before
     any variable-length section is decoded.*/
     format_data.metadata_end(&header)?;
@@ -507,10 +505,11 @@ where
         offset: header.enc_toc_offset.into(),
         length: header.enc_toc_length.into(),
     };
-    let toc = parse_file_toc(toc_region.bytes_in(prefix, "table of contents")?)?;
+    let toc =
+        parse_file_toc(toc_region.bytes_in(prefix, "table of contents")?)?;
 
     let manifests = parse_file_metadata(
-        format_data.enc_manifest.bytes_in(prefix, "file manifest")?
+        format_data.enc_manifest.bytes_in(prefix, "file manifest")?,
     )?;
     /*Each table of contents entry describes the manifest at the same
     position, so the two lists must be the same length.*/
@@ -520,14 +519,19 @@ where
             entries",
             manifests.len(),
             toc.len()
-        )).into());
+        ))
+        .into());
     }
     let mut checked = Vec::with_capacity(manifests.len());
-    for (index, (manifest, entry)) in manifests.into_iter().zip(&toc).enumerate() {
+    for (index, (manifest, entry)) in
+        manifests.into_iter().zip(&toc).enumerate()
+    {
         let file = index + 1;
         /*Readers size their chunk buffers from these lengths, so a damaged
         manifest could otherwise ask for gigabytes.*/
-        let too_long = manifest.chunk_metadata.iter()
+        let too_long = manifest
+            .chunk_metadata
+            .iter()
             .map(|chunk| chunk.length)
             .find(|&length| length as usize > MAX_CHUNK_LEN);
         if let Some(length) = too_long {
@@ -542,17 +546,17 @@ where
                 "file {file} is listed as {} bytes, but its chunks add up \
                 to {size}",
                 entry.uncompressed_size
-            )).into());
+            ))
+            .into());
         }
         checked.push(CheckedManifest { manifest, size });
     }
 
-    let dictionary = format_data.data_dictionary
-        .bytes_in(prefix, "dictionary")?
-        .to_vec();
+    let dictionary =
+        format_data.data_dictionary.bytes_in(prefix, "dictionary")?.to_vec();
 
     let mut chunk_index: ChunkMap<H, ChunkLocation> = parse_file_chunk_index(
-        format_data.enc_chunk_index.bytes_in(prefix, "chunk index")?
+        format_data.enc_chunk_index.bytes_in(prefix, "chunk index")?,
     )?;
 
     /*Readers allocate a chunk's stored length before reading it, so a
@@ -563,15 +567,18 @@ where
                 "A chunk is stored as {} bytes, more than the \
                 {MAX_STORED_CHUNK_LEN} bytes a chunk compresses to at most.",
                 location.compressed_length
-            )).into());
+            ))
+            .into());
         }
-        location.offset = location.offset
+        location.offset = location
+            .offset
             .checked_add(format_data.data_offset)
-            .ok_or_else(|| ParsingError::SectionOutOfBounds(format!(
-                "Chunk offset {} past data offset {} doesn't fit in a u64.",
-                location.offset,
-                format_data.data_offset
-            )))?;
+            .ok_or_else(|| {
+                ParsingError::SectionOutOfBounds(format!(
+                    "Chunk offset {} past data offset {} doesn't fit in a u64.",
+                    location.offset, format_data.data_offset
+                ))
+            })?;
     }
 
     Ok(ParsedSSMC {
@@ -599,7 +606,11 @@ mod tests {
             chunk_metadata: layout
                 .iter()
                 .zip(0_u64..)
-                .map(|(&(offset, length), hash)| SSAChunkMeta { hash, offset, length })
+                .map(|(&(offset, length), hash)| SSAChunkMeta {
+                    hash,
+                    offset,
+                    length,
+                })
                 .collect(),
         }
     }
@@ -607,20 +618,38 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "zstd is C code, which Miri can't run")]
     fn the_stored_chunk_limit_is_zstds_bound() {
-        assert_eq!(MAX_STORED_CHUNK_LEN, zstd::zstd_safe::compress_bound(MAX_CHUNK_LEN));
+        assert_eq!(
+            MAX_STORED_CHUNK_LEN,
+            zstd::zstd_safe::compress_bound(MAX_CHUNK_LEN)
+        );
     }
 
     #[test]
     fn a_manifest_must_lay_its_chunks_end_to_end() {
-        assert_eq!(manifest_size(&chunks(&[(0, 50), (50, 50), (100, 7)])), Ok(107));
+        assert_eq!(
+            manifest_size(&chunks(&[(0, 50), (50, 50), (100, 7)])),
+            Ok(107)
+        );
         assert_eq!(manifest_size(&chunks(&[])), Ok(0));
 
         let mut miscounted = chunks(&[(0, 50)]);
         miscounted.chunk_count = 2;
         let cases = [
-            ("a gap", chunks(&[(0, 50), (100, 50)]), "chunk 2 starts at byte 100"),
-            ("an overlap", chunks(&[(0, 50), (25, 50)]), "chunk 2 starts at byte 25"),
-            ("out of order", chunks(&[(50, 50), (0, 50)]), "chunk 1 starts at byte 50"),
+            (
+                "a gap",
+                chunks(&[(0, 50), (100, 50)]),
+                "chunk 2 starts at byte 100",
+            ),
+            (
+                "an overlap",
+                chunks(&[(0, 50), (25, 50)]),
+                "chunk 2 starts at byte 25",
+            ),
+            (
+                "out of order",
+                chunks(&[(50, 50), (0, 50)]),
+                "chunk 1 starts at byte 50",
+            ),
             ("a late start", chunks(&[(1, 50)]), "chunk 1 starts at byte 1"),
             (
                 "an offset that would overflow",
@@ -642,8 +671,13 @@ mod tests {
 
     fn sample_header() -> FileHeader {
         FileHeader::build_file_header(
-            3, ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, SSMC_UID, 40,
-        ).unwrap()
+            3,
+            ALGORITHM_ZSTD,
+            HASH_TYPE_XXH3_64,
+            SSMC_UID,
+            40,
+        )
+        .unwrap()
     }
 
     fn sample_manifests<H: Copy>(hashes: [H; 3]) -> Vec<FileManifestParent<H>> {
@@ -657,9 +691,11 @@ mod tests {
             },
             FileManifestParent {
                 chunk_count: 1,
-                chunk_metadata: vec![
-                    SSAChunkMeta { hash: hashes[2], offset: 0, length: 8192 },
-                ],
+                chunk_metadata: vec![SSAChunkMeta {
+                    hash: hashes[2],
+                    offset: 0,
+                    length: 8192,
+                }],
             },
         ]
     }
@@ -754,9 +790,10 @@ mod tests {
         let err = parse_file_header(&header.to_le_bytes()).unwrap_err();
 
         assert!(
-            matches!(err, SpriteShrinkError::Parsing(
-                ParsingError::InvalidHeader(_)
-            )),
+            matches!(
+                err,
+                SpriteShrinkError::Parsing(ParsingError::InvalidHeader(_))
+            ),
             "{err:?}"
         );
     }
@@ -798,7 +835,10 @@ mod tests {
     read, so it's checked here.*/
     #[test]
     fn supported_formats_names_a_range_of_versions() {
-        assert_eq!(supported_formats(0x0002_0001, 0x0002_0003), "formats 2.1 to 2.3");
+        assert_eq!(
+            supported_formats(0x0002_0001, 0x0002_0003),
+            "formats 2.1 to 2.3"
+        );
     }
 
     #[test]
@@ -842,9 +882,10 @@ mod tests {
             let err = parse_file_header(&buf[..len]).unwrap_err();
 
             assert!(
-                matches!(err, SpriteShrinkError::Parsing(
-                    ParsingError::InvalidHeader(_)
-                )),
+                matches!(
+                    err,
+                    SpriteShrinkError::Parsing(ParsingError::InvalidHeader(_))
+                ),
                 "len {len}: {err:?}"
             );
         }
@@ -873,7 +914,9 @@ mod tests {
             assert!(
                 matches!(
                     result,
-                    Err(SpriteShrinkError::Parsing(ParsingError::InvalidFormatData(_)))
+                    Err(SpriteShrinkError::Parsing(
+                        ParsingError::InvalidFormatData(_)
+                    ))
                 ),
                 "len {len}"
             );
@@ -894,8 +937,14 @@ mod tests {
     #[test]
     fn parse_file_toc_encoded_toc_round_trips() {
         let toc = vec![
-            SSMCTocEntry { filename: "a.gba".to_string(), uncompressed_size: 4196 },
-            SSMCTocEntry { filename: "b (Rev 1).gba".to_string(), uncompressed_size: 0 },
+            SSMCTocEntry {
+                filename: "a.gba".to_string(),
+                uncompressed_size: 4196,
+            },
+            SSMCTocEntry {
+                filename: "b (Rev 1).gba".to_string(),
+                uncompressed_size: 0,
+            },
         ];
 
         let parsed = parse_file_toc(&encode(&toc)).unwrap();
@@ -905,15 +954,21 @@ mod tests {
 
     #[test]
     fn parse_file_toc_truncated_input_returns_toc_decode_error() {
-        let toc = vec![
-            SSMCTocEntry { filename: "a.gba".to_string(), uncompressed_size: 4196 },
-        ];
+        let toc = vec![SSMCTocEntry {
+            filename: "a.gba".to_string(),
+            uncompressed_size: 4196,
+        }];
         let bytes = encode(&toc);
 
         let result = parse_file_toc(&bytes[..bytes.len() - 1]);
 
         assert!(
-            matches!(result, Err(SpriteShrinkError::Parsing(ParsingError::TOCDecodeError(_)))),
+            matches!(
+                result,
+                Err(SpriteShrinkError::Parsing(ParsingError::TOCDecodeError(
+                    _
+                )))
+            ),
             "{result:?}"
         );
     }
@@ -959,16 +1014,15 @@ mod tests {
             (10, ChunkLocation { offset: 0, compressed_length: 512 }),
             (20, ChunkLocation { offset: 512, compressed_length: 33 }),
         ];
-        let index_128: Vec<(u128, ChunkLocation)> = vec![
-            (u128::MAX, ChunkLocation { offset: 0, compressed_length: 1 }),
-        ];
+        let index_128: Vec<(u128, ChunkLocation)> = vec![(
+            u128::MAX,
+            ChunkLocation { offset: 0, compressed_length: 1 },
+        )];
 
-        let parsed_64 = parse_file_chunk_index::<u64>(
-            &encode(&index_64)
-        ).unwrap();
-        let parsed_128 = parse_file_chunk_index::<u128>(
-            &encode(&index_128)
-        ).unwrap();
+        let parsed_64 =
+            parse_file_chunk_index::<u64>(&encode(&index_64)).unwrap();
+        let parsed_128 =
+            parse_file_chunk_index::<u128>(&encode(&index_128)).unwrap();
 
         assert_eq!(parsed_64.len(), 2);
         assert_eq!(parsed_64[&20].offset, 512);
@@ -985,9 +1039,12 @@ mod tests {
         let result = parse_file_chunk_index::<u64>(&bytes[..bytes.len() - 1]);
 
         assert!(
-            matches!(result, Err(SpriteShrinkError::Parsing(
-                ParsingError::IndexDecodeError(_)
-            ))),
+            matches!(
+                result,
+                Err(SpriteShrinkError::Parsing(
+                    ParsingError::IndexDecodeError(_)
+                ))
+            ),
             "{result:?}"
         );
     }

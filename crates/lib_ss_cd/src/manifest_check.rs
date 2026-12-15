@@ -26,24 +26,32 @@ pub enum ManifestError {
         the {max} a block can hold.", max = MAX_AUDIO_BLOCK_SECTORS)]
     AudioBlockTooLong { sectors: u32 },
 
-    #[error("The disc lists an audio block of {sector_count} sectors at \
-        sector {start_sector}, past the disc's {disc_sectors} sectors.")]
+    #[error(
+        "The disc lists an audio block of {sector_count} sectors at \
+        sector {start_sector}, past the disc's {disc_sectors} sectors."
+    )]
     AudioBlockOutOfRange {
         start_sector: u32,
         sector_count: u32,
         disc_sectors: u64,
     },
 
-    #[error("The disc's subheader index has an entry at sector {start_lba} \
-        that overlaps or comes before the one before it.")]
+    #[error(
+        "The disc's subheader index has an entry at sector {start_lba} \
+        that overlaps or comes before the one before it."
+    )]
     UnorderedSubheaders { start_lba: u32 },
 
-    #[error("The disc's subheader index has an entry of {count} sectors at \
-        sector {start_lba}, past the disc's {disc_sectors} sectors.")]
+    #[error(
+        "The disc's subheader index has an entry of {count} sectors at \
+        sector {start_lba}, past the disc's {disc_sectors} sectors."
+    )]
     SubheaderOutOfRange { start_lba: u32, count: u32, disc_sectors: u64 },
 
-    #[error("The disc's {table} has an entry of no sectors at sector \
-        {start}.")]
+    #[error(
+        "The disc's {table} has an entry of no sectors at sector \
+        {start}."
+    )]
     EmptyEntry { table: &'static str, start: u32 },
 
     #[error("Track {track} lists a time of {sectors} sectors, longer than \
@@ -68,15 +76,22 @@ pub enum ManifestError {
 ///   overlap and end inside the disc. Readers fill a table entry for each
 ///   sector a run covers, so overlapping runs could make opening a disc
 ///   fill the table once per run.
-pub(crate) fn check_manifest<H>(manifest: &DiscManifest<H>) -> Result<(), ManifestError> {
-    let disc_sectors = manifest.rle_sector_map.runs.iter()
+pub(crate) fn check_manifest<H>(
+    manifest: &DiscManifest<H>,
+) -> Result<(), ManifestError> {
+    let disc_sectors = manifest
+        .rle_sector_map
+        .runs
+        .iter()
         .fold(0_u64, |total, &(count, _)| total.saturating_add(count.into()));
     if disc_sectors > MAX_DISC_SECTORS {
         return Err(ManifestError::TooManySectors { sectors: disc_sectors });
     }
 
     if manifest.files.len() > MAX_DISC_FILES {
-        return Err(ManifestError::TooManyFiles { files: manifest.files.len() });
+        return Err(ManifestError::TooManyFiles {
+            files: manifest.files.len(),
+        });
     }
     if manifest.files.is_empty() {
         return Err(ManifestError::NoFiles);
@@ -90,10 +105,13 @@ pub(crate) fn check_manifest<H>(manifest: &DiscManifest<H>) -> Result<(), Manife
             });
         }
         if block.sector_count > MAX_AUDIO_BLOCK_SECTORS {
-            return Err(ManifestError::AudioBlockTooLong { sectors: block.sector_count });
+            return Err(ManifestError::AudioBlockTooLong {
+                sectors: block.sector_count,
+            });
         }
         // Both are u32, so the sum fits in a u64.
-        let block_end = u64::from(block.start_sector) + u64::from(block.sector_count);
+        let block_end =
+            u64::from(block.start_sector) + u64::from(block.sector_count);
         if block_end > disc_sectors {
             return Err(ManifestError::AudioBlockOutOfRange {
                 start_sector: block.start_sector,
@@ -108,19 +126,28 @@ pub(crate) fn check_manifest<H>(manifest: &DiscManifest<H>) -> Result<(), Manife
     for track in manifest.files.iter().flat_map(|file| &file.tracks) {
         let session = &track.session;
         let too_long = [
-            track.pregap, track.postgap, session.lead_in, session.pregap,
+            track.pregap,
+            track.postgap,
+            session.lead_in,
+            session.pregap,
             session.lead_out,
-        ].into_iter()
-            .chain(track.indices.iter().map(|index| index.sector))
-            .find(|&sectors| u64::from(sectors) > MAX_DISC_SECTORS);
+        ]
+        .into_iter()
+        .chain(track.indices.iter().map(|index| index.sector))
+        .find(|&sectors| u64::from(sectors) > MAX_DISC_SECTORS);
         if let Some(sectors) = too_long {
-            return Err(ManifestError::TimeTooLong { track: track.number, sectors });
+            return Err(ManifestError::TimeTooLong {
+                track: track.number,
+                sectors,
+            });
         }
     }
 
     let subheaders = &manifest.subheader_index;
     let overlap = subheaders.windows(2).find_map(|pair| match pair {
-        [entry, next] => entry.start_lba.checked_add(entry.count)
+        [entry, next] => entry
+            .start_lba
+            .checked_add(entry.count)
             .is_none_or(|end| end > next.start_lba)
             .then_some(next.start_lba),
         _ => None,
@@ -148,7 +175,6 @@ pub(crate) fn check_manifest<H>(manifest: &DiscManifest<H>) -> Result<(), Manife
     Ok(())
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,7 +187,9 @@ mod tests {
         DiscManifest {
             files: crate::lib_structs::one_file(100),
             lba_map: Vec::new(),
-            rle_sector_map: RleSectorMap { runs: vec![(100, SectorType::Mode1)] },
+            rle_sector_map: RleSectorMap {
+                runs: vec![(100, SectorType::Mode1)],
+            },
             audio_block_map: Vec::new(),
             data_stream_layout: Vec::new(),
             subheader_index: Vec::new(),
@@ -175,7 +203,10 @@ mod tests {
     #[test]
     fn a_disc_without_files_is_refused() {
         let manifest = DiscManifest { files: Vec::new(), ..manifest() };
-        assert!(matches!(check_manifest(&manifest), Err(ManifestError::NoFiles)));
+        assert!(matches!(
+            check_manifest(&manifest),
+            Err(ManifestError::NoFiles)
+        ));
     }
 
     #[test]
@@ -197,7 +228,8 @@ mod tests {
         let max = u32::try_from(MAX_DISC_SECTORS).unwrap();
 
         with(DiscTrack { postgap: max, ..track.clone() }).unwrap();
-        let session = TrackSession { lead_out: max + 1, ..TrackSession::default() };
+        let session =
+            TrackSession { lead_out: max + 1, ..TrackSession::default() };
         assert!(matches!(
             with(DiscTrack { session, ..track.clone() }),
             Err(ManifestError::TimeTooLong { track: 1, sectors }) if sectors == max + 1
@@ -211,7 +243,8 @@ mod tests {
 
     #[test]
     fn subheader_runs_out_of_order_empty_or_past_the_disc_are_refused() {
-        let entry = |start_lba, count| SubHeaderEntry { start_lba, count, data_id: 0 };
+        let entry =
+            |start_lba, count| SubHeaderEntry { start_lba, count, data_id: 0 };
         let mut manifest = manifest();
         manifest.subheader_index = vec![entry(0, 10), entry(10, 90)];
         check_manifest(&manifest).unwrap();
@@ -231,9 +264,14 @@ mod tests {
         manifest.subheader_index = vec![entry(0, 10), entry(10, 0)];
         assert!(matches!(
             check_manifest(&manifest),
-            Err(ManifestError::EmptyEntry { table: "subheader index", start: 10 })
+            Err(ManifestError::EmptyEntry {
+                table: "subheader index",
+                start: 10
+            })
         ));
-        for index in [vec![entry(0, 10), entry(10, 91)], vec![entry(u32::MAX, 2)]] {
+        for index in
+            [vec![entry(0, 10), entry(10, 91)], vec![entry(u32::MAX, 2)]]
+        {
             manifest.subheader_index = index;
             assert!(matches!(
                 check_manifest(&manifest),
@@ -253,7 +291,10 @@ mod tests {
         }];
         assert!(matches!(
             check_manifest(&manifest),
-            Err(ManifestError::EmptyEntry { table: "audio block map", start: 5 })
+            Err(ManifestError::EmptyEntry {
+                table: "audio block map",
+                start: 5
+            })
         ));
     }
 }

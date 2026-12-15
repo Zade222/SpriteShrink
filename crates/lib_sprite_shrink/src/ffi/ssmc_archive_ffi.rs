@@ -9,12 +9,12 @@ use std::{
 use crate::{
     ffi::ffi_status::{FfiError, SsStatus},
     lib_structs::{
-        HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, SSMC_UID,
-        FileHeader, ParsedSSMC, SSMCFormatData,
+        HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, SSMC_UID, FileHeader,
+        ParsedSSMC, SSMCFormatData,
     },
     parsing::{
-        CheckedManifest,
-        parse_file_header, parse_format_data, parse_ssmc_prefix
+        CheckedManifest, parse_file_header, parse_format_data,
+        parse_ssmc_prefix,
     },
 };
 
@@ -31,12 +31,14 @@ use crate::{
 // `Option` so a null pointer from C is a `None` to check, not undefined
 // behaviour; cbindgen writes it as a plain function pointer. It spells the
 // signature out, as cbindgen doesn't follow an alias inside `Option`.
-pub type SsmcReadFn = Option<unsafe extern "C" fn(
-    user_data: *mut c_void,
-    offset: u64,
-    buffer: *mut u8,
-    length: usize,
-) -> i32>;
+pub type SsmcReadFn = Option<
+    unsafe extern "C" fn(
+        user_data: *mut c_void,
+        offset: u64,
+        buffer: *mut u8,
+        length: usize,
+    ) -> i32,
+>;
 
 /// [`SsmcReadFn`] once checked not to be null.
 type ReadCallback = unsafe extern "C" fn(
@@ -70,7 +72,11 @@ unsafe impl Send for Source {}
 impl Source {
     /// The archive's bytes from `offset` to `offset + length`, as their own
     /// copy.
-    pub(crate) fn read(&self, offset: u64, length: usize) -> Result<Vec<u8>, FfiError> {
+    pub(crate) fn read(
+        &self,
+        offset: u64,
+        length: usize,
+    ) -> Result<Vec<u8>, FfiError> {
         let mut buffer = Vec::new();
         let bytes = self.read_into(offset, length, &mut buffer)?;
         // A memory source's bytes are borrowed; a callback's are in `buffer`.
@@ -100,8 +106,11 @@ impl Source {
                 // while one of its file readers lives
                 // (`ssmc_file_reader_open`'s contract).
                 let bytes = unsafe { slice::from_raw_parts(data, len) };
-                usize::try_from(offset).ok()
-                    .and_then(|start| bytes.get(start..start.checked_add(length)?))
+                usize::try_from(offset)
+                    .ok()
+                    .and_then(|start| {
+                        bytes.get(start..start.checked_add(length)?)
+                    })
                     .ok_or(FfiError::PastEnd { offset, length })
             }
             Self::Reader { read, user_data, size } => {
@@ -110,7 +119,8 @@ impl Source {
                 allocated for it. A Vec can't hold more than isize::MAX
                 bytes, which only a damaged length asks for, as no chunk
                 is stored that long.*/
-                let in_archive = u64::try_from(length).ok()
+                let in_archive = u64::try_from(length)
+                    .ok()
                     .and_then(|length| offset.checked_add(length))
                     .is_some_and(|end| end <= size);
                 if !in_archive || isize::try_from(length).is_err() {
@@ -164,7 +174,8 @@ impl fmt::Debug for SsmcArchive {
 impl SsmcArchive {
     /// Parses the metadata in `prefix`, which may run past it.
     fn open(prefix: &[u8], source: Source) -> Result<Self, SsStatus> {
-        let header = prefix.get(..FileHeader::HEADER_SIZE as usize)
+        let header = prefix
+            .get(..FileHeader::HEADER_SIZE as usize)
             .ok_or(SsStatus::InvalidArchive)?;
         let header = parse_file_header(header)?;
         let mut parsed = match header.hash_type {
@@ -181,7 +192,8 @@ impl SsmcArchive {
         /*`parse_ssmc_prefix` has checked every name with
         `check_entry_name`, which refuses control characters, so a nul byte
         can't get here.*/
-        let names = toc.into_iter()
+        let names = toc
+            .into_iter()
             .map(|entry| CString::new(entry.filename))
             .collect::<Result<_, _>>()
             .map_err(|_nul_byte| SsStatus::InvalidName)?;
@@ -196,8 +208,12 @@ impl SsmcArchive {
     /// The length in bytes of file `file`.
     pub(crate) fn file_size(&self, file: usize) -> Result<u64, SsStatus> {
         let size = match &self.parsed {
-            Parsed::U64(parsed) => parsed.manifests.get(file).map(CheckedManifest::size),
-            Parsed::U128(parsed) => parsed.manifests.get(file).map(CheckedManifest::size),
+            Parsed::U64(parsed) => {
+                parsed.manifests.get(file).map(CheckedManifest::size)
+            }
+            Parsed::U128(parsed) => {
+                parsed.manifests.get(file).map(CheckedManifest::size)
+            }
         };
         size.ok_or(SsStatus::FileOutOfRange)
     }
@@ -364,9 +380,13 @@ pub unsafe extern "C" fn ssmc_archive_open_reader(
 /// Reads the archive's metadata prefix through `source`: the header, then
 /// the format data it points to, then everything up to the end of the last
 /// metadata section.
-fn read_prefix(source: &Source, archive_size: u64) -> Result<Vec<u8>, SsStatus> {
+fn read_prefix(
+    source: &Source,
+    archive_size: u64,
+) -> Result<Vec<u8>, SsStatus> {
     let read = |offset: u64, length: u64| {
-        let end = offset.checked_add(length).ok_or(SsStatus::ArchiveTooLarge)?;
+        let end =
+            offset.checked_add(length).ok_or(SsStatus::ArchiveTooLarge)?;
         if end > archive_size {
             return Err(SsStatus::ArchiveTooLarge);
         }
@@ -497,7 +517,9 @@ pub unsafe extern "C" fn ssmc_file_name(
     // `out_name` null or valid for writing one pointer.
     unsafe {
         archive_value(archive, out_name, |archive| {
-            archive.names.get(file)
+            archive
+                .names
+                .get(file)
                 .map(|name| name.as_ptr())
                 .ok_or(SsStatus::FileOutOfRange)
         })
@@ -529,5 +551,7 @@ pub unsafe extern "C" fn ssmc_file_size(
 ) -> SsStatus {
     // SAFETY: the caller guarantees `archive` is null or a live handle and
     // `out_size` null or valid for writing one `u64`.
-    unsafe { archive_value(archive, out_size, |archive| archive.file_size(file)) }
+    unsafe {
+        archive_value(archive, out_size, |archive| archive.file_size(file))
+    }
 }

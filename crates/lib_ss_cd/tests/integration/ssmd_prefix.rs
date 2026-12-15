@@ -5,8 +5,7 @@
 use bitcode::{Encode, encode};
 use sprite_shrink::{
     ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_CHUNK_LEN,
-    ChunkLocation, CompressionResult, FileHeader,
-    parse_file_header,
+    ChunkLocation, CompressionResult, FileHeader, parse_file_header,
 };
 use sprite_shrink_cd::{
     MAX_AUDIO_BLOCK_SECTORS, MAX_DISC_FILES, MAX_DISC_SECTORS, SSMD_UID,
@@ -91,8 +90,15 @@ fn manifest<H: Copy>(data_hash: H, audio_hash: H) -> DiscManifest<H> {
             content_hash: audio_hash,
             sector_type: SectorType::Audio,
         }],
-        data_stream_layout: vec![DataChunkLayout { hash: data_hash, uncomp_len: 4096 }],
-        subheader_index: vec![SubHeaderEntry { start_lba: 0, count: 300, data_id: 0 }],
+        data_stream_layout: vec![DataChunkLayout {
+            hash: data_hash,
+            uncomp_len: 4096,
+        }],
+        subheader_index: vec![SubHeaderEntry {
+            start_lba: 0,
+            count: 300,
+            data_id: 0,
+        }],
         disc_exception_index: vec![(12, 0)],
         integrity_hash: 0x1234_5678,
     }
@@ -131,9 +137,10 @@ fn inputs_with_audio<H: Copy + Encode>(hashes: [H; 3]) -> Inputs<H> {
             enc_chunk_index_size: enc_chunk_index.len() as u64,
             enc_chunk_index,
         },
-        audio_block_index: vec![
-            (hashes[2], ChunkLocation { offset: 0, compressed_length: 3000 }),
-        ],
+        audio_block_index: vec![(
+            hashes[2],
+            ChunkLocation { offset: 0, compressed_length: 3000 },
+        )],
         exception_index: vec![0, 296],
         subheader_table: vec![
             [0, 0, 0x08, 0, 0, 0, 0x08, 0],
@@ -158,7 +165,8 @@ fn inputs_without_audio<H: Copy + Encode>(hashes: [H; 3]) -> Inputs<H> {
 fn read_layout(prefix: &[u8]) -> (FileHeader, SSMDFormatData) {
     let header = parse_file_header(&prefix[..36]).unwrap();
     let start = header.format_data_offset as usize;
-    let format_data = decode_ssmd_format_data(&prefix[start..start + 136]).unwrap();
+    let format_data =
+        decode_ssmd_format_data(&prefix[start..start + 136]).unwrap();
     (header, format_data)
 }
 
@@ -169,14 +177,19 @@ fn section(prefix: &[u8], offset: u64, length: u64) -> &[u8] {
 
 #[test]
 fn build_ssmd_prefix_length_equals_metadata_prefix_end() {
-    for inputs in [inputs_with_audio([1_u64, 2, 3]), inputs_without_audio([1_u64, 2, 3])] {
+    for inputs in
+        [inputs_with_audio([1_u64, 2, 3]), inputs_without_audio([1_u64, 2, 3])]
+    {
         let prefix =
             build_ssmd_prefix(&inputs.parts(HASH_TYPE_XXH3_64)).unwrap();
         let (header, format_data) = read_layout(&prefix);
 
         assert_eq!(prefix.len() as u64, format_data.metadata_prefix_end());
         // Readers load this far; the writer leaves no gap before the audio.
-        assert_eq!(format_data.metadata_end(&header).unwrap(), prefix.len() as u64);
+        assert_eq!(
+            format_data.metadata_end(&header).unwrap(),
+            prefix.len() as u64
+        );
         assert_eq!(
             format_data.data_offset,
             format_data.metadata_prefix_end() + inputs.audio_blob_size
@@ -242,20 +255,48 @@ fn assert_sections_at_recorded_offsets<H: Copy + Encode>(
             u64::from(header.enc_toc_length),
             encode(&inputs.toc),
         ),
-        ("disc manifest", fd.enc_disc_manifest.offset, fd.enc_disc_manifest.length,
-            encode(&inputs.disc_manifests)),
-        ("dictionary", fd.data_dictionary.offset, fd.data_dictionary.length,
-            inputs.comp.dictionary.clone()),
-        ("chunk index", fd.enc_chunk_index.offset, fd.enc_chunk_index.length,
-            inputs.comp.enc_chunk_index.clone()),
-        ("audio index", fd.enc_audio_index.offset, fd.enc_audio_index.length,
-            encode(&inputs.audio_block_index)),
-        ("exception index", fd.enc_excep_index.offset, fd.enc_excep_index.length,
-            encode(&inputs.exception_index)),
-        ("subheader table", fd.subheader_table.offset, fd.subheader_table.length,
-            inputs.subheader_table.as_flattened().to_vec()),
-        ("exception data", fd.exception_data.offset, fd.exception_data.length,
-            inputs.exception_blob.clone()),
+        (
+            "disc manifest",
+            fd.enc_disc_manifest.offset,
+            fd.enc_disc_manifest.length,
+            encode(&inputs.disc_manifests),
+        ),
+        (
+            "dictionary",
+            fd.data_dictionary.offset,
+            fd.data_dictionary.length,
+            inputs.comp.dictionary.clone(),
+        ),
+        (
+            "chunk index",
+            fd.enc_chunk_index.offset,
+            fd.enc_chunk_index.length,
+            inputs.comp.enc_chunk_index.clone(),
+        ),
+        (
+            "audio index",
+            fd.enc_audio_index.offset,
+            fd.enc_audio_index.length,
+            encode(&inputs.audio_block_index),
+        ),
+        (
+            "exception index",
+            fd.enc_excep_index.offset,
+            fd.enc_excep_index.length,
+            encode(&inputs.exception_index),
+        ),
+        (
+            "subheader table",
+            fd.subheader_table.offset,
+            fd.subheader_table.length,
+            inputs.subheader_table.as_flattened().to_vec(),
+        ),
+        (
+            "exception data",
+            fd.exception_data.offset,
+            fd.exception_data.length,
+            inputs.exception_blob.clone(),
+        ),
     ];
 
     for (name, offset, length, expected) in sections {
@@ -312,7 +353,8 @@ fn assert_parse_error(prefix: &[u8], context: &str) {
     assert!(
         matches!(
             result,
-            Err(SpriteShrinkCDError::Decode(_) | SpriteShrinkCDError::SpriteShrink(_))
+            Err(SpriteShrinkCDError::Decode(_)
+                | SpriteShrinkCDError::SpriteShrink(_))
         ),
         "{context}: {result:?}"
     );
@@ -398,7 +440,10 @@ fn a_disc_past_the_sector_cap_is_rejected_before_its_maps_are_built() {
         panic!("a disc of {} sectors was accepted", MAX_DISC_SECTORS + 1);
     };
     assert!(
-        e.to_string().contains(&format!("Disc 2: The disc lists {}", MAX_DISC_SECTORS + 1)),
+        e.to_string().contains(&format!(
+            "Disc 2: The disc lists {}",
+            MAX_DISC_SECTORS + 1
+        )),
         "{e}"
     );
 }
@@ -427,7 +472,8 @@ fn a_chunk_past_the_length_cap_is_rejected() {
 
     let e = parse_with_disc_2(|disc| {
         disc.data_stream_layout[0].uncomp_len = cap + 1;
-    }).unwrap_err();
+    })
+    .unwrap_err();
     assert!(
         e.to_string().contains(&format!("Disc 2 lists a chunk of {}", cap + 1)),
         "{e}"
@@ -448,7 +494,10 @@ fn a_disc_past_the_file_cap_is_rejected() {
 
     let e = parse_with_disc_2(with_files(MAX_DISC_FILES + 1)).unwrap_err();
     assert!(
-        e.to_string().contains(&format!("Disc 2: The disc lists {} files", MAX_DISC_FILES + 1)),
+        e.to_string().contains(&format!(
+            "Disc 2: The disc lists {} files",
+            MAX_DISC_FILES + 1
+        )),
         "{e}"
     );
 }
@@ -465,8 +514,8 @@ fn an_audio_block_past_the_sector_cap_is_rejected() {
     };
     parse_with_disc_2(with_block(MAX_AUDIO_BLOCK_SECTORS)).unwrap();
 
-    let e = parse_with_disc_2(with_block(MAX_AUDIO_BLOCK_SECTORS + 1))
-        .unwrap_err();
+    let e =
+        parse_with_disc_2(with_block(MAX_AUDIO_BLOCK_SECTORS + 1)).unwrap_err();
     assert!(
         e.to_string().contains(&format!(
             "Disc 2: The disc lists an audio block of {} sectors",
@@ -481,12 +530,16 @@ fn an_audio_block_past_the_end_of_the_disc_is_rejected() {
     // The sample block covers sectors 300 to 374 of a 375-sector disc.
     let e = parse_with_disc_2(|disc| disc.audio_block_map[0].sector_count = 76)
         .unwrap_err();
-    assert!(e.to_string().contains("Disc 2: The disc lists an audio block"), "{e}");
+    assert!(
+        e.to_string().contains("Disc 2: The disc lists an audio block"),
+        "{e}"
+    );
 
     // start_sector + sector_count doesn't fit in a u32.
     let e = parse_with_disc_2(|disc| {
         disc.audio_block_map[0].start_sector = u32::MAX;
-    }).unwrap_err();
+    })
+    .unwrap_err();
     assert!(e.to_string().contains("past the disc's 375 sectors"), "{e}");
 }
 
@@ -609,11 +662,11 @@ fn parse_ssmd_prefix_rejects_names_that_leave_the_folder() {
     for name in UNSAFE_NAMES {
         let mut inputs = inputs_with_audio([1_u64, 2, 3]);
         inputs.toc[1].filename = stand_in_for(name);
-        let prefix = build_ssmd_prefix(&inputs.parts(HASH_TYPE_XXH3_64))
-            .unwrap();
+        let prefix =
+            build_ssmd_prefix(&inputs.parts(HASH_TYPE_XXH3_64)).unwrap();
 
-        let err = parse_ssmd_prefix::<u64>(&with_name(&prefix, name))
-            .unwrap_err();
+        let err =
+            parse_ssmd_prefix::<u64>(&with_name(&prefix, name)).unwrap_err();
 
         assert!(
             err.to_string().contains(&format!("Entry name {name:?} can't")),
@@ -628,8 +681,8 @@ fn build_ssmd_prefix_rejects_names_readers_would_refuse() {
         let mut inputs = inputs_with_audio([1_u64, 2, 3]);
         inputs.toc[1].filename = name.to_string();
 
-        let err = build_ssmd_prefix(&inputs.parts(HASH_TYPE_XXH3_64))
-            .unwrap_err();
+        let err =
+            build_ssmd_prefix(&inputs.parts(HASH_TYPE_XXH3_64)).unwrap_err();
 
         assert!(
             err.to_string().contains(&format!("Entry name {name:?} can't")),

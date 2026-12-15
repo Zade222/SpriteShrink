@@ -14,13 +14,12 @@
 use std::{hint::black_box, path::PathBuf};
 
 use criterion::{
-    BenchmarkId, Criterion, Throughput,
-    criterion_group, criterion_main
+    BenchmarkId, Criterion, Throughput, criterion_group, criterion_main,
 };
 use sprite_shrink_cd::{
     CueSheet, ExceptionRegistry, SectorDataProvider, SectorType,
-    SubheaderRegistry,
-    analyze_and_map_disc, analyze_cue_sheets, rebuild_sector_simd,
+    SubheaderRegistry, analyze_and_map_disc, analyze_cue_sheets,
+    rebuild_sector_simd,
 };
 
 const SECTOR_COUNT: u32 = 1024;
@@ -43,8 +42,12 @@ impl XorShift {
 struct Sectors<'a>(&'a [[u8; 2352]]);
 
 impl SectorDataProvider for Sectors<'_> {
-    fn read_sector(&mut self, sector_index: u32) -> std::io::Result<[u8; 2352]> {
-        usize::try_from(sector_index).ok()
+    fn read_sector(
+        &mut self,
+        sector_index: u32,
+    ) -> std::io::Result<[u8; 2352]> {
+        usize::try_from(sector_index)
+            .ok()
             .and_then(|index| self.0.get(index))
             .copied()
             .ok_or_else(|| std::io::Error::other("no such sector"))
@@ -96,8 +99,16 @@ fn bench_analysis(c: &mut Criterion) {
     };
     let cases = [
         ("mode1", sectors(SectorType::Mode1, [0; 8]), &mode1),
-        ("mode2form1", sectors(SectorType::Mode2Form1, form1_subheader), &mode2),
-        ("mode2form2", sectors(SectorType::Mode2Form2, form2_subheader), &mode2),
+        (
+            "mode2form1",
+            sectors(SectorType::Mode2Form1, form1_subheader),
+            &mode2,
+        ),
+        (
+            "mode2form2",
+            sectors(SectorType::Mode2Form2, form2_subheader),
+            &mode2,
+        ),
         ("mode2form1_bad_edc", bad_edc, &mode2),
     ];
 

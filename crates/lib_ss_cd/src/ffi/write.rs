@@ -33,12 +33,14 @@ use crate::{
 // `Option` so a null pointer from C is a `None` to check, not undefined
 // behaviour; cbindgen writes it as a plain function pointer. It spells the
 // signature out, as cbindgen doesn't follow an alias inside `Option`.
-pub type SsmdWriteFn = Option<unsafe extern "C" fn(
-    user_data: *mut c_void,
-    file_index: usize,
-    data: *const u8,
-    length: usize,
-) -> i32>;
+pub type SsmdWriteFn = Option<
+    unsafe extern "C" fn(
+        user_data: *mut c_void,
+        file_index: usize,
+        data: *const u8,
+        length: usize,
+    ) -> i32,
+>;
 
 /// [`SsmdWriteFn`] once checked not to be null.
 type WriteCallback = unsafe extern "C" fn(
@@ -67,18 +69,25 @@ struct FileSplitter {
 }
 
 impl FileSplitter {
-    fn new(write: WriteCallback, user_data: *mut c_void, sizes: Vec<u64>) -> Self {
+    fn new(
+        write: WriteCallback,
+        user_data: *mut c_void,
+        sizes: Vec<u64>,
+    ) -> Self {
         let remaining = sizes.first().copied().unwrap_or(0);
         Self { write, user_data, sizes, file: 0, remaining, called: false }
     }
 
     fn call(&mut self, data: &[u8]) -> Result<(), FfiError> {
-        let data_ptr = if data.is_empty() { ptr::null() } else { data.as_ptr() };
+        let data_ptr =
+            if data.is_empty() { ptr::null() } else { data.as_ptr() };
         // SAFETY: `data_ptr` is null with length 0, or points to
         // `data.len()` readable bytes for the call. `ssmd_disc_write`'s
         // contract makes `write` safe to call with `user_data` on this
         // thread, the one that called it.
-        let code = unsafe { (self.write)(self.user_data, self.file, data_ptr, data.len()) };
+        let code = unsafe {
+            (self.write)(self.user_data, self.file, data_ptr, data.len())
+        };
         self.called = true;
         FfiError::check(code)
     }
@@ -90,7 +99,8 @@ impl FileSplitter {
             self.call(&[])?;
         }
         self.file += 1;
-        self.remaining = *self.sizes.get(self.file).ok_or(FfiError::PastLastFile)?;
+        self.remaining =
+            *self.sizes.get(self.file).ok_or(FfiError::PastLastFile)?;
         self.called = false;
         Ok(())
     }
@@ -118,7 +128,8 @@ impl Write for FileSplitter {
                 self.next_file().map_err(io::Error::other)?;
                 continue;
             }
-            let take = usize::try_from(self.remaining).map_or(rest.len(), |left| left.min(rest.len()));
+            let take = usize::try_from(self.remaining)
+                .map_or(rest.len(), |left| left.min(rest.len()));
             let (now, later) = rest.split_at(take);
             self.call(now).map_err(io::Error::other)?;
             self.remaining -= take as u64;
@@ -229,7 +240,8 @@ fn write_with<H: Hashable + Display>(
     splitter: FileSplitter,
     worker_count: usize,
 ) -> Result<(), SsStatus> {
-    let manifest = parsed.disc_manifests.get(disc).ok_or(SsStatus::DiscOutOfRange)?;
+    let manifest =
+        parsed.disc_manifests.get(disc).ok_or(SsStatus::DiscOutOfRange)?;
     let read_stored = |location: ChunkLocation| {
         source.read(location.offset, location.compressed_length as usize)
     };
@@ -247,8 +259,9 @@ fn write_with<H: Hashable + Display>(
         || false,
         |_| {},
     )?;
-    let splitter = writer.into_inner()
-        .map_err(|err| SsStatus::from(SpriteShrinkCDError::Io(err.into_error())))?;
+    let splitter = writer.into_inner().map_err(|err| {
+        SsStatus::from(SpriteShrinkCDError::Io(err.into_error()))
+    })?;
     splitter.finish()?;
     Ok(())
 }
@@ -292,7 +305,11 @@ mod tests {
         let mut result = Ok(());
         for piece in pieces {
             if let Err(err) = splitter.write_all(piece) {
-                result = Err(*err.into_inner().unwrap().downcast::<FfiError>().unwrap());
+                result = Err(*err
+                    .into_inner()
+                    .unwrap()
+                    .downcast::<FfiError>()
+                    .unwrap());
                 break;
             }
         }
@@ -307,15 +324,18 @@ mod tests {
         let (result, calls) = split(&[0, 3, 0, 0, 2, 0], &[b"ab", b"cde"]);
 
         result.unwrap();
-        assert_eq!(calls, vec![
-            (0, vec![]),
-            (1, b"ab".to_vec()),
-            (1, b"c".to_vec()),
-            (2, vec![]),
-            (3, vec![]),
-            (4, b"de".to_vec()),
-            (5, vec![]),
-        ]);
+        assert_eq!(
+            calls,
+            vec![
+                (0, vec![]),
+                (1, b"ab".to_vec()),
+                (1, b"c".to_vec()),
+                (2, vec![]),
+                (3, vec![]),
+                (4, b"de".to_vec()),
+                (5, vec![]),
+            ]
+        );
     }
 
     #[test]
@@ -324,6 +344,9 @@ mod tests {
         assert!(matches!(too_much, Err(FfiError::PastLastFile)));
 
         let (too_little, _) = split(&[2, 1], &[b"ab"]);
-        assert!(matches!(too_little, Err(FfiError::ShortOfLastFile { file: 1 })));
+        assert!(matches!(
+            too_little,
+            Err(FfiError::ShortOfLastFile { file: 1 })
+        ));
     }
 }

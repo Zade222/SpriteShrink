@@ -12,15 +12,17 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use bitcode::Encode;
 use serde::Serialize;
 use sprite_shrink::{
     ChunkOptions, ChunkStorage, CompressOptions, DictionaryTraining, HashType,
-    Hashable, InputFile, SpriteShrinkError,
-    chunk_files,
+    Hashable, InputFile, SpriteShrinkError, chunk_files,
 };
 use tracing::debug;
 
@@ -70,7 +72,7 @@ pub fn default_compression<H>(
     final_output_path: &Path,
     args: &Args,
     hash_type: HashType,
-    running: Arc<AtomicBool>
+    running: Arc<AtomicBool>,
 ) -> Result<(), CliError>
 where
     H: Hashable
@@ -79,7 +81,7 @@ where
         + Encode
         + Ord
         + Serialize
-        + for<'de> serde::Deserialize<'de>
+        + for<'de> serde::Deserialize<'de>,
 {
     debug!("Running default compression mode.");
 
@@ -97,14 +99,17 @@ where
     trial.*/
     let read = {
         let files = Arc::new(InputFiles::new(paths, InputFiles::OPEN_LIMIT));
-        move |input: usize, offset: u64, buf: &mut [u8]| files.read(input, offset, buf)
+        move |input: usize, offset: u64, buf: &mut [u8]| {
+            files.read(input, offset, buf)
+        }
     };
     let cancelled = move || !running.load(Ordering::SeqCst);
 
     let threads = args.threads.unwrap_or(0);
     let level = i32::from(args.compression_level);
 
-    let mut window_size = args.window.map_or(DEFAULT_WINDOW_SIZE, |size| size.as_u64());
+    let mut window_size =
+        args.window.map_or(DEFAULT_WINDOW_SIZE, |size| size.as_u64());
     let mut dictionary_size =
         args.dictionary.map_or(DEFAULT_DICTIONARY_SIZE, |size| size.as_u64());
     let training = DictionaryTraining::from(args.dictionary_training);
@@ -112,17 +117,25 @@ where
     let mut kept = None;
     if args.auto_tune && args.window.is_none() {
         let search = Search::default_window(DEFAULT_WINDOW_SIZE);
-        (window_size, kept) = super::tune_window(args, search, storage, |window_size| {
-            let options = ChunkOptions {
-                window_size,
-                worker_threads: threads,
-                storage: ChunkStorage::Source,
-            };
-            let trial = chunk_files::<H, _, _, _, _>(
-                inputs.clone(), read.clone(), cancelled.clone(), options, |_| {},
-            )?;
-            Ok((trial.test_compression(level, dictionary_size, threads)?, trial))
-        })?;
+        (window_size, kept) =
+            super::tune_window(args, search, storage, |window_size| {
+                let options = ChunkOptions {
+                    window_size,
+                    worker_threads: threads,
+                    storage: ChunkStorage::Source,
+                };
+                let trial = chunk_files::<H, _, _, _, _>(
+                    inputs.clone(),
+                    read.clone(),
+                    cancelled.clone(),
+                    options,
+                    |_| {},
+                )?;
+                Ok((
+                    trial.test_compression(level, dictionary_size, threads)?,
+                    trial,
+                ))
+            })?;
     }
 
     let chunked = if let Some(trial) = kept {
@@ -131,7 +144,7 @@ where
         let chunking_bar = byte_bar(
             shows_progress(args),
             input_data_size,
-            "Chunking files..."
+            "Chunking files...",
         );
         let chunked = chunk_files::<H, _, _, _, _>(
             inputs,
@@ -148,17 +161,16 @@ where
         dictionary_size = auto_tune_dict(
             args,
             Search::default_dictionary(DEFAULT_DICTIONARY_SIZE),
-            |dictionary_size| Ok(chunked.test_compression(level, dictionary_size, threads)?),
+            |dictionary_size| {
+                Ok(chunked.test_compression(level, dictionary_size, threads)?)
+            },
         )?;
     }
 
     debug!("All files processed. Verifying data...");
 
-    let verification_bar = byte_bar(
-        shows_progress(args),
-        input_data_size,
-        "Verifying files..."
-    );
+    let verification_bar =
+        byte_bar(shows_progress(args), input_data_size, "Verifying files...");
     chunked.verify(threads, |bytes| verification_bar.inc(bytes))?;
     verification_bar.finish_with_message("File verification passed!");
     debug!("File verification passed!");
@@ -191,7 +203,6 @@ where
     )
 }
 
-
 /// The inputs among `file_paths`, each with its entry name and size, and
 /// their paths in the same order. A file given twice, such as through its
 /// folder and on its own, is kept once.
@@ -206,10 +217,12 @@ fn unique_inputs(
     let mut inputs = Vec::with_capacity(file_paths.len());
     let mut names = HashSet::with_capacity(file_paths.len());
     for path in file_paths {
-        let name = entry_name(&path).ok_or_else(|| CliError::UnusableName(
-            path.display().to_string(),
-            "it has no file name".to_string(),
-        ))?;
+        let name = entry_name(&path).ok_or_else(|| {
+            CliError::UnusableName(
+                path.display().to_string(),
+                "it has no file name".to_string(),
+            )
+        })?;
         /*The input check refuses two different files with one name, so a
         name seen again is the same file given twice.*/
         if !names.insert(name.clone()) {

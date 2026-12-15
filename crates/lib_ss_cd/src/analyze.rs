@@ -1,14 +1,15 @@
 use std::{
-    array::TryFromSliceError, io, path::{Path, PathBuf}
+    array::TryFromSliceError,
+    io,
+    path::{Path, PathBuf},
 };
 
 use thiserror::Error;
 
 use crate::{
     lib_structs::{
-        MAX_DISC_SECTORS,
-        CueAnalysisResult, CueSheet, SectorAnalysis,
-        SectorType
+        MAX_DISC_SECTORS, CueAnalysisResult, CueSheet, SectorAnalysis,
+        SectorType,
     },
     lib_error_handling::SpriteShrinkCDError,
     compress::parse_cue_sheet,
@@ -30,11 +31,8 @@ pub enum AnalysisError {
     TooManySectors(u64),
 }
 
-pub const SYNC_PATTERN: [u8; 12] = [
-    0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00
-];
-
+pub const SYNC_PATTERN: [u8; 12] =
+    [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
 
 /// Gives the size of a disc's files, named as its CUE sheet names them, so
 /// the library doesn't read the file system itself.
@@ -45,10 +43,10 @@ pub trait FileSizeProvider {
     ///
     /// Whatever error the host has for a file it can't measure.
     fn get_file_size_bytes(
-        &self, filename: &str
+        &self,
+        filename: &str,
     ) -> Result<u64, std::io::Error>;
 }
-
 
 /// The Mode 2 subheader bit (submode, byte 18) that marks a Form 2 sector.
 const FORM2_BIT: u8 = 1 << 5;
@@ -84,34 +82,41 @@ pub fn analyze_data_sector(
     let (plain, exception) = match sector[15] {
         0 if sector.iter().all(|&byte| byte == 0) => {
             let zeroed = match sector_type {
-                SectorType::Mode2Form1 |
-                SectorType::Mode2Form2 |
-                SectorType::PregapMode2 => SectorType::ZeroedMode2Data,
+                SectorType::Mode2Form1
+                | SectorType::Mode2Form2
+                | SectorType::PregapMode2 => SectorType::ZeroedMode2Data,
                 _ => SectorType::ZeroedMode1Data,
             };
-            return SectorAnalysis { sector_type: zeroed, exception_data: None };
+            return SectorAnalysis {
+                sector_type: zeroed,
+                exception_data: None,
+            };
         }
-        1 if sector_type == SectorType::PregapMode1 =>
-            (SectorType::PregapMode1, SectorType::PregapMode1Exception),
+        1 if sector_type == SectorType::PregapMode1 => {
+            (SectorType::PregapMode1, SectorType::PregapMode1Exception)
+        }
         1 => (SectorType::Mode1, SectorType::Mode1Exception),
         // Form 2 sectors hold audio or video, Form 1 sectors data.
-        2 if sector[18] & FORM2_BIT != 0 =>
-            (SectorType::Mode2Form2, SectorType::Mode2Form2Exception),
-        2 if sector_type == SectorType::PregapMode2 =>
-            (SectorType::PregapMode2, SectorType::PregapMode2Exception),
+        2 if sector[18] & FORM2_BIT != 0 => {
+            (SectorType::Mode2Form2, SectorType::Mode2Form2Exception)
+        }
+        2 if sector_type == SectorType::PregapMode2 => {
+            (SectorType::PregapMode2, SectorType::PregapMode2Exception)
+        }
         2 => (SectorType::Mode2Form1, SectorType::Mode2Form1Exception),
-        _ if sector_type.is_pregap() =>
-            return as_exception(sector, SectorType::PregapMode1Exception),
+        _ if sector_type.is_pregap() => {
+            return as_exception(sector, SectorType::PregapMode1Exception);
+        }
         _ => return as_exception(sector, SectorType::Mode1Exception),
     };
 
-    if sector_num.is_some_and(|number| rebuilds_exactly(sector, plain, number)) {
+    if sector_num.is_some_and(|number| rebuilds_exactly(sector, plain, number))
+    {
         SectorAnalysis { sector_type: plain, exception_data: None }
     } else {
         as_exception(sector, exception)
     }
 }
-
 
 /// Whether rebuilding `sector` as a plain `sector_type` sector numbered
 /// `sector_num`, from the bytes the archive stores for it, gives it back.
@@ -120,12 +125,13 @@ fn rebuilds_exactly(
     sector_type: SectorType,
     sector_num: u32,
 ) -> bool {
-    let Some(user_data) = sector_type.user_data_range()
-        .and_then(|range| sector.get(range))
+    let Some(user_data) =
+        sector_type.user_data_range().and_then(|range| sector.get(range))
     else {
         return false;
     };
-    let Some(metadata) = sector.get(sector_type.metadata_range())
+    let Some(metadata) = sector
+        .get(sector_type.metadata_range())
         .and_then(|bytes| <&[u8; 8]>::try_from(bytes).ok())
     else {
         return false;
@@ -134,7 +140,6 @@ fn rebuilds_exactly(
     rebuild_sector_simd(user_data, metadata, sector_type, sector_num, None)
         .is_ok_and(|rebuilt| rebuilt == *sector)
 }
-
 
 /// `sector` as an exception of type `exception`: the bytes outside its
 /// user data and subheader or reserved bytes, in the order the rebuild
@@ -160,7 +165,6 @@ fn as_exception(sector: &[u8; 2352], exception: SectorType) -> SectorAnalysis {
     SectorAnalysis { sector_type: exception, exception_data: Some(kept) }
 }
 
-
 /// Parses each CUE sheet, named by its path, and totals the size of the
 /// files they list, from `size_resolver`, which gets each file's path
 /// inside its sheet's folder.
@@ -178,16 +182,16 @@ where
     F: Fn(&Path) -> Result<u64, io::Error>,
 {
     let mut total_data_size = 0u64;
-    let mut parsed_sheets: Vec<CueSheet> = Vec::with_capacity(
-        cue_sheets.len()
-    );
+    let mut parsed_sheets: Vec<CueSheet> = Vec::with_capacity(cue_sheets.len());
 
     for (cue_path, cue_content) in cue_sheets {
-        let (Some(stem), Some(cue_dir)) = (cue_path.file_stem(), cue_path.parent())
+        let (Some(stem), Some(cue_dir)) =
+            (cue_path.file_stem(), cue_path.parent())
         else {
             return Err(AnalysisError::NotACueFilePath(
-                cue_path.display().to_string()
-            ).into());
+                cue_path.display().to_string(),
+            )
+            .into());
         };
         let sheet = parse_cue_sheet(&stem.to_string_lossy(), cue_content)?;
 
@@ -208,12 +212,8 @@ where
         parsed_sheets.push(sheet);
     }
 
-    Ok(CueAnalysisResult {
-        total_data_size,
-        cue_sheets: parsed_sheets
-    })
+    Ok(CueAnalysisResult { total_data_size, cue_sheets: parsed_sheets })
 }
-
 
 /// The number of sectors in each of `cue_sheet`'s files, sized by
 /// `provider`, in the sheet's order.
@@ -228,10 +228,12 @@ pub fn resolve_file_sector_counts(
     cue_sheet: &CueSheet,
     provider: &impl FileSizeProvider,
 ) -> Result<Vec<u32>, SpriteShrinkCDError> {
-    let sizes = cue_sheet.files
+    let sizes = cue_sheet
+        .files
         .iter()
         .map(|file| {
-            provider.get_file_size_bytes(&file.name)
+            provider
+                .get_file_size_bytes(&file.name)
                 .map(|size| (file.name.as_str(), size))
                 .map_err(|e| AnalysisError::FileSizeError(file.name.clone(), e))
         })
@@ -319,11 +321,16 @@ mod tests {
     #[test]
     fn a_path_naming_no_file_is_refused() {
         let cue = "FILE \"disc.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n";
-        let result = analyze_cue_sheets(&[(PathBuf::from("/"), cue.to_string())], |_| Ok(0));
+        let result = analyze_cue_sheets(
+            &[(PathBuf::from("/"), cue.to_string())],
+            |_| Ok(0),
+        );
         assert!(
             matches!(
                 result,
-                Err(SpriteShrinkCDError::Analysis(AnalysisError::NotACueFilePath(_)))
+                Err(SpriteShrinkCDError::Analysis(
+                    AnalysisError::NotACueFilePath(_)
+                ))
             ),
             "{result:?}"
         );

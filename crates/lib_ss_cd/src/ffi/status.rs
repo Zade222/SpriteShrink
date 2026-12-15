@@ -11,12 +11,9 @@ use sprite_shrink::{
 use thiserror::Error;
 
 use crate::{
-    analyze::AnalysisError,
-    compress::CompressError,
-    lib_error_handling::SpriteShrinkCDError,
-    mapper::MapperError,
-    reconstruction::ReconstructionError,
-    util::UtilError,
+    analyze::AnalysisError, compress::CompressError,
+    lib_error_handling::SpriteShrinkCDError, mapper::MapperError,
+    reconstruction::ReconstructionError, util::UtilError,
 };
 
 /// Errors from the C layer's own code, carried through the library's
@@ -29,8 +26,10 @@ pub(crate) enum FfiError {
     #[error("a host callback returned error code {0}")]
     Callback(i32),
 
-    #[error("the {length} bytes stored at offset {offset} run past the end \
-        of the archive")]
+    #[error(
+        "the {length} bytes stored at offset {offset} run past the end \
+        of the archive"
+    )]
     PastEnd { offset: u64, length: usize },
 
     #[error("the disc's data runs past the end of its last file")]
@@ -113,13 +112,18 @@ impl From<CompressError> for SsStatus {
         match err {
             CompressError::InvalidWindowSize(_) => SsStatus::InvalidWindowSize,
             CompressError::InvalidDictionarySize(_)
-            | CompressError::FileCountMismatch { .. } => SsStatus::InvalidArgument,
+            | CompressError::FileCountMismatch { .. } => {
+                SsStatus::InvalidArgument
+            }
             CompressError::DuplicateDiscName(_)
             | CompressError::UnusableFileNames { .. } => SsStatus::InvalidName,
             CompressError::InputChanged(_)
-            | CompressError::DiscDoesNotRebuild { .. } => SsStatus::VerificationFailed,
-            CompressError::WorkerPanicked
-            | CompressError::Internal(_) => SsStatus::InternalError,
+            | CompressError::DiscDoesNotRebuild { .. } => {
+                SsStatus::VerificationFailed
+            }
+            CompressError::WorkerPanicked | CompressError::Internal(_) => {
+                SsStatus::InternalError
+            }
         }
     }
 }
@@ -131,13 +135,15 @@ impl From<CompressError> for SsStatus {
 impl From<MapperError> for SsStatus {
     fn from(err: MapperError) -> Self {
         match err {
-            MapperError::MissingIndex01(_)
-            | MapperError::EmptyCueSheet => SsStatus::InvalidCueSheet,
+            MapperError::MissingIndex01(_) | MapperError::EmptyCueSheet => {
+                SsStatus::InvalidCueSheet
+            }
             MapperError::FileCountMismatch(..) => SsStatus::InvalidArgument,
             /*The discs hold more different subheaders or exceptions than
             the format can number.*/
-            MapperError::TooManyExceptions
-            | MapperError::TooManySubheaders => SsStatus::ArchiveTooLarge,
+            MapperError::TooManyExceptions | MapperError::TooManySubheaders => {
+                SsStatus::ArchiveTooLarge
+            }
             MapperError::UnregisteredException(_)
             | MapperError::UnregisteredSubheader(_) => SsStatus::InternalError,
         }
@@ -209,11 +215,14 @@ mod tests {
 
     #[test]
     fn errors_reach_c_as_their_status_however_they_are_wrapped() {
-        let boxed = |e: SpriteShrinkError| SpriteShrinkCDError::External(Box::new(e));
+        let boxed =
+            |e: SpriteShrinkError| SpriteShrinkCDError::External(Box::new(e));
         let host = |e: FfiError| SpriteShrinkCDError::External(Box::new(e));
-        let written = |e: FfiError| SpriteShrinkCDError::Io(io::Error::other(e));
+        let written =
+            |e: FfiError| SpriteShrinkCDError::Io(io::Error::other(e));
         // zstd's error for a damaged chunk.
-        let damaged = || decompress_chunk(b"not a zstd frame", &[], 16).unwrap_err();
+        let damaged =
+            || decompress_chunk(b"not a zstd frame", &[], 16).unwrap_err();
         assert_statuses(vec![
             (
                 DecodeError::InvalidFormatData(String::new()).into(),
@@ -234,24 +243,35 @@ mod tests {
             // Boxed as `write_disc` does, and wrapped as a sector read does.
             (boxed(damaged()), SsStatus::DamagedData),
             (damaged().into(), SsStatus::DamagedData),
-            (ReconstructionError::UnorderedIndex("LBA map").into(), SsStatus::DamagedData),
+            (
+                ReconstructionError::UnorderedIndex("LBA map").into(),
+                SsStatus::DamagedData,
+            ),
             (
                 ReconstructionError::DataLengthMismatch {
                     sector_type: String::new(),
                     expected: 2,
                     actual: 1,
-                }.into(),
+                }
+                .into(),
                 SsStatus::DamagedData,
             ),
             (
                 ReconstructionError::Manifest(
-                    crate::manifest_check::ManifestError::TooManyFiles { files: 100 }
-                ).into(),
+                    crate::manifest_check::ManifestError::TooManyFiles {
+                        files: 100,
+                    },
+                )
+                .into(),
                 SsStatus::DamagedData,
             ),
             (
-                ReconstructionError::SectorOutOfRange { first: 5, count: 1, total_sectors: 5 }
-                    .into(),
+                ReconstructionError::SectorOutOfRange {
+                    first: 5,
+                    count: 1,
+                    total_sectors: 5,
+                }
+                .into(),
                 SsStatus::ReadOutOfRange,
             ),
             (host(FfiError::Cancelled), SsStatus::Cancelled),
@@ -267,7 +287,8 @@ mod tests {
                 ReconstructionError::HashMismatchError {
                     orig_hash: String::new(),
                     calc_hash: String::new(),
-                }.into(),
+                }
+                .into(),
                 SsStatus::DamagedData,
             ),
             (
@@ -280,15 +301,24 @@ mod tests {
     #[test]
     fn compression_errors_reach_c_as_their_status() {
         assert_statuses(vec![
-            (CompressError::InputChanged(String::new()).into(), SsStatus::VerificationFailed),
-            (CompressError::DuplicateDiscName(String::new()).into(), SsStatus::InvalidName),
+            (
+                CompressError::InputChanged(String::new()).into(),
+                SsStatus::VerificationFailed,
+            ),
+            (
+                CompressError::DuplicateDiscName(String::new()).into(),
+                SsStatus::InvalidName,
+            ),
             (
                 crate::parse_cue_sheet("disc", "TRACK 01 AUDIO\n").unwrap_err(),
                 SsStatus::InvalidCueSheet,
             ),
             (MapperError::MissingIndex01(1).into(), SsStatus::InvalidCueSheet),
             (MapperError::TooManySubheaders.into(), SsStatus::ArchiveTooLarge),
-            (AnalysisError::MalformedBin(String::new()).into(), SsStatus::InvalidArgument),
+            (
+                AnalysisError::MalformedBin(String::new()).into(),
+                SsStatus::InvalidArgument,
+            ),
         ]);
     }
 
@@ -297,7 +327,9 @@ mod tests {
         FfiError::check(0).unwrap();
         assert!(matches!(FfiError::check(-2), Err(FfiError::Cancelled)));
         for code in [-1, 1, 42, i32::MIN] {
-            assert!(matches!(FfiError::check(code), Err(FfiError::Callback(c)) if c == code));
+            assert!(
+                matches!(FfiError::check(code), Err(FfiError::Callback(c)) if c == code)
+            );
         }
     }
 }

@@ -24,7 +24,7 @@ macro_rules! cue_line {
 
 mod analyze;
 pub use analyze::{
-    FileSizeProvider, analyze_cue_sheets, resolve_file_sector_counts
+    FileSizeProvider, analyze_cue_sheets, resolve_file_sector_counts,
 };
 /// Only for fuzz targets, which `cargo fuzz` builds with `--cfg fuzzing`.
 #[cfg(fuzzing)]
@@ -32,22 +32,18 @@ pub use analyze::analyze_data_sector;
 
 mod compress;
 pub use compress::{
-    AnalysedDiscs, ChunkedDiscs, DiscInput, DiscProgress,
-    SplitBinsProblem, SsmdProgress,
-    analyse_discs, chunk_discs, parse_cue_sheet, split_bins_problem
+    AnalysedDiscs, ChunkedDiscs, DiscInput, DiscProgress, SplitBinsProblem,
+    SsmdProgress, analyse_discs, chunk_discs, parse_cue_sheet,
+    split_bins_problem,
 };
 
 mod cue_gen;
-pub use cue_gen::{
-    generate_cue_string, generate_split_cue_string
-};
+pub use cue_gen::{generate_cue_string, generate_split_cue_string};
 
 mod cue_parser;
 
 mod decode;
-pub use decode::{
-    decode_ssmd_format_data, parse_ssmd_prefix, parse_ssmd_toc
-};
+pub use decode::{decode_ssmd_format_data, parse_ssmd_prefix, parse_ssmd_toc};
 
 mod manifest_check;
 
@@ -59,14 +55,10 @@ mod ecc;
 pub mod ffi;
 
 mod encode;
-pub use encode::{
-    SSMDPrefix, build_ssmd_prefix
-};
+pub use encode::{SSMDPrefix, build_ssmd_prefix};
 
 mod flac;
-pub use flac::{
-    compress_audio_block, decompress_flac_block
-};
+pub use flac::{compress_audio_block, decompress_flac_block};
 
 mod lib_error_handling;
 pub use lib_error_handling::SpriteShrinkCDError;
@@ -74,30 +66,26 @@ pub use lib_error_handling::SpriteShrinkCDError;
 mod lib_structs;
 pub use lib_structs::{
     MAX_AUDIO_BLOCK_SECTORS, MAX_DISC_FILES, MAX_DISC_SECTORS, NO_COLLECTION,
-    SSMD_UID,
-    CueSheet, ContentBlock, DataChunkLayout, DiscArea, DiscFile, DiscIndex,
-    DiscManifest, DiscTrack, TrackSession, TrackType,
-    ExceptionInfo, ExceptionRegistry, ExceptionTable, ExceptionType,
-    ParsedSSMD, RleSectorMap, SectorMap, SectorType,
-    SSMDFormatData, SSMDIndices, SSMDSectionLengths, SSMDTocEntry,
-    SubHeaderEntry, SubheaderRegistry, SubheaderTable
+    SSMD_UID, CueSheet, ContentBlock, DataChunkLayout, DiscArea, DiscFile,
+    DiscIndex, DiscManifest, DiscTrack, TrackSession, TrackType, ExceptionInfo,
+    ExceptionRegistry, ExceptionTable, ExceptionType, ParsedSSMD, RleSectorMap,
+    SectorMap, SectorType, SSMDFormatData, SSMDIndices, SSMDSectionLengths,
+    SSMDTocEntry, SubHeaderEntry, SubheaderRegistry, SubheaderTable,
 };
 
 mod mapper;
 pub use mapper::{
-    SectorDataProvider, analyze_and_map_disc, disc_files, rle_encode_map
+    SectorDataProvider, analyze_and_map_disc, disc_files, rle_encode_map,
 };
 
 mod reconstruction;
 pub use reconstruction::{
     expand_exception_index, expand_sector_map, expand_subheader_map,
     rebuild_sector_bitwise, rebuild_sector_simd, verify_disc_integrity,
-    write_disc
+    write_disc,
 };
 
 mod stream;
-pub use stream::{
-    SectorRegionStream, UserDataStream
-};
+pub use stream::{SectorRegionStream, UserDataStream};
 
 mod util;

@@ -1,15 +1,11 @@
-use std::{
-    borrow::Cow,
-    io,
-};
+use std::{borrow::Cow, io};
 
 use crate::lib_error_handling::SpriteShrinkCDError;
 
 use crate::lib_structs::{
-    CueFile, CueSheet, DiscFile, DiscIndex, DiscTrack,
-    ExceptionRegistry, ExceptionType, MsfTime,
-    RleSectorMap, SectorMap, SectorMapResult, SectorType,
-    SubHeaderEntry, SubheaderRegistry, Track, TrackType
+    CueFile, CueSheet, DiscFile, DiscIndex, DiscTrack, ExceptionRegistry,
+    ExceptionType, MsfTime, RleSectorMap, SectorMap, SectorMapResult,
+    SectorType, SubHeaderEntry, SubheaderRegistry, Track, TrackType,
 };
 
 use crate::analyze::analyze_data_sector;
@@ -22,11 +18,15 @@ pub enum MapperError {
     MissingIndex01(u8),
     #[error("The CUE sheet is empty and contains no files to map.")]
     EmptyCueSheet,
-    #[error("The number of file lengths provided ({0}) does not match the number of files in the CUE sheet ({1}).")]
+    #[error(
+        "The number of file lengths provided ({0}) does not match the number of files in the CUE sheet ({1})."
+    )]
     FileCountMismatch(usize, usize),
     #[error("More different exceptions were found than a u32 ID can number.")]
     TooManyExceptions,
-    #[error("More than 65,536 different subheaders were found, more than a u16 ID can number.")]
+    #[error(
+        "More than 65,536 different subheaders were found, more than a u16 ID can number."
+    )]
     TooManySubheaders,
     #[error("A disc refers to exception {0}, which was never registered.")]
     UnregisteredException(u32),
@@ -44,7 +44,6 @@ pub trait SectorDataProvider {
     /// Whatever error the host has for a sector it can't read.
     fn read_sector(&mut self, sector_index: u32) -> io::Result<[u8; 2352]>;
 }
-
 
 /// Reads every sector of a disc from `provider`, works out its type, and
 /// returns the sector map, the exception and subheader indexes (registering
@@ -65,28 +64,31 @@ pub fn analyze_and_map_disc(
     file_sec_count: &[u32],
     provider: &mut impl SectorDataProvider,
     subheader_registry: &SubheaderRegistry,
-    exception_registry: &ExceptionRegistry
+    exception_registry: &ExceptionRegistry,
 ) -> Result<SectorMapResult, SpriteShrinkCDError> {
     /*Checked here, not only when the files are joined below: with one file,
     a wrong count would be read as that file's length.*/
     if file_sec_count.len() != cue_sheet.files.len() {
         return Err(MapperError::FileCountMismatch(
-            file_sec_count.len(), cue_sheet.files.len()
-        ).into());
+            file_sec_count.len(),
+            cue_sheet.files.len(),
+        )
+        .into());
     }
 
     let normalized_sheet = if cue_sheet.files.len() > 1 {
         Cow::Owned(normalize_cue_sheet(
             cue_sheet,
             file_sec_count,
-            &cue_sheet.source_filename
+            &cue_sheet.source_filename,
         ))
     } else {
         Cow::Borrowed(cue_sheet)
     };
 
     let total_sectors = file_sec_count.iter().sum::<u32>();
-    let tracks = &normalized_sheet.files
+    let tracks = &normalized_sheet
+        .files
         .first()
         .ok_or(MapperError::EmptyCueSheet)?
         .tracks;
@@ -102,8 +104,10 @@ pub fn analyze_and_map_disc(
         let sector_data = provider.read_sector(i)?;
         if matches!(
             *sector_type,
-            SectorType::Mode1 | SectorType::Mode2Form1 |
-            SectorType::PregapMode1 | SectorType::PregapMode2
+            SectorType::Mode1
+                | SectorType::Mode2Form1
+                | SectorType::PregapMode1
+                | SectorType::PregapMode2
         ) {
             /*Extraction gives each sector the number its index plus the
             LBA map's offset there. A header that holds a number at or past
@@ -139,12 +143,16 @@ pub fn analyze_and_map_disc(
 
             if let Some(data) = analysis_result.exception_data {
                 let excep_type = match analysis_result.sector_type {
-                    SectorType::Mode1Exception |
-                    SectorType::PregapMode1Exception => ExceptionType::Mode1,
-                    SectorType::Mode2Form1Exception |
-                    SectorType::PregapMode2Exception => ExceptionType::Mode2Form1,
-                    SectorType::Mode2Form2Exception => ExceptionType::Mode2Form2,
-                    _ => ExceptionType::None
+                    SectorType::Mode1Exception
+                    | SectorType::PregapMode1Exception => ExceptionType::Mode1,
+                    SectorType::Mode2Form1Exception
+                    | SectorType::PregapMode2Exception => {
+                        ExceptionType::Mode2Form1
+                    }
+                    SectorType::Mode2Form2Exception => {
+                        ExceptionType::Mode2Form2
+                    }
+                    _ => ExceptionType::None,
                 };
 
                 if excep_type != ExceptionType::None {
@@ -161,14 +169,13 @@ pub fn analyze_and_map_disc(
         }
     }
 
-    Ok(SectorMapResult{
+    Ok(SectorMapResult {
         sector_map: SectorMap { sectors },
         exception_index: excep_index,
         subheader_index: subheaders.finish(),
-        lba_map
+        lba_map,
     })
 }
-
 
 /// Each sector's type as its track gives it, before any sector is read:
 /// pregap from the track's start (INDEX 00, or INDEX 01 without one) to
@@ -208,7 +215,7 @@ fn coarse_sector_types(
         let coarse_type = match track.track_type {
             TrackType::Audio => SectorType::Audio,
             TrackType::Mode1_2352 => SectorType::Mode1,
-            TrackType::Mode2_2352 => SectorType::Mode2Form1
+            TrackType::Mode2_2352 => SectorType::Mode2Form1,
         };
 
         for i in content_start..next_track_start {
@@ -219,7 +226,6 @@ fn coarse_sector_types(
     }
     Ok(sectors)
 }
-
 
 /// Builds a disc's subheader index: runs of consecutive sectors that have
 /// the same subheader.
@@ -257,9 +263,9 @@ impl SubheaderRuns {
     }
 }
 
-
 fn get_track_content_start(track: &Track) -> Result<u32, MapperError> {
-    track.indices
+    track
+        .indices
         .iter()
         .find(|i| i.number == 1)
         .map(|i| (i.position).to_total_frames())
@@ -267,18 +273,21 @@ fn get_track_content_start(track: &Track) -> Result<u32, MapperError> {
 }
 
 fn get_track_start_sector(track: &Track) -> Result<u32, MapperError> {
-    let index_01 = track.indices.iter()
+    let index_01 = track
+        .indices
+        .iter()
         .find(|i| i.number == 1)
         .map(|i| i.position.to_total_frames())
         .ok_or(MapperError::MissingIndex01(track.number))?;
 
-    let index_00 = track.indices.iter()
+    let index_00 = track
+        .indices
+        .iter()
         .find(|i| i.number == 0)
         .map(|i| i.position.to_total_frames());
 
     Ok(index_00.unwrap_or(index_01))
 }
-
 
 /// Lists a disc's files, tracks and indices for its manifest, so the CUE
 /// sheet can be written back on extraction.
@@ -304,20 +313,27 @@ pub fn disc_files(
     if file_sec_count.len() != cue_sheet.files.len() {
         return Err(MapperError::FileCountMismatch(
             file_sec_count.len(),
-            cue_sheet.files.len()
-        ).into());
+            cue_sheet.files.len(),
+        )
+        .into());
     }
 
-    Ok(cue_sheet.files.iter()
+    Ok(cue_sheet
+        .files
+        .iter()
         .zip(file_sec_count)
         .map(|(file, &sector_count)| DiscFile {
             name: file.name.clone(),
             sector_count,
-            tracks: file.tracks.iter()
+            tracks: file
+                .tracks
+                .iter()
                 .map(|track| DiscTrack {
                     number: track.number,
                     track_type: track.track_type,
-                    indices: track.indices.iter()
+                    indices: track
+                        .indices
+                        .iter()
                         .map(|index| DiscIndex {
                             number: index.number,
                             sector: index.position.to_total_frames(),
@@ -332,7 +348,6 @@ pub fn disc_files(
         })
         .collect())
 }
-
 
 fn normalize_cue_sheet(
     source_sheet: &CueSheet,
@@ -354,7 +369,8 @@ fn normalize_cue_sheet(
                 let absolute_sectors = offset + relative_sectors;
 
                 let mut new_index = index.clone();
-                new_index.position = MsfTime::from_total_frames(absolute_sectors);
+                new_index.position =
+                    MsfTime::from_total_frames(absolute_sectors);
                 new_track.indices.push(new_index);
             }
             normalized_tracks.push(new_track);
@@ -411,12 +427,11 @@ fn header_number(sector: &[u8; 2352]) -> Option<u32> {
     Some((minute * 60 + second) * 75 + frame)
 }
 
-pub(crate) const fn from_bcd (bcd: u8) -> u8 {
+pub(crate) const fn from_bcd(bcd: u8) -> u8 {
     let tens = (bcd >> 4) * 10;
     let ones = bcd & 0x0F;
     tens + ones
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -452,7 +467,8 @@ mod tests {
         proptest::collection::vec(
             (proptest::sample::select(ALL_SECTOR_TYPES.to_vec()), 1..40_usize),
             0..20,
-        ).prop_map(|runs| {
+        )
+        .prop_map(|runs| {
             runs.into_iter()
                 .flat_map(|(sector_type, count)| repeat_n(sector_type, count))
                 .collect()
@@ -481,7 +497,9 @@ mod tests {
     fn a_map_without_repeats_encodes_as_runs_of_one() {
         let rle = encode(&ALL_SECTOR_TYPES);
         assert_eq!(rle.runs.len(), ALL_SECTOR_TYPES.len());
-        for (&(count, sector_type), expected) in rle.runs.iter().zip(ALL_SECTOR_TYPES) {
+        for (&(count, sector_type), expected) in
+            rle.runs.iter().zip(ALL_SECTOR_TYPES)
+        {
             assert_eq!((count, sector_type), (1, expected));
         }
     }
@@ -497,7 +515,11 @@ mod tests {
         for (sector, id) in [(0, 1), (1, 1), (3, 1), (4, 2)] {
             runs.add(sector, id);
         }
-        let run = |start_lba, count, data_id| SubHeaderEntry { start_lba, count, data_id };
+        let run = |start_lba, count, data_id| SubHeaderEntry {
+            start_lba,
+            count,
+            data_id,
+        };
         assert_eq!(runs.finish(), [run(0, 2, 1), run(3, 1, 1), run(4, 1, 2)]);
     }
 }

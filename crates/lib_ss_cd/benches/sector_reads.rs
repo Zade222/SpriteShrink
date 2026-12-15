@@ -34,10 +34,12 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use criterion::{
+    BenchmarkId, Criterion, Throughput, criterion_group, criterion_main,
+};
 use sprite_shrink::{
-    ChunkLocation, ChunkMap, FileHeader, HASH_TYPE_XXH3_128, HASH_TYPE_XXH3_64, Hashable,
-    parse_file_header,
+    ChunkLocation, ChunkMap, FileHeader, HASH_TYPE_XXH3_128, HASH_TYPE_XXH3_64,
+    Hashable, parse_file_header,
 };
 use sprite_shrink_cd::{
     ContentBlock, DataChunkLayout, DiscManifest, DiscReconstructor,
@@ -92,7 +94,12 @@ unsafe impl GlobalAlloc for Counting {
         LIVE_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
     }
 
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+    unsafe fn realloc(
+        &self,
+        ptr: *mut u8,
+        layout: Layout,
+        new_size: usize,
+    ) -> *mut u8 {
         // SAFETY: the caller guarantees `ptr` came from this allocator,
         // which got it from `System`, with `layout`, and that `new_size` is
         // valid for `layout`'s alignment.
@@ -187,12 +194,22 @@ impl<H: Hashable + Display + Copy + Eq> Disc<H> {
     /// Opens a reader of the disc, reading stored data from `stored`.
     fn reader(
         &self,
-    ) -> DiscReconstructor<'_, H, impl Fn(ChunkLocation) -> io::Result<Vec<u8>> + '_, io::Error>
-    {
+    ) -> DiscReconstructor<
+        '_,
+        H,
+        impl Fn(ChunkLocation) -> io::Result<Vec<u8>> + '_,
+        io::Error,
+    > {
         let read_stored = |location: ChunkLocation| {
-            usize::try_from(location.offset).ok()
+            usize::try_from(location.offset)
+                .ok()
                 .and_then(|start| {
-                    self.stored.get(start..start.checked_add(location.compressed_length as usize)?)
+                    self.stored.get(
+                        start
+                            ..start.checked_add(
+                                location.compressed_length as usize,
+                            )?,
+                    )
                 })
                 .map(<[u8]>::to_vec)
                 .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))
@@ -212,7 +229,8 @@ impl<H: Hashable + Display + Copy + Eq> Disc<H> {
 fn store(stored: &mut Vec<u8>, compressed: &[u8]) -> ChunkLocation {
     let location = ChunkLocation {
         offset: stored.len() as u64,
-        compressed_length: u32::try_from(compressed.len()).expect("a chunk is small"),
+        compressed_length: u32::try_from(compressed.len())
+            .expect("a chunk is small"),
     };
     stored.extend_from_slice(compressed);
     location
@@ -240,7 +258,11 @@ fn generated_disc() -> Disc<u64> {
     let subheaders = SubheaderRegistry::default();
     let exceptions = ExceptionRegistry::default();
     let mut mapped = analyze_and_map_disc(
-        &sheet, &sector_counts, &mut Generated, &subheaders, &exceptions,
+        &sheet,
+        &sector_counts,
+        &mut Generated,
+        &subheaders,
+        &exceptions,
     )
     .expect("the disc maps");
     let subheader_table = subheaders.sorted_table().expect("few subheaders");
@@ -255,7 +277,10 @@ fn generated_disc() -> Disc<u64> {
     let mut push_chunk = |stored: &mut Vec<u8>, chunk: &[u8]| {
         let hash = u64::from_bytes_with_seed(chunk);
         chunk_index.entry(hash).or_insert_with(|| {
-            store(stored, &zstd::bulk::compress(chunk, 3).expect("zstd compresses"))
+            store(
+                stored,
+                &zstd::bulk::compress(chunk, 3).expect("zstd compresses"),
+            )
         });
         data_stream_layout.push(DataChunkLayout {
             hash,
@@ -277,10 +302,14 @@ fn generated_disc() -> Disc<u64> {
     let mut audio_block_map = Vec::new();
     for start in (DATA_SECTORS..total).step_by(AUDIO_BLOCK_SECTORS as usize) {
         let sector_count = AUDIO_BLOCK_SECTORS.min(total - start);
-        let block: Vec<u8> = (start..start + sector_count).flat_map(audio).collect();
+        let block: Vec<u8> =
+            (start..start + sector_count).flat_map(audio).collect();
         let hash = u64::from_bytes_with_seed(&block);
         audio_block_index.entry(hash).or_insert_with(|| {
-            store(&mut stored, &compress_audio_block(&block, false).expect("FLAC encodes"))
+            store(
+                &mut stored,
+                &compress_audio_block(&block, false).expect("FLAC encodes"),
+            )
         });
         audio_block_map.push(ContentBlock {
             start_sector: start,
@@ -319,8 +348,12 @@ fn archived_disc<H>(bytes: Vec<u8>, disc: usize) -> Disc<H>
 where
     for<'de> H: Eq + Hash + bitcode::Decode<'de>,
 {
-    let mut parsed = parse_ssmd_prefix::<H>(&bytes).expect("the archive parses");
-    assert!(disc < parsed.disc_manifests.len(), "the archive has no disc {disc}");
+    let mut parsed =
+        parse_ssmd_prefix::<H>(&bytes).expect("the archive parses");
+    assert!(
+        disc < parsed.disc_manifests.len(),
+        "the archive has no disc {disc}"
+    );
     Disc {
         manifest: parsed.disc_manifests.swap_remove(disc),
         indices: parsed.indices,
@@ -333,7 +366,10 @@ where
 
 /// The first sector and length of the longest run of sectors whose type
 /// `wanted` accepts.
-fn longest_run(manifest: &DiscManifest<impl Sized>, wanted: fn(SectorType) -> bool) -> (u32, u32) {
+fn longest_run(
+    manifest: &DiscManifest<impl Sized>,
+    wanted: fn(SectorType) -> bool,
+) -> (u32, u32) {
     let mut start = 0;
     let mut best = (0, 0);
     let mut current: Option<(u32, u32)> = None;
@@ -370,7 +406,8 @@ where
     let before = LIVE_BYTES.load(Ordering::Relaxed);
     let mut reader = disc.reader();
     let held = LIVE_BYTES.load(Ordering::Relaxed).saturating_sub(before);
-    let sectors: u32 = disc.manifest.rle_sector_map.runs.iter().map(|run| run.0).sum();
+    let sectors: u32 =
+        disc.manifest.rle_sector_map.runs.iter().map(|run| run.0).sum();
     eprintln!(
         "disc: {sectors} sectors, {} chunk records, {} audio blocks; \
          an open reader holds {held} bytes ({} per sector)",
@@ -402,8 +439,10 @@ where
             "random",
             (0..RANDOM_READS.min(data_len))
                 .map(|i| {
-                    let along = u64::from(i) * u64::from(step) % u64::from(data_len);
-                    data_start + u32::try_from(along).expect("below the run's length")
+                    let along =
+                        u64::from(i) * u64::from(step) % u64::from(data_len);
+                    data_start
+                        + u32::try_from(along).expect("below the run's length")
                 })
                 .collect(),
         ));
@@ -415,13 +454,21 @@ where
 
     for (name, indexes) in &cases {
         group.throughput(Throughput::Elements(indexes.len() as u64));
-        group.bench_with_input(BenchmarkId::from_parameter(name), indexes, |b, indexes| {
-            b.iter(|| {
-                for &index in indexes {
-                    black_box(reader.get_sector_data(index).expect("the sector reads"));
-                }
-            });
-        });
+        group.bench_with_input(
+            BenchmarkId::from_parameter(name),
+            indexes,
+            |b, indexes| {
+                b.iter(|| {
+                    for &index in indexes {
+                        black_box(
+                            reader
+                                .get_sector_data(index)
+                                .expect("the sector reads"),
+                        );
+                    }
+                });
+            },
+        );
     }
     group.finish();
 }
@@ -435,7 +482,14 @@ fn bench_sector_reads(c: &mut Criterion) {
         let disc = generated_disc();
         // The reader must give back what was stored before its speed counts.
         let mut reader = disc.reader();
-        for index in [0, 1, DATA_SECTORS / 2, DATA_SECTORS - 1, DATA_SECTORS, DATA_SECTORS + 17] {
+        for index in [
+            0,
+            1,
+            DATA_SECTORS / 2,
+            DATA_SECTORS - 1,
+            DATA_SECTORS,
+            DATA_SECTORS + 17,
+        ] {
             let read = reader.get_sector_data(index).expect("the sector reads");
             assert!(read == sector(index), "sector {index} read back wrong");
         }
@@ -447,7 +501,8 @@ fn bench_sector_reads(c: &mut Criterion) {
     let bytes = fs::read(&path).expect("the archive reads");
     let disc_index = env::var("SSMD_BENCH_DISC")
         .map_or(0, |value| value.parse().expect("SSMD_BENCH_DISC is a number"));
-    let header = bytes.get(..FileHeader::HEADER_SIZE as usize)
+    let header = bytes
+        .get(..FileHeader::HEADER_SIZE as usize)
         .and_then(|header| parse_file_header(header).ok())
         .expect("the header parses");
     match header.hash_type {

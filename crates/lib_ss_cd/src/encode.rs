@@ -6,17 +6,16 @@
 
 use bitcode::{Encode, encode};
 use sprite_shrink::{
-    ALGORITHM_ZSTD,
-    ChunkLocation, CompressionResult, FileHeader, SpriteShrinkError,
-    check_entry_name, chunk_layout_order
+    ALGORITHM_ZSTD, ChunkLocation, CompressionResult, FileHeader,
+    SpriteShrinkError, check_entry_name, chunk_layout_order,
 };
 
 use crate::{
     lib_error_handling::SpriteShrinkCDError,
     lib_structs::{
-        SSMD_UID,
-        DiscManifest, SSMDFormatData, SSMDSectionLengths, SSMDTocEntry
-    }
+        SSMD_UID, DiscManifest, SSMDFormatData, SSMDSectionLengths,
+        SSMDTocEntry,
+    },
 };
 
 /// Everything [`build_ssmd_prefix`] needs to lay out an SSMD archive's
@@ -43,15 +42,15 @@ use crate::{
 /// [`HASH_TYPE_XXH3_128`]: sprite_shrink::HASH_TYPE_XXH3_128
 #[derive(Debug)]
 pub struct SSMDPrefix<'a, H> {
-    pub toc:                &'a [SSMDTocEntry],
-    pub disc_manifests:     &'a [DiscManifest<H>],
-    pub comp:               &'a CompressionResult,
-    pub audio_block_index:  &'a [(H, ChunkLocation)],
-    pub exception_index:    &'a [u64],
-    pub subheader_table:    &'a [[u8; 8]],
-    pub exception_blob:     &'a [u8],
-    pub audio_blob_size:    u64,
-    pub hash_type:          u8,
+    pub toc: &'a [SSMDTocEntry],
+    pub disc_manifests: &'a [DiscManifest<H>],
+    pub comp: &'a CompressionResult,
+    pub audio_block_index: &'a [(H, ChunkLocation)],
+    pub exception_index: &'a [u64],
+    pub subheader_table: &'a [[u8; 8]],
+    pub exception_blob: &'a [u8],
+    pub audio_blob_size: u64,
+    pub hash_type: u8,
 }
 
 /// The bytes of an SSMD prefix other than the dictionary, chunk index and
@@ -65,8 +64,13 @@ fn metadata_len(
     subheader_len: usize,
     blob_len: usize,
 ) -> usize {
-    size_of::<FileHeader>() + toc_len + size_of::<SSMDFormatData>() + manifest_len
-        + exception_index_len + subheader_len + blob_len
+    size_of::<FileHeader>()
+        + toc_len
+        + size_of::<SSMDFormatData>()
+        + manifest_len
+        + exception_index_len
+        + subheader_len
+        + blob_len
 }
 
 /// The bytes [`build_ssmd_prefix`] gives these parts, which is all of the
@@ -107,7 +111,7 @@ pub(crate) fn ssmd_metadata_len<H: Encode>(
 /// more than `u32::MAX` discs, or the encoded table of contents is too
 /// large for the header's 32-bit offsets.
 pub fn build_ssmd_prefix<H>(
-    parts: &SSMDPrefix<H>
+    parts: &SSMDPrefix<H>,
 ) -> Result<Vec<u8>, SpriteShrinkCDError>
 where
     H: Encode,
@@ -157,8 +161,9 @@ where
             enc_excep_index.len(),
             subheader_bytes.len(),
             parts.exception_blob.len(),
-        ) + parts.comp.dictionary.len() + parts.comp.enc_chunk_index.len() +
-            enc_audio_index.len()
+        ) + parts.comp.dictionary.len()
+            + parts.comp.enc_chunk_index.len()
+            + enc_audio_index.len(),
     );
 
     prefix.extend_from_slice(&file_header.to_le_bytes());
@@ -174,7 +179,6 @@ where
 
     Ok(prefix)
 }
-
 
 /// The order to store the data chunks of `disc_manifests` in, every hash
 /// once: what `ArchiveBuilder::new` takes. Ordered as
@@ -216,7 +220,6 @@ where
     })
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,13 +232,18 @@ mod tests {
             files: Vec::new(),
             lba_map: Vec::new(),
             rle_sector_map: RleSectorMap { runs: Vec::new() },
-            audio_block_map: audio.iter().zip(0..).map(|(&hash, i)| ContentBlock {
-                start_sector: i * 16,
-                sector_count: 16,
-                content_hash: hash,
-                sector_type: SectorType::Audio,
-            }).collect(),
-            data_stream_layout: data.iter()
+            audio_block_map: audio
+                .iter()
+                .zip(0..)
+                .map(|(&hash, i)| ContentBlock {
+                    start_sector: i * 16,
+                    sector_count: 16,
+                    content_hash: hash,
+                    sector_type: SectorType::Audio,
+                })
+                .collect(),
+            data_stream_layout: data
+                .iter()
                 .map(|&hash| DataChunkLayout { hash, uncomp_len: 4096 })
                 .collect(),
             subheader_index: Vec::new(),
@@ -251,10 +259,8 @@ mod tests {
         // first disc adds only 5 and 4. Audio is scored on its own: the
         // first disc uses the shared block 20 twice and scores higher (7
         // to 4). Hash order would give [1, 2, 3, 4, 5] and [20, 21, 22].
-        let discs = [
-            disc(&[5, 1, 4], &[21, 20, 20]),
-            disc(&[1, 3, 1, 2], &[20, 22]),
-        ];
+        let discs =
+            [disc(&[5, 1, 4], &[21, 20, 20]), disc(&[1, 3, 1, 2], &[20, 22])];
         assert_eq!(ssmd_data_order(&discs), [1, 3, 2, 5, 4]);
         assert_eq!(ssmd_audio_order(&discs), [21, 20, 22]);
     }

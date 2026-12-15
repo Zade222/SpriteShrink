@@ -10,16 +10,13 @@ use std::{fmt::Display, sync::Arc};
 use bitcode::{Decode, Encode};
 use serde::Deserialize;
 use sprite_shrink::{
-    HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_CHUNK_LEN,
-    ChunkOptions, ChunkStorage, CompressOptions, DictionaryTraining, FileHeader,
-    Hashable, InputFile, ParsedSSMC, SSMCFormatData, SpriteShrinkError,
-    chunk_files, decompress_chunk, parse_file_header, parse_format_data,
-    parse_ssmc_prefix,
+    HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_CHUNK_LEN, ChunkOptions,
+    ChunkStorage, CompressOptions, DictionaryTraining, FileHeader, Hashable,
+    InputFile, ParsedSSMC, SSMCFormatData, SpriteShrinkError, chunk_files,
+    decompress_chunk, parse_file_header, parse_format_data, parse_ssmc_prefix,
 };
 use proptest::{prelude::*, sample::Index};
-use sprite_shrink_test_support::{
-    XorShift, assert_bytes_eq, tiled_bytes,
-};
+use sprite_shrink_test_support::{XorShift, assert_bytes_eq, tiled_bytes};
 
 /// Chunk sizes average 1 KiB, so each test file splits into dozens of
 /// chunks.
@@ -31,13 +28,21 @@ const WORKER_COUNT: usize = 2;
 /// The bounds every hash type in these tests meets: what chunking,
 /// serializing, compressing and parsing each require.
 trait TestHash:
-    Hashable + Display + Ord + Encode + for<'de> Decode<'de>
+    Hashable
+    + Display
+    + Ord
+    + Encode
+    + for<'de> Decode<'de>
     + for<'de> Deserialize<'de>
 {
 }
 
 impl<H> TestHash for H where
-    H: Hashable + Display + Ord + Encode + for<'de> Decode<'de>
+    H: Hashable
+        + Display
+        + Ord
+        + Encode
+        + for<'de> Decode<'de>
         + for<'de> Deserialize<'de>
 {
 }
@@ -52,18 +57,33 @@ struct FileData {
 /// Builds the whole archive with `chunk_files`, keeping the chunks as
 /// `storage` says, and checks every file rebuilds from them on the way: the
 /// prefix, then the compressed data.
-fn build_archive<H: TestHash>(files: &[FileData], hash_type: u8, storage: ChunkStorage) -> Vec<u8> {
-    let data: Arc<Vec<Vec<u8>>> = Arc::new(files.iter().map(|file| file.file_data.clone()).collect());
-    let inputs = files.iter()
-        .map(|file| InputFile { name: file.file_name.clone(), size: file.file_data.len() as u64 })
+fn build_archive<H: TestHash>(
+    files: &[FileData],
+    hash_type: u8,
+    storage: ChunkStorage,
+) -> Vec<u8> {
+    let data: Arc<Vec<Vec<u8>>> =
+        Arc::new(files.iter().map(|file| file.file_data.clone()).collect());
+    let inputs = files
+        .iter()
+        .map(|file| InputFile {
+            name: file.file_name.clone(),
+            size: file.file_data.len() as u64,
+        })
         .collect();
     let read = move |input: usize, offset: u64, buf: &mut [u8]| {
         let start = usize::try_from(offset).unwrap();
         buf.copy_from_slice(&data[input][start..start + buf.len()]);
         Ok::<_, SpriteShrinkError>(())
     };
-    let options = ChunkOptions { window_size: WINDOW_SIZE, worker_threads: WORKER_COUNT, storage };
-    let chunked = chunk_files::<H, _, _, _, _>(inputs, read, || false, options, |_| {}).unwrap();
+    let options = ChunkOptions {
+        window_size: WINDOW_SIZE,
+        worker_threads: WORKER_COUNT,
+        storage,
+    };
+    let chunked =
+        chunk_files::<H, _, _, _, _>(inputs, read, || false, options, |_| {})
+            .unwrap();
     chunked.verify(WORKER_COUNT, |_| {}).unwrap();
 
     let mut stored = Vec::new();
@@ -87,7 +107,11 @@ fn build_archive<H: TestHash>(files: &[FileData], hash_type: u8, storage: ChunkS
 /// How each hash type's archives keep their chunks while they're built, so
 /// the generated sets run through both.
 fn storage_for(hash_type: u8) -> ChunkStorage {
-    if hash_type == HASH_TYPE_XXH3_64 { ChunkStorage::Memory } else { ChunkStorage::Source }
+    if hash_type == HASH_TYPE_XXH3_64 {
+        ChunkStorage::Memory
+    } else {
+        ChunkStorage::Source
+    }
 }
 
 /// An opened archive: its bytes and the metadata parsed from its prefix.
@@ -107,7 +131,7 @@ impl<H: TestHash> Reader<H> {
         let format_start = usize::try_from(header.format_data_offset).unwrap();
         let format_len = usize::try_from(SSMCFormatData::SIZE).unwrap();
         let format_data = parse_format_data(
-            &archive[format_start..format_start + format_len]
+            &archive[format_start..format_start + format_len],
         )
         .unwrap();
 
@@ -136,11 +160,7 @@ impl<H: TestHash> Reader<H> {
 
 /// Returns the original contents of the file named `name`.
 fn original<'a>(files: &'a [FileData], name: &str) -> &'a [u8] {
-    &files
-        .iter()
-        .find(|file| file.file_name == name)
-        .unwrap()
-        .file_data
+    &files.iter().find(|file| file.file_name == name).unwrap().file_data
 }
 
 fn open<H: TestHash>(files: &[FileData], hash_type: u8) -> Reader<H> {
@@ -407,8 +427,11 @@ fn seed() -> impl Strategy<Value = u64> {
 }
 
 fn patch() -> impl Strategy<Value = Patch> {
-    (any::<Index>(), 1..=2048_usize, seed())
-        .prop_map(|(at, len, seed)| Patch { at, len, seed })
+    (any::<Index>(), 1..=2048_usize, seed()).prop_map(|(at, len, seed)| Patch {
+        at,
+        len,
+        seed,
+    })
 }
 
 fn extra() -> impl Strategy<Value = Extra> {
@@ -428,13 +451,11 @@ fn extra() -> impl Strategy<Value = Extra> {
 }
 
 fn set_spec() -> impl Strategy<Value = SetSpec> {
-    (
-        1..=MAX_BASE_LEN,
-        seed(),
-        proptest::collection::vec(extra(), 0..=5),
-    )
-        .prop_map(|(base_len, base_seed, extras)| {
-            SetSpec { base_len, base_seed, extras }
+    (1..=MAX_BASE_LEN, seed(), proptest::collection::vec(extra(), 0..=5))
+        .prop_map(|(base_len, base_seed, extras)| SetSpec {
+            base_len,
+            base_seed,
+            extras,
         })
 }
 

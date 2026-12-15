@@ -12,7 +12,7 @@ use std::{
     io::{self, BufWriter, Seek, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::SystemTime
+    time::SystemTime,
 };
 
 use bytesize::ByteSize;
@@ -22,7 +22,7 @@ use tracing::{debug, warn};
 
 use crate::{
     cli_types::{APPIDENTIFIER, SpriteShrinkConfig},
-    error_handling::CliError
+    error_handling::CliError,
 };
 
 /// The default, commented configuration file, from `default_config.toml`
@@ -66,9 +66,7 @@ fn skip_reason(file_type: fs::FileType) -> Option<&'static str> {
 /// A tuple with two `Vec<PathBuf>`:
 /// - The first vector contains all valid paths to files.
 /// - The second vector contains all valid paths to directories.
-pub fn organize_paths(
-    input_paths: &[PathBuf],
-) -> (Vec<PathBuf>, Vec<PathBuf>) {
+pub fn organize_paths(input_paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
     //Create vector to store file paths.
     let mut file_paths = Vec::new();
 
@@ -100,8 +98,7 @@ pub fn entry_name(path: &Path) -> Option<String> {
 /// Whether `path`'s extension is `extension` in any case, so `B.CUE` is a
 /// CUE sheet as much as `a.cue`. `extension` is given without the dot.
 pub fn has_extension(path: &Path, extension: &str) -> bool {
-    path.extension()
-        .is_some_and(|found| found.eq_ignore_ascii_case(extension))
+    path.extension().is_some_and(|found| found.eq_ignore_ascii_case(extension))
 }
 
 /// The path compression writes its archive to: `output` with `.ssmc`
@@ -200,7 +197,7 @@ pub fn duplicate_names(
 /// - `Ok(Vec<PathBuf>)` containing a list of all regular files found.
 /// - `Err(CliError)` if reading any of the directories fails.
 pub fn files_from_dirs(
-    dir_paths: &[PathBuf]
+    dir_paths: &[PathBuf],
 ) -> Result<Vec<PathBuf>, CliError> {
     /*Create mutable vector file_paths and then for each path in dir_paths:
     - Read the directory for entries. or each entry found:
@@ -305,12 +302,14 @@ where
         .iter()
         .map(|(path, len)| Ok((create_temp(path)?, *len)))
         .collect::<io::Result<Vec<_>>>()?;
-    let split = write_buffered(SplitWriter { files, current: 0 }, buffer_size, write)?;
+    let split =
+        write_buffered(SplitWriter { files, current: 0 }, buffer_size, write)?;
     if let Some((tmp, left)) = split.files.iter().find(|(_, left)| *left > 0) {
         return Err(CliError::DataIntegrity(format!(
             "{} was {left} bytes short",
             tmp.path().display()
-        )).into());
+        ))
+        .into());
     }
     for ((tmp, _), (final_path, _)) in split.files.into_iter().zip(parts) {
         persist::<E>(tmp, final_path, existing)?;
@@ -345,7 +344,8 @@ impl Write for SplitWriter {
         };
         /*A u64 that doesn't fit in usize is larger than buf, so min picks
         buf's length.*/
-        let len = usize::try_from(*left).map_or(buf.len(), |left| left.min(buf.len()));
+        let len = usize::try_from(*left)
+            .map_or(buf.len(), |left| left.min(buf.len()));
         //len is at most buf's length, so this is all of the slice it names.
         let written = file.write(buf.get(..len).unwrap_or(buf))?;
         *left -= written as u64;
@@ -371,9 +371,7 @@ fn create_temp(final_path: &Path) -> io::Result<NamedTempFile> {
     File::create asks for, so the finished file gets the usual permissions
     (0o666 less the umask).*/
     #[cfg(unix)]
-    builder.permissions(
-        std::os::unix::fs::PermissionsExt::from_mode(0o666)
-    );
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
 
     let tmp = builder.tempfile_in(dir)?;
     /*Held until the file is renamed or deleted, so `leftover_temps` in
@@ -464,7 +462,10 @@ pub fn leftover_temps<'a>(
 /// `entry` as a [`LeftoverTemp`], or `None` if it isn't a temp file for
 /// one of `prefixes`, is empty, is locked by a live run, or can't be
 /// checked (logged at debug level). See [`leftover_temps`].
-fn check_candidate(entry: &DirEntry, prefixes: &HashSet<String>) -> Option<LeftoverTemp> {
+fn check_candidate(
+    entry: &DirEntry,
+    prefixes: &HashSet<String>,
+) -> Option<LeftoverTemp> {
     let name = entry.file_name();
     let stem = name.to_str()?.strip_suffix(".tmp")?;
     let split = stem.len().checked_sub(TEMP_RANDOM_LEN)?;
@@ -497,7 +498,9 @@ fn check_candidate(entry: &DirEntry, prefixes: &HashSet<String>) -> Option<Lefto
         Ok::<_, io::Error>((size > 0).then_some((size, ownership)))
     })();
     match checked {
-        Ok(Some((size, ownership))) => Some(LeftoverTemp { path, size, ownership }),
+        Ok(Some((size, ownership))) => {
+            Some(LeftoverTemp { path, size, ownership })
+        }
         Ok(None) => None,
         Err(e) => {
             debug!("Couldn't check {}: {e}", path.display());
@@ -509,7 +512,9 @@ fn check_candidate(entry: &DirEntry, prefixes: &HashSet<String>) -> Option<Lefto
 /// Warns about each of [`leftover_temps`] for `final_paths`, naming it and
 /// its size. A failure to look is only logged at debug level: it doesn't
 /// stop the run.
-pub fn warn_about_leftover_temps<'a>(final_paths: impl IntoIterator<Item = &'a Path>) {
+pub fn warn_about_leftover_temps<'a>(
+    final_paths: impl IntoIterator<Item = &'a Path>,
+) {
     match leftover_temps(final_paths) {
         Ok(found) => {
             for temp in found {
@@ -556,19 +561,28 @@ fn leftover_warning(temp: &LeftoverTemp) -> String {
 /// `needed` bytes free.
 pub fn check_free_space(dir: &Path, needed: u64) -> Result<(), CliError> {
     let Some(existing) = nearest_existing(dir) else {
-        debug!("No existing folder above {} to read free space from.", dir.display());
+        debug!(
+            "No existing folder above {} to read free space from.",
+            dir.display()
+        );
         return Ok(());
     };
     match fs4::statvfs(existing) {
         /*A file system that doesn't report its size, such as a FUSE one
         without statfs, gives 0 for every figure: unknown, not full.*/
         Ok(stats) if stats.total_space() == 0 => {
-            debug!("{} reports no size, so its free space is unknown.", existing.display());
+            debug!(
+                "{} reports no size, so its free space is unknown.",
+                existing.display()
+            );
             Ok(())
         }
         Ok(stats) => enough_space(existing, needed, stats.available_space()),
         Err(e) => {
-            debug!("Couldn't read the free space in {}: {e}", existing.display());
+            debug!(
+                "Couldn't read the free space in {}: {e}",
+                existing.display()
+            );
             Ok(())
         }
     }
@@ -580,15 +594,25 @@ pub fn check_free_space(dir: &Path, needed: u64) -> Result<(), CliError> {
 /// asked about as `.`.
 fn nearest_existing(dir: &Path) -> Option<&Path> {
     dir.ancestors()
-        .map(|dir| if dir.as_os_str().is_empty() { Path::new(".") } else { dir })
+        .map(
+            |dir| if dir.as_os_str().is_empty() { Path::new(".") } else { dir },
+        )
         .find(|dir| dir.exists())
 }
 
 /// [`check_free_space`]'s comparison: an error if `available` bytes in
 /// `dir` are fewer than `needed`.
-fn enough_space(dir: &Path, needed: u64, available: u64) -> Result<(), CliError> {
+fn enough_space(
+    dir: &Path,
+    needed: u64,
+    available: u64,
+) -> Result<(), CliError> {
     if available < needed {
-        return Err(CliError::NotEnoughSpace { dir: dir.to_path_buf(), needed, available });
+        return Err(CliError::NotEnoughSpace {
+            dir: dir.to_path_buf(),
+            needed,
+            available,
+        });
     }
     Ok(())
 }
@@ -691,7 +715,7 @@ fn temp_prefix(final_path: &Path) -> String {
 pub fn read_file_data(
     filepath: &Path,
     data_index: u64,
-    data_length: usize
+    data_length: usize,
 ) -> Result<Vec<u8>, CliError> {
     ArchiveFile::open(filepath)?.read(data_index, data_length)
 }
@@ -727,8 +751,13 @@ impl ArchiveFile {
     ///
     /// Returns `CliError::DataIntegrity` if the bytes run past the end of
     /// the file, or `CliError::Io` if they can't be read.
-    pub fn read(&self, offset: u64, length: usize) -> Result<Vec<u8>, CliError> {
-        let end = u64::try_from(length).ok()
+    pub fn read(
+        &self,
+        offset: u64,
+        length: usize,
+    ) -> Result<Vec<u8>, CliError> {
+        let end = u64::try_from(length)
+            .ok()
             .and_then(|length| offset.checked_add(length));
         if end.is_none_or(|end| end > self.len) {
             return Err(CliError::DataIntegrity(format!(
@@ -779,7 +808,8 @@ impl InputFiles {
     /// the list.
     fn file(&self, input: usize) -> Result<Arc<File>, CliError> {
         let reuse = |open: &mut Vec<(usize, Arc<File>)>| {
-            let position = open.iter().position(|(index, _)| *index == input)?;
+            let position =
+                open.iter().position(|(index, _)| *index == input)?;
             let entry = open.remove(position);
             let file = Arc::clone(&entry.1);
             open.insert(0, entry);
@@ -812,7 +842,12 @@ impl InputFiles {
     ///
     /// `CliError::Io` if the input can't be opened or read, or holds fewer
     /// bytes than asked for.
-    pub fn read(&self, input: usize, offset: u64, buf: &mut [u8]) -> Result<(), CliError> {
+    pub fn read(
+        &self,
+        input: usize,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<(), CliError> {
         let file = self.file(input)?;
         Ok(read_exact_at(&file, buf, offset)?)
     }
@@ -958,13 +993,18 @@ pub fn load_config(path: &Path) -> Result<LoadedConfig, CliError> {
 struct AnyValue;
 
 impl<'de> serde::Deserialize<'de> for AnyValue {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
         serde::de::IgnoredAny::deserialize(deserializer).map(|_| AnyValue)
     }
 }
 
 impl serde::Serialize for AnyValue {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
         serializer.serialize_unit()
     }
 }
@@ -992,7 +1032,9 @@ impl serde::Serialize for AnyValue {
 fn unknown_config_keys(path: &Path) -> Result<Vec<String>, CliError> {
     let file: BTreeMap<String, AnyValue> = confy::load_path(path)?;
     let settings: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_value(serde_json::to_value(SpriteShrinkConfig::default())?)?;
+        serde_json::from_value(serde_json::to_value(
+            SpriteShrinkConfig::default(),
+        )?)?;
     Ok(file.into_keys().filter(|key| !settings.contains_key(key)).collect())
 }
 
@@ -1004,7 +1046,10 @@ const MAX_NAMED_UNKNOWN_KEYS: usize = 4;
 /// The warnings for the configuration file at `path` setting
 /// `unknown_keys`: one line per key, or a single line with the count when
 /// there are more than [`MAX_NAMED_UNKNOWN_KEYS`].
-pub fn unknown_key_warnings(path: &Path, unknown_keys: &[String]) -> Vec<String> {
+pub fn unknown_key_warnings(
+    path: &Path,
+    unknown_keys: &[String],
+) -> Vec<String> {
     if unknown_keys.len() > MAX_NAMED_UNKNOWN_KEYS {
         return vec![format!(
             "Ignoring {} unknown settings in {}.",
@@ -1014,7 +1059,9 @@ pub fn unknown_key_warnings(path: &Path, unknown_keys: &[String]) -> Vec<String>
     }
     unknown_keys
         .iter()
-        .map(|key| format!("Ignoring unknown setting {key:?} in {}.", path.display()))
+        .map(|key| {
+            format!("Ignoring unknown setting {key:?} in {}.", path.display())
+        })
         .collect()
 }
 
@@ -1058,7 +1105,7 @@ pub fn log_dir() -> Option<PathBuf> {
 /// directory or delete files within it.
 pub fn cleanup_old_logs(
     log_dir: &Path,
-    retention_days: u16
+    retention_days: u16,
 ) -> Result<(), CliError> {
     remove_old_logs(log_dir, retention_days, SystemTime::now())
 }
@@ -1089,23 +1136,23 @@ fn remove_old_logs(
     }
 
     let retention_duration = std::time::Duration::from_secs(
-        u64::from(retention_days) * 24 * 60 * 60 //Convert to secs
+        u64::from(retention_days) * 24 * 60 * 60, //Convert to secs
     );
 
     for log in read_dir(log_dir)? {
         let log = log?;
         let path = log.path();
 
-        if path.is_file() &&
-            path.to_string_lossy().contains("debug.log") &&
-            let Ok(metadata) = metadata(&path) &&
-            let Ok(created_time) = metadata.modified() &&
-            let Ok(age) = now.duration_since(created_time) &&
-            age > retention_duration {
-                remove_file(&path)?;
-            }
+        if path.is_file()
+            && path.to_string_lossy().contains("debug.log")
+            && let Ok(metadata) = metadata(&path)
+            && let Ok(created_time) = metadata.modified()
+            && let Ok(age) = now.duration_since(created_time)
+            && age > retention_duration
+        {
+            remove_file(&path)?;
+        }
     }
-
 
     Ok(())
 }
@@ -1189,7 +1236,10 @@ mod tests {
         ));
         let result = check_free_space(&missing, u64::MAX);
         let Err(CliError::NotEnoughSpace { dir, needed, .. }) = result else {
-            panic!("expected NotEnoughSpace for {}: {result:?}", tmp.path().display());
+            panic!(
+                "expected NotEnoughSpace for {}: {result:?}",
+                tmp.path().display()
+            );
         };
         assert_eq!((dir.as_path(), needed), (tmp.path(), u64::MAX));
     }
@@ -1225,7 +1275,11 @@ mod tests {
 
         assert_eq!(
             leftover_temps([output.as_path()]).unwrap(),
-            [LeftoverTemp { path: leftover, size: 10, ownership: Ownership::Abandoned }]
+            [LeftoverTemp {
+                path: leftover,
+                size: 10,
+                ownership: Ownership::Abandoned
+            }]
         );
         // A folder that doesn't exist yet has none.
         let missing = tmp.path().join("missing/game.ssmc");
@@ -1247,7 +1301,8 @@ mod tests {
     #[test]
     fn more_than_four_unknown_keys_are_counted_in_one_warning() {
         let path = Path::new("config.toml");
-        let keys: Vec<String> = (1..=5).map(|key| format!("key{key}")).collect();
+        let keys: Vec<String> =
+            (1..=5).map(|key| format!("key{key}")).collect();
 
         let named = unknown_key_warnings(path, &keys[..4]);
         assert_eq!(named.len(), 4);
@@ -1298,10 +1353,7 @@ mod tests {
 
         let mut files = files_from_dirs(&[tmp.path().to_path_buf()]).unwrap();
         files.sort();
-        assert_eq!(
-            files,
-            [tmp.path().join("a.bin"), tmp.path().join("b.bin")]
-        );
+        assert_eq!(files, [tmp.path().join("a.bin"), tmp.path().join("b.bin")]);
     }
 
     #[test]
@@ -1408,9 +1460,15 @@ mod tests {
 
     #[test]
     fn a_disc_title_is_the_cue_stem_cut_to_255_characters() {
-        assert_eq!(disc_title(Path::new("x/game.cue")).as_deref(), Some("game"));
+        assert_eq!(
+            disc_title(Path::new("x/game.cue")).as_deref(),
+            Some("game")
+        );
         assert_eq!(disc_title(Path::new("x/game.bin")), None);
-        assert_eq!(disc_title(Path::new("x/GAME.CUE")).as_deref(), Some("GAME"));
+        assert_eq!(
+            disc_title(Path::new("x/GAME.CUE")).as_deref(),
+            Some("GAME")
+        );
 
         // Before extensions were compared in any case, `game.CUE` wasn't a
         // disc, so the clash went unreported and that disc was left out.
@@ -1439,8 +1497,7 @@ mod tests {
         let tmp = input_folder();
         let to_file = tmp.path().join("link_to_file");
         let to_folder = tmp.path().join("link_to_folder");
-        std::os::unix::fs::symlink(tmp.path().join("a.bin"), &to_file)
-            .unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("a.bin"), &to_file).unwrap();
         std::os::unix::fs::symlink(tmp.path().join("nested"), &to_folder)
             .unwrap();
 
@@ -1454,10 +1511,7 @@ mod tests {
         }
         let mut files = files_from_dirs(&[tmp.path().to_path_buf()]).unwrap();
         files.sort();
-        assert_eq!(
-            files,
-            [tmp.path().join("a.bin"), tmp.path().join("b.bin")]
-        );
+        assert_eq!(files, [tmp.path().join("a.bin"), tmp.path().join("b.bin")]);
     }
 
     #[test]
@@ -1470,10 +1524,8 @@ mod tests {
             File::create(&path).unwrap().set_modified(now - age).unwrap();
             path
         };
-        let expired = file_aged(
-            "debug.log.2026-01-01",
-            7 * DAY + Duration::from_secs(1),
-        );
+        let expired =
+            file_aged("debug.log.2026-01-01", 7 * DAY + Duration::from_secs(1));
         let at_limit = file_aged("debug.log.2026-01-02", 7 * DAY);
         let recent = file_aged("debug.log.2026-01-07", DAY);
         let not_a_log = file_aged("notes.txt", 30 * DAY);
@@ -1496,11 +1548,13 @@ mod tests {
     #[test]
     fn input_files_keep_at_most_the_limit_open() {
         let tmp = TempDir::new().unwrap();
-        let paths: Vec<PathBuf> = (0_u8..10).map(|i| {
-            let path = tmp.path().join(format!("{i}.bin"));
-            fs::write(&path, [i; 4]).unwrap();
-            path
-        }).collect();
+        let paths: Vec<PathBuf> = (0_u8..10)
+            .map(|i| {
+                let path = tmp.path().join(format!("{i}.bin"));
+                fs::write(&path, [i; 4]).unwrap();
+                path
+            })
+            .collect();
         let inputs = InputFiles::new(paths, 3);
 
         for i in 0_u8..10 {
@@ -1541,10 +1595,11 @@ mod tests {
         let path = tmp.path().join("game.bin");
         fs::write(&path, b"old").unwrap();
 
-        let result = write_via_temp(&path, ExistingFile::Replace, 64, |writer| {
-            writer.write_all(b"new")?;
-            Err(CliError::DataIntegrity("hash mismatch".to_string()))
-        });
+        let result =
+            write_via_temp(&path, ExistingFile::Replace, 64, |writer| {
+                writer.write_all(b"new")?;
+                Err(CliError::DataIntegrity("hash mismatch".to_string()))
+            });
 
         assert!(
             matches!(&result, Err(CliError::DataIntegrity(m)) if m == "hash mismatch"),
@@ -1558,7 +1613,9 @@ mod tests {
     fn split_data_fills_each_file_with_its_length() {
         let tmp = TempDir::new().unwrap();
         let parts = |lengths: &[u64]| -> Vec<(PathBuf, u64)> {
-            lengths.iter().enumerate()
+            lengths
+                .iter()
+                .enumerate()
                 .map(|(i, &len)| (tmp.path().join(format!("{i}.bin")), len))
                 .collect()
         };
@@ -1569,17 +1626,28 @@ mod tests {
             ExistingFile::Refuse,
             2,
             |writer| Ok(writer.write_all(b"abcdefg")?),
-        ).unwrap();
-        let read = |i: usize| fs::read(tmp.path().join(format!("{i}.bin"))).unwrap();
-        assert_eq!((read(0), read(1), read(2)), (b"abc".to_vec(), Vec::new(), b"defg".to_vec()));
+        )
+        .unwrap();
+        let read =
+            |i: usize| fs::read(tmp.path().join(format!("{i}.bin"))).unwrap();
+        assert_eq!(
+            (read(0), read(1), read(2)),
+            (b"abc".to_vec(), Vec::new(), b"defg".to_vec())
+        );
 
         // Too little data or too much: nothing is written.
-        let new = parts(&[3, 4]).into_iter()
+        let new = parts(&[3, 4])
+            .into_iter()
             .map(|(path, len)| (path.with_extension("new"), len))
             .collect::<Vec<_>>();
-        let split = |data: &[u8]| write_split_via_temp::<CliError>(
-            &new, ExistingFile::Refuse, 64, |writer| Ok(writer.write_all(data)?),
-        );
+        let split = |data: &[u8]| {
+            write_split_via_temp::<CliError>(
+                &new,
+                ExistingFile::Refuse,
+                64,
+                |writer| Ok(writer.write_all(data)?),
+            )
+        };
         let short = split(b"abc");
         assert!(matches!(short, Err(CliError::DataIntegrity(_))), "{short:?}");
         let long = split(b"abcdefgh");
@@ -1597,10 +1665,11 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("game.bin");
 
-        let result = write_via_temp(&path, ExistingFile::Refuse, 64, |writer| {
-            fs::write(&path, b"theirs")?;
-            Ok::<_, CliError>(writer.write_all(b"ours")?)
-        });
+        let result =
+            write_via_temp(&path, ExistingFile::Refuse, 64, |writer| {
+                fs::write(&path, b"theirs")?;
+                Ok::<_, CliError>(writer.write_all(b"ours")?)
+            });
 
         assert!(
             matches!(&result, Err(CliError::FileExistsError(p)) if *p == path),
@@ -1609,9 +1678,12 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"theirs");
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
 
-        write_via_temp::<CliError>(&path, ExistingFile::Replace, 64, |writer| {
-            Ok(writer.write_all(b"ours")?)
-        })
+        write_via_temp::<CliError>(
+            &path,
+            ExistingFile::Replace,
+            64,
+            |writer| Ok(writer.write_all(b"ours")?),
+        )
         .unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"ours");
     }
@@ -1625,11 +1697,17 @@ mod tests {
         let path = tmp.path().join("game.bin");
         std::os::unix::fs::symlink(tmp.path().join("missing"), &path).unwrap();
 
-        let result = write_via_temp::<CliError>(&path, ExistingFile::Refuse, 64, |writer| {
-            Ok(writer.write_all(b"ours")?)
-        });
+        let result = write_via_temp::<CliError>(
+            &path,
+            ExistingFile::Refuse,
+            64,
+            |writer| Ok(writer.write_all(b"ours")?),
+        );
 
-        assert!(matches!(result, Err(CliError::FileExistsError(_))), "{result:?}");
+        assert!(
+            matches!(result, Err(CliError::FileExistsError(_))),
+            "{result:?}"
+        );
         assert!(path.is_symlink());
         assert!(!tmp.path().join("missing").exists());
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
@@ -1647,8 +1725,13 @@ mod tests {
         let mut data = File::create(tmp.path().join("data")).unwrap();
 
         assert!(
-            write_archive(&archive, ExistingFile::Replace, b"prefix", &mut data)
-                .is_err()
+            write_archive(
+                &archive,
+                ExistingFile::Replace,
+                b"prefix",
+                &mut data
+            )
+            .is_err()
         );
 
         assert_eq!(fs::read(&archive).unwrap(), b"old archive");

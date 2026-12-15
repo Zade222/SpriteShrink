@@ -1,11 +1,8 @@
 use std::hash::Hash;
-use bitcode::{
-    Decode, decode
-};
+use bitcode::{Decode, decode};
 use sprite_shrink::{
-    MAX_CHUNK_LEN,
-    ChunkLocation, ChunkMap, FileHeader, FileRegion, SpriteShrinkError,
-    check_entry_name, parse_file_header
+    MAX_CHUNK_LEN, ChunkLocation, ChunkMap, FileHeader, FileRegion,
+    SpriteShrinkError, check_entry_name, parse_file_header,
 };
 use thiserror::Error;
 
@@ -13,18 +10,17 @@ use crate::{
     lib_error_handling::SpriteShrinkCDError,
     manifest_check::{ManifestError, check_manifest},
     lib_structs::{
-        SSMD_UID,
-        DiscManifest, ParsedSSMD, SSMDFormatData, SSMDIndices, SSMDTocEntry
-    }
+        SSMD_UID, DiscManifest, ParsedSSMD, SSMDFormatData, SSMDIndices,
+        SSMDTocEntry,
+    },
 };
 
 #[derive(Error, Debug)]
 pub enum DecodeError {
     //#[error("Failed to decode index: {0}")]
     //IndexDecodeError(String),
-
     #[error("Failed to decode {data}: {error}")]
-    MetadataDecode{ data: String, error: String },
+    MetadataDecode { data: String, error: String },
 
     #[error("Format data is malformed. {0}")]
     InvalidFormatData(String),
@@ -39,10 +35,11 @@ pub enum DecodeError {
         {max} bytes a chunk can hold.", max = MAX_CHUNK_LEN)]
     ChunkTooLong { disc: usize, length: u32 },
 
-    #[error("Disc {disc} lists an empty chunk at position {position} of its \
-        data stream.")]
+    #[error(
+        "Disc {disc} lists an empty chunk at position {position} of its \
+        data stream."
+    )]
     EmptyChunk { disc: usize, position: usize },
-
     //#[error("Failed to decode file manifest: {0}")]
     //ManifestDecodeError(String),
 }
@@ -54,14 +51,15 @@ pub enum DecodeError {
 /// `DecodeError::InvalidFormatData` if `format_data` isn't
 /// [`SSMDFormatData::SIZE`] bytes long.
 pub fn decode_ssmd_format_data(
-    format_data: &[u8]
+    format_data: &[u8],
 ) -> Result<SSMDFormatData, SpriteShrinkCDError> {
     let Ok(format_bytes) = format_data.try_into() else {
         return Err(DecodeError::InvalidFormatData(format!(
             "Format data must be {} bytes, got {}.",
             SSMDFormatData::SIZE,
             format_data.len()
-        )).into());
+        ))
+        .into());
     };
 
     Ok(SSMDFormatData::from_le_bytes(format_bytes))
@@ -96,25 +94,24 @@ pub fn decode_ssmd_format_data(
 /// `MAX_CHUNK_LEN`, the subheader table's length isn't a multiple of 8, or
 /// a chunk's absolute offset doesn't fit in a `u64`.
 pub fn parse_ssmd_prefix<H>(
-    prefix: &[u8]
+    prefix: &[u8],
 ) -> Result<ParsedSSMD<H>, SpriteShrinkCDError>
 where
-    for<'de> H: Eq + Decode<'de> + Hash
+    for<'de> H: Eq + Decode<'de> + Hash,
 {
     /*Every section read below must also be listed in
     SSMDFormatData::metadata_end, or readers load too little to open the
     archive.*/
-    let header_region = FileRegion {
-        offset: 0,
-        length: FileHeader::HEADER_SIZE.into(),
-    };
+    let header_region =
+        FileRegion { offset: 0, length: FileHeader::HEADER_SIZE.into() };
     let header = parse_file_header(header_region.bytes_in(prefix, "header")?)?;
 
     if header.format_id != SSMD_UID {
         return Err(DecodeError::InvalidHeader(format!(
             "Format ID {:#06x} is not an SSMD archive.",
             header.format_id
-        )).into());
+        ))
+        .into());
     }
 
     let format_data_region = FileRegion {
@@ -122,7 +119,7 @@ where
         length: SSMDFormatData::SIZE,
     };
     let format_data = decode_ssmd_format_data(
-        format_data_region.bytes_in(prefix, "format data")?
+        format_data_region.bytes_in(prefix, "format data")?,
     )?;
     /*The same check readers make before loading the prefix, made before
     any variable-length section is decoded.*/
@@ -132,55 +129,54 @@ where
         offset: header.enc_toc_offset.into(),
         length: header.enc_toc_length.into(),
     };
-    let toc = parse_ssmd_toc(
-        toc_region.bytes_in(prefix, "table of contents")?
-    )?;
+    let toc =
+        parse_ssmd_toc(toc_region.bytes_in(prefix, "table of contents")?)?;
 
     let disc_manifests: Vec<DiscManifest<H>> = decode_section(
         format_data.enc_disc_manifest.bytes_in(prefix, "disc manifest")?,
-        "Disc Manifest"
+        "Disc Manifest",
     )?;
     for (index, manifest) in disc_manifests.iter().enumerate() {
         check_manifest_sizes(manifest, index + 1)?;
     }
 
-    let data_dictionary = format_data.data_dictionary
-        .bytes_in(prefix, "dictionary")?
-        .to_vec();
+    let data_dictionary =
+        format_data.data_dictionary.bytes_in(prefix, "dictionary")?.to_vec();
 
     let chunk_index = decode_location_index(
         format_data.enc_chunk_index.bytes_in(prefix, "chunk index")?,
         format_data.data_offset,
-        "Chunk Index"
+        "Chunk Index",
     )?;
 
     let audio_block_index = decode_location_index(
         format_data.enc_audio_index.bytes_in(prefix, "audio index")?,
         format_data.audio_data.offset,
-        "Audio Index"
+        "Audio Index",
     )?;
 
-    let exception_index_bytes = format_data.enc_excep_index
-        .bytes_in(prefix, "exception index")?;
+    let exception_index_bytes =
+        format_data.enc_excep_index.bytes_in(prefix, "exception index")?;
     let exception_index: Vec<u64> = if exception_index_bytes.is_empty() {
         Vec::new()
     } else {
         decode_section(exception_index_bytes, "Exception Index")?
     };
 
-    let (subheader_table, remainder) = format_data.subheader_table
+    let (subheader_table, remainder) = format_data
+        .subheader_table
         .bytes_in(prefix, "subheader table")?
         .as_chunks::<8>();
     if !remainder.is_empty() {
         return Err(DecodeError::InvalidFormatData(format!(
             "Subheader table length {} is not a multiple of 8.",
             format_data.subheader_table.length
-        )).into());
+        ))
+        .into());
     }
 
-    let exception_blob = format_data.exception_data
-        .bytes_in(prefix, "exception data")?
-        .to_vec();
+    let exception_blob =
+        format_data.exception_data.bytes_in(prefix, "exception data")?.to_vec();
 
     Ok(ParsedSSMD {
         header,
@@ -209,15 +205,20 @@ fn check_manifest_sizes<H>(
     manifest: &DiscManifest<H>,
     disc: usize,
 ) -> Result<(), DecodeError> {
-    check_manifest(manifest).map_err(|source| DecodeError::Manifest { disc, source })?;
+    check_manifest(manifest)
+        .map_err(|source| DecodeError::Manifest { disc, source })?;
 
-    let bad_chunk = manifest.data_stream_layout.iter().enumerate()
-        .find(|(_, chunk)| chunk.uncomp_len == 0 || chunk.uncomp_len as usize > MAX_CHUNK_LEN);
+    let bad_chunk =
+        manifest.data_stream_layout.iter().enumerate().find(|(_, chunk)| {
+            chunk.uncomp_len == 0 || chunk.uncomp_len as usize > MAX_CHUNK_LEN
+        });
     match bad_chunk {
         Some((position, chunk)) if chunk.uncomp_len == 0 => {
             Err(DecodeError::EmptyChunk { disc, position })
         }
-        Some((_, chunk)) => Err(DecodeError::ChunkTooLong { disc, length: chunk.uncomp_len }),
+        Some((_, chunk)) => {
+            Err(DecodeError::ChunkTooLong { disc, length: chunk.uncomp_len })
+        }
         None => Ok(()),
     }
 }
@@ -232,7 +233,7 @@ fn check_manifest_sizes<H>(
 /// `SpriteShrinkCDError::SpriteShrink`) for the first disc whose name can't
 /// be used as a file name.
 pub fn parse_ssmd_toc(
-    bytes: &[u8]
+    bytes: &[u8],
 ) -> Result<Vec<SSMDTocEntry>, SpriteShrinkCDError> {
     let toc: Vec<SSMDTocEntry> = decode_section(bytes, "Table of Contents")?;
     for entry in &toc {
@@ -244,11 +245,11 @@ pub fn parse_ssmd_toc(
 /// Decodes one bitcode section, naming it in the error.
 fn decode_section<T>(bytes: &[u8], data: &str) -> Result<T, DecodeError>
 where
-    for<'de> T: Decode<'de>
+    for<'de> T: Decode<'de>,
 {
     decode(bytes).map_err(|e| DecodeError::MetadataDecode {
         data: data.to_string(),
-        error: e.to_string()
+        error: e.to_string(),
     })
 }
 
@@ -258,10 +259,10 @@ where
 fn decode_location_index<H>(
     bytes: &[u8],
     base: u64,
-    data: &str
+    data: &str,
 ) -> Result<ChunkMap<H, ChunkLocation>, DecodeError>
 where
-    for<'de> H: Eq + Decode<'de> + Hash
+    for<'de> H: Eq + Decode<'de> + Hash,
 {
     if bytes.is_empty() {
         return Ok(ChunkMap::default());
@@ -272,12 +273,13 @@ where
     stored
         .into_iter()
         .map(|(hash, mut location)| {
-            location.offset = location.offset.checked_add(base).ok_or_else(|| {
-                DecodeError::InvalidFormatData(format!(
-                    "{data} offset {} past {base} doesn't fit in a u64.",
-                    location.offset
-                ))
-            })?;
+            location.offset =
+                location.offset.checked_add(base).ok_or_else(|| {
+                    DecodeError::InvalidFormatData(format!(
+                        "{data} offset {} past {base} doesn't fit in a u64.",
+                        location.offset
+                    ))
+                })?;
             Ok((hash, location))
         })
         .collect()
@@ -305,7 +307,10 @@ mod tests {
                 runs: vec![(300, crate::SectorType::Mode1)],
             },
             audio_block_map: Vec::new(),
-            data_stream_layout: vec![DataChunkLayout { hash: 7, uncomp_len: 4096 }],
+            data_stream_layout: vec![DataChunkLayout {
+                hash: 7,
+                uncomp_len: 4096,
+            }],
             subheader_index: Vec::new(),
             disc_exception_index: vec![(3, 0)],
             integrity_hash: 0xABCD,
@@ -315,7 +320,9 @@ mod tests {
     #[test]
     fn an_empty_chunk_is_refused() {
         let mut manifest = manifest();
-        manifest.data_stream_layout.push(DataChunkLayout { hash: 8, uncomp_len: 0 });
+        manifest
+            .data_stream_layout
+            .push(DataChunkLayout { hash: 8, uncomp_len: 0 });
         assert!(matches!(
             check_manifest_sizes(&manifest, 1),
             Err(DecodeError::EmptyChunk { disc: 1, position: 1 })
@@ -324,7 +331,8 @@ mod tests {
 
     fn sample_format_data() -> SSMDFormatData {
         SSMDFormatData::build_format_data(
-            76, &SSMDSectionLengths {
+            76,
+            &SSMDSectionLengths {
                 disc_manifest: 100,
                 data_dictionary: 2000,
                 chunk_index: 300,

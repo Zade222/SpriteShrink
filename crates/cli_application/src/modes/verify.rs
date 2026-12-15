@@ -17,13 +17,12 @@ use serde::{Deserialize, Serialize};
 use tracing::debug;
 
 use sprite_shrink::{
-    SSMC_UID,
-    FileHeader, Hashable, HashType, IsCancelled, ParsedSSMC
+    SSMC_UID, FileHeader, Hashable, HashType, IsCancelled, ParsedSSMC,
 };
 use sprite_shrink_cd::{SSMD_UID, ParsedSSMD, write_disc};
 
 use super::extract::{
-    EntryPlan, decode_ssmc_file, disc_size, ssmc_entry, ssmd_entry
+    EntryPlan, decode_ssmc_file, disc_size, ssmc_entry, ssmd_entry,
 };
 use crate::{
     archive_parser::{get_file_header, get_ssmc_prefix, get_ssmd_prefix},
@@ -63,10 +62,12 @@ pub fn run_verify(
     /*The match has no catch-all arm, so a new hash type doesn't compile
     until it's handled here.*/
     let (entries, bytes) = match HashType::try_from(header.hash_type)? {
-        HashType::Xxh3_64 =>
-            dispatch_verify::<u64>(file_path, &header, args, running)?,
-        HashType::Xxh3_128 =>
-            dispatch_verify::<u128>(file_path, &header, args, running)?,
+        HashType::Xxh3_64 => {
+            dispatch_verify::<u64>(file_path, &header, args, running)?
+        }
+        HashType::Xxh3_128 => {
+            dispatch_verify::<u128>(file_path, &header, args, running)?
+        }
     };
 
     if !args.quiet {
@@ -85,14 +86,14 @@ fn dispatch_verify<H>(
     running: &AtomicBool,
 ) -> Result<(usize, u64), CliError>
 where
-    H: Hashable +
-        Display +
-        Eq +
-        Hash +
-        Ord +
-        Serialize +
-        for<'de> Deserialize<'de> +
-        for<'de> Decode<'de>,
+    H: Hashable
+        + Display
+        + Eq
+        + Hash
+        + Ord
+        + Serialize
+        + for<'de> Deserialize<'de>
+        + for<'de> Decode<'de>,
 {
     match header.format_id {
         SSMC_UID => {
@@ -149,10 +150,17 @@ where
 
     for index in 0..count {
         let (fmp, entry) = ssmc_entry(&prefix.manifests, &prefix.toc, index)?;
-        decode_ssmc_file(&archive, prefix, fmp, worker_count, running, |data| {
-            bar.inc(data.len() as u64);
-            Ok(())
-        })
+        decode_ssmc_file(
+            &archive,
+            prefix,
+            fmp,
+            worker_count,
+            running,
+            |data| {
+                bar.inc(data.len() as u64);
+                Ok(())
+            },
+        )
         .map_err(|e| failed_entry(&entry.filename, e))?;
         debug!("{} verified", entry.filename);
     }
@@ -175,7 +183,8 @@ where
     let count = prefix.toc.len();
     let mut total = 0_u64;
     for index in 0..count {
-        let (dm, entry) = ssmd_entry(&prefix.disc_manifests, &prefix.toc, index)?;
+        let (dm, entry) =
+            ssmd_entry(&prefix.disc_manifests, &prefix.toc, index)?;
         let plan = EntryPlan::new(
             index,
             vec![entry.filename.clone()],
@@ -192,7 +201,8 @@ where
     let bar = byte_bar(shows_progress(args), total, "Verifying discs...");
 
     for index in 0..count {
-        let (dm, entry) = ssmd_entry(&prefix.disc_manifests, &prefix.toc, index)?;
+        let (dm, entry) =
+            ssmd_entry(&prefix.disc_manifests, &prefix.toc, index)?;
         /*write_disc writes through a BufWriter. With no buffer, each write
         goes straight to the sink, which discards it.*/
         let mut sink = BufWriter::with_capacity(0, io::sink());

@@ -14,7 +14,8 @@ use crate::{
 };
 
 /// Reads stored data through the archive's source.
-type StoredRead = Box<dyn Fn(ChunkLocation) -> Result<Vec<u8>, FfiError> + Send>;
+type StoredRead =
+    Box<dyn Fn(ChunkLocation) -> Result<Vec<u8>, FfiError> + Send>;
 
 /// A reader borrows its archive for as long as it lives, which C can't
 /// express, so the borrow is `'static` here and `ssmd_disc_reader_open`'s
@@ -44,7 +45,8 @@ fn open_with<H>(
 where
     H: Hashable + Display + Copy + Eq,
 {
-    let manifest = parsed.disc_manifests.get(disc).ok_or(SsStatus::DiscOutOfRange)?;
+    let manifest =
+        parsed.disc_manifests.get(disc).ok_or(SsStatus::DiscOutOfRange)?;
     let read_stored: StoredRead = Box::new(|location: ChunkLocation| {
         source.read(location.offset, location.compressed_length as usize)
     });
@@ -116,8 +118,12 @@ pub unsafe extern "C" fn ssmd_disc_reader_open(
         Err(status) => return status,
     }
     let reader = match &archive.parsed {
-        Parsed::U64(parsed) => open_with(parsed, &archive.source, disc).map(Reader::U64),
-        Parsed::U128(parsed) => open_with(parsed, &archive.source, disc).map(Reader::U128),
+        Parsed::U64(parsed) => {
+            open_with(parsed, &archive.source, disc).map(Reader::U64)
+        }
+        Parsed::U128(parsed) => {
+            open_with(parsed, &archive.source, disc).map(Reader::U128)
+        }
     };
     match reader {
         Ok(reader) => {
@@ -193,7 +199,8 @@ pub unsafe extern "C" fn ssmd_disc_reader_read(
     };
     /*Checked before the buffer is touched, so a count too large for the
     buffer's length to be computed is refused, never used.*/
-    let in_range = (first_sector as usize).checked_add(count)
+    let in_range = (first_sector as usize)
+        .checked_add(count)
         .is_some_and(|end| end <= sector_count);
     if !in_range {
         return SsStatus::ReadOutOfRange;

@@ -116,11 +116,7 @@ pub fn first_difference(actual: &[u8], expected: &[u8]) -> Option<String> {
 #[track_caller]
 pub fn assert_bytes_eq(actual: &[u8], expected: &[u8], what: &str) {
     let difference = first_difference(actual, expected);
-    assert!(
-        difference.is_none(),
-        "{what}: {}",
-        difference.unwrap_or_default()
-    );
+    assert!(difference.is_none(), "{what}: {}", difference.unwrap_or_default());
 }
 
 /// Archive entry names that would lead extraction out of its folder, or

@@ -8,24 +8,26 @@ use std::{
     marker::PhantomData,
     mem::offset_of,
     ptr, slice,
-    sync::{Arc, Mutex, PoisonError, atomic::{AtomicUsize, Ordering}},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use bitcode::{Encode, encode};
 use sprite_shrink_test_support::assert_bytes_eq;
 use sprite_shrink::{
-    HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_DICTIONARY_SIZE,
-    ChunkLocation, ChunkOptions, ChunkStorage, CompressOptions,
-    CompressionResult, DictionaryTraining, FileHeader, FileManifestParent, Hashable, InputFile,
+    HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_DICTIONARY_SIZE, ChunkLocation,
+    ChunkOptions, ChunkStorage, CompressOptions, CompressionResult,
+    DictionaryTraining, FileHeader, FileManifestParent, Hashable, InputFile,
     SSAChunkMeta, SSMCFormatData, SSMCTocEntry, SpriteShrinkError,
     build_ssmc_prefix, chunk_files, chunk_layout_order, parse_file_header,
     parse_format_data,
     ffi::{
         SS_DICTIONARY_FAST, SS_DICTIONARY_FULL, SS_STORAGE_MEMORY,
-        SS_STORAGE_SOURCE,
-        SsCallbackStatus, SsStatus, SsmcArchive, SsChunkOptions,
-        SsCompressOptions, SsCompressed, SsmcCompressor, SsmcFileReader,
-        SsmcInput, SsProgress, SsStage,
+        SS_STORAGE_SOURCE, SsCallbackStatus, SsStatus, SsmcArchive,
+        SsChunkOptions, SsCompressOptions, SsCompressed, SsmcCompressor,
+        SsmcFileReader, SsmcInput, SsProgress, SsStage,
         ssmc_archive_file_count, ssmc_archive_free, ssmc_archive_open_memory,
         ssmc_archive_open_reader, ssmc_compressor_chunk,
         ssmc_compressor_compress, ssmc_compressor_free, ssmc_compressor_new,
@@ -41,17 +43,15 @@ const CHUNKS: [&[u8]; 3] = [b"AAAA", b"BBB", b"CCCCC"];
 /// Each file's name and the `CHUNKS` it's made of. They're out of name
 /// order so the tests see the table of contents get sorted, two share a
 /// chunk, and one is empty.
-const FILES: [(&str, &[usize]); 3] = [
-    ("b.bin", &[0, 1]),
-    ("a.bin", &[0, 2]),
-    ("c.bin", &[]),
-];
+const FILES: [(&str, &[usize]); 3] =
+    [("b.bin", &[0, 1]), ("a.bin", &[0, 2]), ("c.bin", &[])];
 
 /// The chunk metadata of a file made of `CHUNKS` `chunks`, with `hashes`
 /// standing for their hashes.
-fn chunk_metadata<H: Copy>(hashes: [H; 3], chunks: &[usize])
-    -> Vec<SSAChunkMeta<H>>
-{
+fn chunk_metadata<H: Copy>(
+    hashes: [H; 3],
+    chunks: &[usize],
+) -> Vec<SSAChunkMeta<H>> {
     let mut offset = 0;
 
     chunks
@@ -67,19 +67,30 @@ fn chunk_metadata<H: Copy>(hashes: [H; 3], chunks: &[usize])
 
 /// The table of contents and manifests of `FILES`, sorted by name as an
 /// archive lists them.
-fn files_metadata<H: Copy>(hashes: [H; 3]) -> (Vec<SSMCTocEntry>, Vec<FileManifestParent<H>>) {
+fn files_metadata<H: Copy>(
+    hashes: [H; 3],
+) -> (Vec<SSMCTocEntry>, Vec<FileManifestParent<H>>) {
     let mut files = FILES;
     files.sort_by_key(|&(name, _)| name);
-    files.iter().map(|&(name, chunks)| {
-        let chunk_metadata = chunk_metadata(hashes, chunks);
-        let size = chunk_metadata.iter().map(|chunk| u64::from(chunk.length)).sum();
-        let entry = SSMCTocEntry { filename: name.to_owned(), uncompressed_size: size };
-        let manifest = FileManifestParent {
-            chunk_count: chunk_metadata.len() as u64,
-            chunk_metadata,
-        };
-        (entry, manifest)
-    }).unzip()
+    files
+        .iter()
+        .map(|&(name, chunks)| {
+            let chunk_metadata = chunk_metadata(hashes, chunks);
+            let size = chunk_metadata
+                .iter()
+                .map(|chunk| u64::from(chunk.length))
+                .sum();
+            let entry = SSMCTocEntry {
+                filename: name.to_owned(),
+                uncompressed_size: size,
+            };
+            let manifest = FileManifestParent {
+                chunk_count: chunk_metadata.len() as u64,
+                chunk_metadata,
+            };
+            (entry, manifest)
+        })
+        .unzip()
 }
 
 /// Bytes the reading tests put after an archive's prefix, where its stored
@@ -97,7 +108,11 @@ where
 
 /// [`rust_archive`], with each chunk's stored length in the chunk index
 /// `stored_len`.
-fn rust_archive_stored_as<H>(hashes: [H; 3], hash_type: u8, stored_len: u32) -> Vec<u8>
+fn rust_archive_stored_as<H>(
+    hashes: [H; 3],
+    hash_type: u8,
+    stored_len: u32,
+) -> Vec<u8>
 where
     H: Copy + Eq + Hash + Encode,
 {
@@ -112,7 +127,10 @@ where
         .iter()
         .zip(0_u64..)
         .map(|(&hash, i)| {
-            (hash, ChunkLocation { offset: i * 10, compressed_length: stored_len })
+            (
+                hash,
+                ChunkLocation { offset: i * 10, compressed_length: stored_len },
+            )
         })
         .collect();
     let enc_chunk_index = encode(&chunk_index);
@@ -124,17 +142,21 @@ where
         enc_chunk_index,
     };
 
-    let mut archive = build_ssmc_prefix(&toc, &manifests, &comp, hash_type).unwrap();
+    let mut archive =
+        build_ssmc_prefix(&toc, &manifests, &comp, hash_type).unwrap();
     archive.extend_from_slice(DATA_AFTER_PREFIX);
     archive
 }
 
 /// Where `archive`'s metadata ends and its stored chunks begin.
 fn prefix_len(archive: &[u8]) -> usize {
-    let header = parse_file_header(&archive[..FileHeader::HEADER_SIZE as usize]).unwrap();
+    let header =
+        parse_file_header(&archive[..FileHeader::HEADER_SIZE as usize])
+            .unwrap();
     let start = header.format_data_offset as usize;
     let format_data =
-        parse_format_data(&archive[start..start + size_of::<SSMCFormatData>()]).unwrap();
+        parse_format_data(&archive[start..start + size_of::<SSMCFormatData>()])
+            .unwrap();
     usize::try_from(format_data.metadata_prefix_end()).unwrap()
 }
 
@@ -194,8 +216,11 @@ struct Inputs {
 
 impl Inputs {
     fn new(files: &[(String, Vec<u8>)]) -> Self {
-        let files = files.iter()
-            .map(|(name, data)| (CString::new(name.as_str()).unwrap(), data.clone()))
+        let files = files
+            .iter()
+            .map(|(name, data)| {
+                (CString::new(name.as_str()).unwrap(), data.clone())
+            })
             .collect();
         Self { files, fail_at: None, reads: AtomicUsize::new(0) }
     }
@@ -203,8 +228,12 @@ impl Inputs {
     /// The inputs as `ssmc_compressor_new` takes them, pointing into
     /// `self`.
     fn c_inputs(&self) -> Vec<SsmcInput> {
-        self.files.iter()
-            .map(|(name, data)| SsmcInput { name: name.as_ptr(), size: data.len() as u64 })
+        self.files
+            .iter()
+            .map(|(name, data)| SsmcInput {
+                name: name.as_ptr(),
+                size: data.len() as u64,
+            })
             .collect()
     }
 }
@@ -252,7 +281,10 @@ impl ProgressLog {
     }
 }
 
-unsafe extern "C" fn log_progress(user_data: *mut c_void, progress: *const SsProgress) -> i32 {
+unsafe extern "C" fn log_progress(
+    user_data: *mut c_void,
+    progress: *const SsProgress,
+) -> i32 {
     // SAFETY: these tests pass a `ProgressLog` that outlives the
     // compressor; its lock makes it safe to use from any thread.
     let log = unsafe { &*user_data.cast::<ProgressLog>() };
@@ -260,7 +292,8 @@ unsafe extern "C" fn log_progress(user_data: *mut c_void, progress: *const SsPro
     let report = unsafe { *progress };
     // A panic can't unwind out of an `extern "C"` function, so a poisoned
     // lock is recovered rather than unwrapped.
-    let mut reports = log.reports.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut reports =
+        log.reports.lock().unwrap_or_else(PoisonError::into_inner);
     reports.push(report);
     match log.stop_at {
         Some((at, status)) if reports.len() > at => status,
@@ -284,7 +317,12 @@ impl Drop for Compressor<'_> {
 }
 
 fn chunk_options(hash_type: u8, storage: u8) -> SsChunkOptions {
-    SsChunkOptions { hash_type, storage, window_size: WINDOW_SIZE, worker_count: WORKER_COUNT }
+    SsChunkOptions {
+        hash_type,
+        storage,
+        window_size: WINDOW_SIZE,
+        worker_count: WORKER_COUNT,
+    }
 }
 
 fn compress_options() -> SsCompressOptions {
@@ -340,7 +378,9 @@ impl<'a> Compressor<'a> {
     fn unique_size(&self) -> Result<u64, SsStatus> {
         let mut size = 0;
         // SAFETY: the compressor is live and `size` is a local.
-        match unsafe { ssmc_compressor_unique_size(self.compressor, &raw mut size) } {
+        match unsafe {
+            ssmc_compressor_unique_size(self.compressor, &raw mut size)
+        } {
             SsStatus::Ok => Ok(size),
             status => Err(status),
         }
@@ -350,7 +390,10 @@ impl<'a> Compressor<'a> {
         self.test_compression_with(DICTIONARY_SIZE)
     }
 
-    fn test_compression_with(&mut self, dictionary_size: u64) -> Result<u64, SsStatus> {
+    fn test_compression_with(
+        &mut self,
+        dictionary_size: u64,
+    ) -> Result<u64, SsStatus> {
         let mut size = 0;
         // SAFETY: the compressor is live, used by this thread only, and
         // `size` is a local.
@@ -384,8 +427,16 @@ impl<'a> Compressor<'a> {
 
     /// Compresses with `options`, writing to `sink`, and returns the
     /// prefix.
-    fn compress_to(&mut self, options: SsCompressOptions, sink: &mut Sink) -> Result<Vec<u8>, SsStatus> {
-        let mut out = SsCompressed { prefix: ptr::null(), prefix_len: 0, dictionary_size: 0 };
+    fn compress_to(
+        &mut self,
+        options: SsCompressOptions,
+        sink: &mut Sink,
+    ) -> Result<Vec<u8>, SsStatus> {
+        let mut out = SsCompressed {
+            prefix: ptr::null(),
+            prefix_len: 0,
+            dictionary_size: 0,
+        };
         // SAFETY: the compressor is live and used by this thread only,
         // `collect` is called on this thread with `sink`, borrowed for the
         // call, and `out` is a local.
@@ -403,33 +454,52 @@ impl<'a> Compressor<'a> {
         }
         // SAFETY: the compressor owns `prefix_len` bytes at `prefix` until
         // it's freed, which `self` keeps from happening during this borrow.
-        Ok(unsafe { slice::from_raw_parts(out.prefix, out.prefix_len) }.to_vec())
+        Ok(unsafe { slice::from_raw_parts(out.prefix, out.prefix_len) }
+            .to_vec())
     }
 }
 
 /// `files` compressed through the compressor, chunked first with a larger
 /// window and then again with `WINDOW_SIZE`, as a host tuning the window
 /// does, and verified.
-fn c_archive(files: &[(String, Vec<u8>)], hash_type: u8, storage: u8) -> Vec<u8> {
+fn c_archive(
+    files: &[(String, Vec<u8>)],
+    hash_type: u8,
+    storage: u8,
+) -> Vec<u8> {
     let inputs = Inputs::new(files);
     let mut compressor = Compressor::new(&inputs).unwrap();
-    let trial = SsChunkOptions { window_size: 4 * WINDOW_SIZE, ..chunk_options(hash_type, storage) };
+    let trial = SsChunkOptions {
+        window_size: 4 * WINDOW_SIZE,
+        ..chunk_options(hash_type, storage)
+    };
     assert_eq!(compressor.chunk(trial), SsStatus::Ok);
     assert!(compressor.test_compression().unwrap() > 0);
-    assert_eq!(compressor.chunk(chunk_options(hash_type, storage)), SsStatus::Ok);
+    assert_eq!(
+        compressor.chunk(chunk_options(hash_type, storage)),
+        SsStatus::Ok
+    );
     assert_eq!(compressor.verify(), SsStatus::Ok);
     compressor.compress().unwrap()
 }
 
 /// `files` compressed with the Rust API, in memory, with the settings
 /// `c_archive` uses.
-fn rust_compressed_archive<H>(files: &[(String, Vec<u8>)], hash_type: u8) -> Vec<u8>
+fn rust_compressed_archive<H>(
+    files: &[(String, Vec<u8>)],
+    hash_type: u8,
+) -> Vec<u8>
 where
     H: Hashable + Ord + Display + Encode,
 {
-    let data: Arc<Vec<Vec<u8>>> = Arc::new(files.iter().map(|(_, data)| data.clone()).collect());
-    let inputs = files.iter()
-        .map(|(name, data)| InputFile { name: name.clone(), size: data.len() as u64 })
+    let data: Arc<Vec<Vec<u8>>> =
+        Arc::new(files.iter().map(|(_, data)| data.clone()).collect());
+    let inputs = files
+        .iter()
+        .map(|(name, data)| InputFile {
+            name: name.clone(),
+            size: data.len() as u64,
+        })
         .collect();
     let read = move |input: usize, offset: u64, buf: &mut [u8]| {
         let start = usize::try_from(offset).unwrap();
@@ -441,7 +511,9 @@ where
         worker_threads: WORKER_COUNT,
         storage: ChunkStorage::Memory,
     };
-    let chunked = chunk_files::<H, _, _, _, _>(inputs, read, || false, options, |_| {}).unwrap();
+    let chunked =
+        chunk_files::<H, _, _, _, _>(inputs, read, || false, options, |_| {})
+            .unwrap();
 
     let mut stored = Vec::new();
     let options = CompressOptions {
@@ -468,8 +540,14 @@ const STORAGES: [u8; 2] = [SS_STORAGE_MEMORY, SS_STORAGE_SOURCE];
 fn the_compressor_builds_the_archive_the_rust_api_builds() {
     let files = round_trip_files();
     let expected = [
-        (HASH_TYPE_XXH3_64, rust_compressed_archive::<u64>(&files, HASH_TYPE_XXH3_64)),
-        (HASH_TYPE_XXH3_128, rust_compressed_archive::<u128>(&files, HASH_TYPE_XXH3_128)),
+        (
+            HASH_TYPE_XXH3_64,
+            rust_compressed_archive::<u64>(&files, HASH_TYPE_XXH3_64),
+        ),
+        (
+            HASH_TYPE_XXH3_128,
+            rust_compressed_archive::<u128>(&files, HASH_TYPE_XXH3_128),
+        ),
     ];
     for (hash_type, rust) in expected {
         for storage in STORAGES {
@@ -487,7 +565,10 @@ fn the_compressor_builds_the_archive_the_rust_api_builds() {
 fn a_compressor_that_has_compressed_only_frees() {
     let inputs = Inputs::new(&small_files());
     let mut compressor = Compressor::new(&inputs).unwrap();
-    assert_eq!(compressor.chunk(chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY)), SsStatus::Ok);
+    assert_eq!(
+        compressor.chunk(chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY)),
+        SsStatus::Ok
+    );
     compressor.compress().unwrap();
 
     let chunk = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY);
@@ -499,14 +580,22 @@ fn a_compressor_that_has_compressed_only_frees() {
 /// The reports of one stage, checked to start at 0 of `total` and to
 /// count up to it.
 fn assert_stage_counts_up(reports: &[SsProgress], stage: SsStage, total: u64) {
-    let stage_reports: Vec<_> = reports.iter().filter(|report| report.stage == stage).collect();
+    let stage_reports: Vec<_> =
+        reports.iter().filter(|report| report.stage == stage).collect();
     assert_eq!(
         stage_reports.first().map(|report| (report.done, report.total)),
         Some((0, total)),
         "{stage:?}"
     );
-    assert!(stage_reports.windows(2).all(|pair| pair[0].done <= pair[1].done), "{stage:?}");
-    assert_eq!(stage_reports.last().map(|report| report.done), Some(total), "{stage:?}");
+    assert!(
+        stage_reports.windows(2).all(|pair| pair[0].done <= pair[1].done),
+        "{stage:?}"
+    );
+    assert_eq!(
+        stage_reports.last().map(|report| report.done),
+        Some(total),
+        "{stage:?}"
+    );
 }
 
 #[test]
@@ -521,10 +610,17 @@ fn files_are_chunked_and_verified_through_the_compressor() {
             let mut compressor = Compressor::new(&inputs).unwrap();
             compressor.log_progress_to(&log);
 
-            assert_eq!(compressor.chunk(chunk_options(hash_type, storage)), SsStatus::Ok, "{case}");
+            assert_eq!(
+                compressor.chunk(chunk_options(hash_type, storage)),
+                SsStatus::Ok,
+                "{case}"
+            );
             let unique = compressor.unique_size().unwrap();
             // patched.bin repeats most of base.bin.
-            assert!(unique > 0 && unique < total, "{case}: {unique} of {total}");
+            assert!(
+                unique > 0 && unique < total,
+                "{case}: {unique} of {total}"
+            );
             assert_eq!(compressor.verify(), SsStatus::Ok, "{case}");
 
             let reports = log.reports();
@@ -532,7 +628,10 @@ fn files_are_chunked_and_verified_through_the_compressor() {
             assert_stage_counts_up(&reports, SsStage::Verifying, total);
             assert!(
                 reports.iter().all(|report| {
-                    matches!(report.stage, SsStage::Chunking | SsStage::Verifying)
+                    matches!(
+                        report.stage,
+                        SsStage::Chunking | SsStage::Verifying
+                    )
                 }),
                 "{case}"
             );
@@ -550,9 +649,14 @@ fn a_failing_or_cancelling_callback_stops_the_compressor_with_its_status() {
     ] {
         // The read callback, while chunking: the compressor is left
         // without chunks.
-        let inputs = Inputs { fail_at: Some((0, respond)), ..Inputs::new(&files) };
+        let inputs =
+            Inputs { fail_at: Some((0, respond)), ..Inputs::new(&files) };
         let mut compressor = Compressor::new(&inputs).unwrap();
-        assert_eq!(compressor.chunk(chunk), expected, "chunking, read {respond}");
+        assert_eq!(
+            compressor.chunk(chunk),
+            expected,
+            "chunking, read {respond}"
+        );
         assert_eq!(compressor.verify(), SsStatus::OutOfOrder, "read {respond}");
 
         // The read callback, while verifying from source: the chunks stay.
@@ -561,7 +665,10 @@ fn a_failing_or_cancelling_callback_stops_the_compressor_with_its_status() {
         assert_eq!(compressor.chunk(chunk), SsStatus::Ok);
         let inputs_read = inputs.reads.load(Ordering::SeqCst);
         drop(compressor);
-        let inputs = Inputs { fail_at: Some((inputs_read, respond)), ..Inputs::new(&files) };
+        let inputs = Inputs {
+            fail_at: Some((inputs_read, respond)),
+            ..Inputs::new(&files)
+        };
         let mut compressor = Compressor::new(&inputs).unwrap();
         assert_eq!(compressor.chunk(chunk), SsStatus::Ok);
         assert_eq!(compressor.verify(), expected, "verifying, read {respond}");
@@ -571,14 +678,28 @@ fn a_failing_or_cancelling_callback_stops_the_compressor_with_its_status() {
         // reads: stopping at its first report, and at its second, once a
         // file is chunked.
         let inputs = Inputs::new(&files);
-        let at_start = ProgressLog { stop_at: Some((0, respond)), ..ProgressLog::default() };
-        let at_end = ProgressLog { stop_at: Some((1, respond)), ..ProgressLog::default() };
+        let at_start = ProgressLog {
+            stop_at: Some((0, respond)),
+            ..ProgressLog::default()
+        };
+        let at_end = ProgressLog {
+            stop_at: Some((1, respond)),
+            ..ProgressLog::default()
+        };
         let mut compressor = Compressor::new(&inputs).unwrap();
         let memory = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY);
         for log in [&at_start, &at_end] {
             compressor.log_progress_to(log);
-            assert_eq!(compressor.chunk(memory), expected, "progress {respond}");
-            assert_eq!(compressor.verify(), SsStatus::OutOfOrder, "progress {respond}");
+            assert_eq!(
+                compressor.chunk(memory),
+                expected,
+                "progress {respond}"
+            );
+            assert_eq!(
+                compressor.verify(),
+                SsStatus::OutOfOrder,
+                "progress {respond}"
+            );
         }
     }
 }
@@ -595,14 +716,18 @@ fn a_progress_callback_stops_compressing_at_the_next_chunk() {
     size, and the rest together after it's written, so a stop after the
     second chunk is past the last fetch.*/
     let cancelled = SsCallbackStatus::Cancelled as i32;
-    let log = ProgressLog { stop_at: Some((3, cancelled)), ..ProgressLog::default() };
+    let log =
+        ProgressLog { stop_at: Some((3, cancelled)), ..ProgressLog::default() };
     let mut compressor = Compressor::new(&inputs).unwrap();
     let chunk = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY);
     assert_eq!(compressor.chunk(chunk), SsStatus::Ok);
     compressor.log_progress_to(&log);
 
     let mut sink = Sink::new(SsCallbackStatus::Ok as i32);
-    assert_eq!(compressor.compress_to(compress_options(), &mut sink), Err(SsStatus::Cancelled));
+    assert_eq!(
+        compressor.compress_to(compress_options(), &mut sink),
+        Err(SsStatus::Cancelled)
+    );
     assert_eq!(sink.writes, 2);
     let reports = log.reports();
     assert_eq!(reports.len(), 4, "{reports:?}");
@@ -617,16 +742,29 @@ fn creating_a_compressor_refuses_null_pointers_and_bad_names() {
     let c_inputs = inputs.c_inputs();
     let user_data: *mut c_void = ptr::from_ref(&inputs).cast_mut().cast();
     let mut out = ptr::null_mut();
-    let new = |inputs: *const SsmcInput, count, out: *mut *mut SsmcCompressor| {
+    let new = |inputs: *const SsmcInput,
+               count,
+               out: *mut *mut SsmcCompressor| {
         // SAFETY: each case passes `count` inputs at `inputs` or null, and
         // a local or null for `out`; none of them succeeds.
-        unsafe { ssmc_compressor_new(inputs, count, Some(read_input), user_data, out) }
+        unsafe {
+            ssmc_compressor_new(inputs, count, Some(read_input), user_data, out)
+        }
     };
     assert_eq!(new(ptr::null(), 1, &raw mut out), SsStatus::NullArgument);
-    assert_eq!(new(c_inputs.as_ptr(), c_inputs.len(), ptr::null_mut()), SsStatus::NullArgument);
+    assert_eq!(
+        new(c_inputs.as_ptr(), c_inputs.len(), ptr::null_mut()),
+        SsStatus::NullArgument
+    );
     // SAFETY: a null read callback is refused before anything is read.
     let status = unsafe {
-        ssmc_compressor_new(c_inputs.as_ptr(), c_inputs.len(), None, user_data, &raw mut out)
+        ssmc_compressor_new(
+            c_inputs.as_ptr(),
+            c_inputs.len(),
+            None,
+            user_data,
+            &raw mut out,
+        )
     };
     assert_eq!(status, SsStatus::NullArgument);
 
@@ -640,7 +778,11 @@ fn creating_a_compressor_refuses_null_pointers_and_bad_names() {
     for (name, expected) in names {
         let mut with_name = c_inputs.clone();
         with_name.push(SsmcInput { name, size: 0 });
-        assert_eq!(new(with_name.as_ptr(), with_name.len(), &raw mut out), expected, "{name:?}");
+        assert_eq!(
+            new(with_name.as_ptr(), with_name.len(), &raw mut out),
+            expected,
+            "{name:?}"
+        );
     }
     assert!(out.is_null());
 }
@@ -659,8 +801,14 @@ fn the_compressor_refuses_bad_options_and_calls_out_of_order() {
     assert_eq!(compressor.chunk(chunk), SsStatus::Ok);
     let bad_options = [
         (SsChunkOptions { storage: 2, ..chunk }, SsStatus::InvalidArgument),
-        (SsChunkOptions { hash_type: 0, ..chunk }, SsStatus::UnsupportedHashType),
-        (SsChunkOptions { window_size: 1, ..chunk }, SsStatus::InvalidWindowSize),
+        (
+            SsChunkOptions { hash_type: 0, ..chunk },
+            SsStatus::UnsupportedHashType,
+        ),
+        (
+            SsChunkOptions { window_size: 1, ..chunk },
+            SsStatus::InvalidWindowSize,
+        ),
     ];
     for (options, expected) in bad_options {
         assert_eq!(compressor.chunk(options), expected, "{options:?}");
@@ -669,10 +817,16 @@ fn the_compressor_refuses_bad_options_and_calls_out_of_order() {
     // So do a dictionary size over the limit and an unknown training
     // level, which compressing checks before using the chunks up.
     let too_large = MAX_DICTIONARY_SIZE + 1;
-    assert_eq!(compressor.test_compression_with(too_large), Err(SsStatus::InvalidArgument));
+    assert_eq!(
+        compressor.test_compression_with(too_large),
+        Err(SsStatus::InvalidArgument)
+    );
     let bad_compress = [
         SsCompressOptions { dictionary_size: too_large, ..compress_options() },
-        SsCompressOptions { dictionary_training: SS_DICTIONARY_FULL + 1, ..compress_options() },
+        SsCompressOptions {
+            dictionary_training: SS_DICTIONARY_FULL + 1,
+            ..compress_options()
+        },
     ];
     for options in bad_compress {
         let mut sink = Sink::new(SsCallbackStatus::Ok as i32);
@@ -695,7 +849,8 @@ fn the_compressor_calls_refuse_null_pointers() {
     let null = ptr::null_mut();
     let mut size = 0_u64;
     let mut estimate = 0_u64;
-    let mut compressed = SsCompressed { prefix: ptr::null(), prefix_len: 0, dictionary_size: 0 };
+    let mut compressed =
+        SsCompressed { prefix: ptr::null(), prefix_len: 0, dictionary_size: 0 };
     let handle = compressor.compressor;
     let options = compress_options();
     // Each call passes one null where a pointer is needed, which the
@@ -710,21 +865,61 @@ fn the_compressor_calls_refuse_null_pointers() {
         // SAFETY: a null `out_size`; the compressor is live.
         unsafe { ssmc_compressor_unique_size(handle, ptr::null_mut()) },
         // SAFETY: a null compressor; `estimate` is a local.
-        unsafe { ssmc_compressor_test_compression(null, 3, 1024, 1, &raw mut estimate) },
+        unsafe {
+            ssmc_compressor_test_compression(
+                null,
+                3,
+                1024,
+                1,
+                &raw mut estimate,
+            )
+        },
         // SAFETY: a null `out_size`; the compressor is live and used by
         // this thread only.
-        unsafe { ssmc_compressor_test_compression(handle, 3, 1024, 1, ptr::null_mut()) },
+        unsafe {
+            ssmc_compressor_test_compression(
+                handle,
+                3,
+                1024,
+                1,
+                ptr::null_mut(),
+            )
+        },
         // SAFETY: a null compressor.
         unsafe { ssmc_compressor_verify(null, 1) },
         // SAFETY: a null compressor, refused before `collect` is called;
         // `compressed` is a local.
-        unsafe { ssmc_compressor_compress(null, options, Some(collect), ptr::null_mut(), &raw mut compressed) },
+        unsafe {
+            ssmc_compressor_compress(
+                null,
+                options,
+                Some(collect),
+                ptr::null_mut(),
+                &raw mut compressed,
+            )
+        },
         // SAFETY: a null `write`; the compressor is live and used by this
         // thread only.
-        unsafe { ssmc_compressor_compress(handle, options, None, ptr::null_mut(), &raw mut compressed) },
+        unsafe {
+            ssmc_compressor_compress(
+                handle,
+                options,
+                None,
+                ptr::null_mut(),
+                &raw mut compressed,
+            )
+        },
         // SAFETY: a null `out`, refused before `collect` is called; the
         // compressor is live and used by this thread only.
-        unsafe { ssmc_compressor_compress(handle, options, Some(collect), ptr::null_mut(), ptr::null_mut()) },
+        unsafe {
+            ssmc_compressor_compress(
+                handle,
+                options,
+                Some(collect),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        },
     ];
     for (index, status) in statuses.into_iter().enumerate() {
         assert_eq!(status, SsStatus::NullArgument, "call {index}");
@@ -772,23 +967,38 @@ fn assert_round_trip_extracts_original_files(hash_type: u8) {
     for how in [Open::Memory, Open::Reader] {
         let opened = Opened::open(how, &host).unwrap();
         for (file, (name, original)) in files.iter().enumerate() {
-            assert_bytes_eq(&opened.write(file).unwrap(), original, &format!("{how:?}: {name}"));
+            assert_bytes_eq(
+                &opened.write(file).unwrap(),
+                original,
+                &format!("{how:?}: {name}"),
+            );
 
             // Read through a reader in pieces of an odd length, last piece
             // first, so most reads start inside a chunk another read
             // decoded.
             let mut reader = opened.reader(file).unwrap();
             let mut read = vec![0; original.len()];
-            let pieces: Vec<usize> = (0..original.len()).step_by(1000).collect();
+            let pieces: Vec<usize> =
+                (0..original.len()).step_by(1000).collect();
             for &start in pieces.iter().rev() {
                 let end = (start + 1000).min(original.len());
-                read[start..end].copy_from_slice(&reader.read(start as u64, end - start).unwrap());
+                read[start..end].copy_from_slice(
+                    &reader.read(start as u64, end - start).unwrap(),
+                );
             }
-            assert_bytes_eq(&read, original, &format!("{how:?}: {name}, in pieces"));
+            assert_bytes_eq(
+                &read,
+                original,
+                &format!("{how:?}: {name}, in pieces"),
+            );
             // Then whole, so the chunks at the end, which the reader has
             // dropped from its cache by now, are decoded again.
             let whole = reader.read(0, original.len()).unwrap();
-            assert_bytes_eq(&whole, original, &format!("{how:?}: {name}, whole"));
+            assert_bytes_eq(
+                &whole,
+                original,
+                &format!("{how:?}: {name}, whole"),
+            );
         }
     }
 }
@@ -802,9 +1012,8 @@ fn assert_damaged_chunks_are_never_extracted(hash_type: u8) {
 
     let mut damaged_count = 0;
     // Every 7th byte, cycling through the bits, keeps the run short.
-    for (step, index) in (prefix_len(&archive)..archive.len())
-        .step_by(7)
-        .enumerate()
+    for (step, index) in
+        (prefix_len(&archive)..archive.len()).step_by(7).enumerate()
     {
         let mut damaged = archive.clone();
         damaged[index] ^= 1 << (step % 8);
@@ -879,7 +1088,8 @@ unsafe extern "C" fn read_archive(
     {
         return status;
     }
-    let bytes = usize::try_from(offset).ok()
+    let bytes = usize::try_from(offset)
+        .ok()
         .and_then(|start| host.bytes.get(start..start.checked_add(length)?));
     let Some(bytes) = bytes else {
         return SsCallbackStatus::Error as i32;
@@ -911,7 +1121,11 @@ impl<'a> Opened<'a> {
         // SAFETY: `bytes` stays valid and unchanged while the handle, which
         // borrows it, lives. `archive` is a local.
         let status = unsafe {
-            ssmc_archive_open_memory(bytes.as_ptr(), bytes.len(), &raw mut archive)
+            ssmc_archive_open_memory(
+                bytes.as_ptr(),
+                bytes.len(),
+                &raw mut archive,
+            )
         };
         Self::from(status, archive)
     }
@@ -938,7 +1152,10 @@ impl<'a> Opened<'a> {
         }
     }
 
-    fn from(status: SsStatus, archive: *mut SsmcArchive) -> Result<Self, SsStatus> {
+    fn from(
+        status: SsStatus,
+        archive: *mut SsmcArchive,
+    ) -> Result<Self, SsStatus> {
         match status {
             SsStatus::Ok => Ok(Self { archive, _source: PhantomData }),
             status => Err(status),
@@ -948,7 +1165,8 @@ impl<'a> Opened<'a> {
     fn file_count(&self) -> usize {
         let mut count = 0;
         // SAFETY: the archive is open and `count` is a local.
-        let status = unsafe { ssmc_archive_file_count(self.archive, &raw mut count) };
+        let status =
+            unsafe { ssmc_archive_file_count(self.archive, &raw mut count) };
         assert_eq!(status, SsStatus::Ok);
         count
     }
@@ -978,7 +1196,11 @@ impl<'a> Opened<'a> {
 
     /// File `file`'s bytes, through `ssmc_file_write`, with the write
     /// callback answering `respond` to each call.
-    fn write_responding(&self, file: usize, respond: i32) -> Result<Vec<u8>, SsStatus> {
+    fn write_responding(
+        &self,
+        file: usize,
+        respond: i32,
+    ) -> Result<Vec<u8>, SsStatus> {
         let mut sink = Sink::new(respond);
         // SAFETY: the archive is open, and `collect` is called on this
         // thread with the local `sink`, which outlives the call.
@@ -1005,7 +1227,9 @@ impl<'a> Opened<'a> {
         let mut reader = ptr::null_mut();
         // SAFETY: the archive is open and outlives the reader, which
         // borrows `self`. `reader` is a local.
-        match unsafe { ssmc_file_reader_open(self.archive, file, &raw mut reader) } {
+        match unsafe {
+            ssmc_file_reader_open(self.archive, file, &raw mut reader)
+        } {
             SsStatus::Ok => Ok(FileReader { reader, _archive: PhantomData }),
             status => Err(status),
         }
@@ -1026,7 +1250,11 @@ impl Sink {
     }
 }
 
-unsafe extern "C" fn collect(user_data: *mut c_void, data: *const u8, length: usize) -> i32 {
+unsafe extern "C" fn collect(
+    user_data: *mut c_void,
+    data: *const u8,
+    length: usize,
+) -> i32 {
     // SAFETY: these tests pass a `Sink`, used by nothing else during the
     // call.
     let sink = unsafe { &mut *user_data.cast::<Sink>() };
@@ -1054,12 +1282,21 @@ impl Drop for FileReader<'_> {
 impl FileReader<'_> {
     /// `length` bytes from `offset`, read into an uninitialized buffer, as
     /// one from C's `malloc` is.
-    fn read(&mut self, offset: u64, length: usize) -> Result<Vec<u8>, SsStatus> {
+    fn read(
+        &mut self,
+        offset: u64,
+        length: usize,
+    ) -> Result<Vec<u8>, SsStatus> {
         let mut buffer = Vec::with_capacity(length);
         // SAFETY: the reader is open and used by this thread only, and
         // `buffer` has room for `length` bytes, which nothing else uses.
         let status = unsafe {
-            ssmc_file_reader_read(self.reader, offset, length, buffer.as_mut_ptr())
+            ssmc_file_reader_read(
+                self.reader,
+                offset,
+                length,
+                buffer.as_mut_ptr(),
+            )
         };
         match status {
             SsStatus::Ok => {
@@ -1088,14 +1325,21 @@ fn an_archive_opened_either_way_lists_its_files() {
     for bytes in listed_archives() {
         let host = ArchiveBytes::new(bytes);
         for how in [Open::Memory, Open::Reader] {
-            let opened = Opened::open(how, &host).unwrap_or_else(|status| panic!("{how:?}: {status:?}"));
+            let opened = Opened::open(how, &host)
+                .unwrap_or_else(|status| panic!("{how:?}: {status:?}"));
             assert_eq!(opened.file_count(), 3, "{how:?}");
             let files: Vec<(String, u64)> = (0..3)
-                .map(|file| (opened.name(file).unwrap(), opened.size(file).unwrap()))
+                .map(|file| {
+                    (opened.name(file).unwrap(), opened.size(file).unwrap())
+                })
                 .collect();
             assert_eq!(
                 files,
-                [("a.bin".to_owned(), 9), ("b.bin".to_owned(), 7), ("c.bin".to_owned(), 0)],
+                [
+                    ("a.bin".to_owned(), 9),
+                    ("b.bin".to_owned(), 7),
+                    ("c.bin".to_owned(), 0)
+                ],
                 "{how:?}"
             );
             assert_eq!(opened.name(3), Err(SsStatus::FileOutOfRange));
@@ -1112,7 +1356,11 @@ fn an_archive_opened_either_way_lists_its_files() {
             // An empty file gets no write calls, so this callback's error
             // never comes back.
             let fail = SsCallbackStatus::Error as i32;
-            assert_eq!(opened.write_responding(2, fail), Ok(Vec::new()), "{how:?}");
+            assert_eq!(
+                opened.write_responding(2, fail),
+                Ok(Vec::new()),
+                "{how:?}"
+            );
         }
     }
 }
@@ -1130,7 +1378,10 @@ fn a_damaged_or_cut_short_archive_is_refused_on_opening() {
             // Refused before the prefix is read.
             Open::Reader => SsStatus::ArchiveTooLarge,
         };
-        assert!(matches!(Opened::open(how, &cut), Err(status) if status == expected), "{how:?}");
+        assert!(
+            matches!(Opened::open(how, &cut), Err(status) if status == expected),
+            "{how:?}"
+        );
     }
 
     let mut not_ssmc = bytes.clone();
@@ -1138,7 +1389,8 @@ fn a_damaged_or_cut_short_archive_is_refused_on_opening() {
     let mut no_such_hash = rust_archive([1_u64, 2, 3], HASH_TYPE_XXH3_64);
     no_such_hash[offset_of!(FileHeader, hash_type)] = 0xEE;
     // A reader would allocate a chunk's stored length before reading it.
-    let stored_too_long = rust_archive_stored_as([1_u64, 2, 3], HASH_TYPE_XXH3_64, u32::MAX);
+    let stored_too_long =
+        rust_archive_stored_as([1_u64, 2, 3], HASH_TYPE_XXH3_64, u32::MAX);
     for (bytes, expected) in [
         (not_ssmc, SsStatus::InvalidArchive),
         (no_such_hash, SsStatus::UnsupportedHashType),
@@ -1161,11 +1413,19 @@ fn stored_data_past_the_end_of_the_archive_is_damaged_data() {
         let host = ArchiveBytes::new(bytes[..prefix_len(&bytes)].to_vec());
         for how in [Open::Memory, Open::Reader] {
             let opened = Opened::open(how, &host).unwrap();
-            assert_eq!(opened.reader(0).unwrap().read(0, 1), Err(SsStatus::DamagedData), "{how:?}");
+            assert_eq!(
+                opened.reader(0).unwrap().read(0, 1),
+                Err(SsStatus::DamagedData),
+                "{how:?}"
+            );
             // A write loads the dictionary into zstd, which is C, before it
             // reads anything.
             if !cfg!(miri) {
-                assert_eq!(opened.write(0), Err(SsStatus::DamagedData), "{how:?}");
+                assert_eq!(
+                    opened.write(0),
+                    Err(SsStatus::DamagedData),
+                    "{how:?}"
+                );
             }
         }
     }
@@ -1176,8 +1436,10 @@ fn opening_through_a_reader_reads_only_the_metadata() {
     let [mut bytes, _] = listed_archives();
     let metadata_end = prefix_len(&bytes);
     // A data offset far past the metadata, as damage could leave it.
-    let header = parse_file_header(&bytes[..FileHeader::HEADER_SIZE as usize]).unwrap();
-    let at = header.format_data_offset as usize + offset_of!(SSMCFormatData, data_offset);
+    let header =
+        parse_file_header(&bytes[..FileHeader::HEADER_SIZE as usize]).unwrap();
+    let at = header.format_data_offset as usize
+        + offset_of!(SSMCFormatData, data_offset);
     bytes.resize(metadata_end + 64 * 1024, 0);
     let far = bytes.len() as u64;
     bytes[at..at + 8].copy_from_slice(&far.to_le_bytes());
@@ -1201,9 +1463,16 @@ fn a_failing_or_cancelling_read_callback_stops_a_read_with_its_status() {
             host.reads.load(Ordering::SeqCst)
         };
         // The first read after opening fails, before any chunk is decoded.
-        let host = ArchiveBytes { fail_at: Some((opening, respond)), ..ArchiveBytes::new(bytes.clone()) };
+        let host = ArchiveBytes {
+            fail_at: Some((opening, respond)),
+            ..ArchiveBytes::new(bytes.clone())
+        };
         let opened = Opened::from_reader(&host).unwrap();
-        assert_eq!(opened.reader(0).unwrap().read(0, 1), Err(expected), "{respond}");
+        assert_eq!(
+            opened.reader(0).unwrap().read(0, 1),
+            Err(expected),
+            "{respond}"
+        );
     }
 }
 
@@ -1223,13 +1492,35 @@ fn a_null_archive_reader_out_pointer_or_buffer_is_refused() {
     // library must refuse before using anything else.
     let statuses = [
         // SAFETY: a null `data`; `out_archive` is a local.
-        unsafe { ssmc_archive_open_memory(ptr::null(), 0, &raw mut out_archive) },
+        unsafe {
+            ssmc_archive_open_memory(ptr::null(), 0, &raw mut out_archive)
+        },
         // SAFETY: a null `out_archive`; `bytes` is live.
-        unsafe { ssmc_archive_open_memory(bytes.as_ptr(), bytes.len(), ptr::null_mut()) },
+        unsafe {
+            ssmc_archive_open_memory(
+                bytes.as_ptr(),
+                bytes.len(),
+                ptr::null_mut(),
+            )
+        },
         // SAFETY: a null `read`; `out_archive` is a local.
-        unsafe { ssmc_archive_open_reader(None, ptr::null_mut(), 0, &raw mut out_archive) },
+        unsafe {
+            ssmc_archive_open_reader(
+                None,
+                ptr::null_mut(),
+                0,
+                &raw mut out_archive,
+            )
+        },
         // SAFETY: a null `out_archive`, refused before `read` is called.
-        unsafe { ssmc_archive_open_reader(Some(read_archive), ptr::null_mut(), 0, ptr::null_mut()) },
+        unsafe {
+            ssmc_archive_open_reader(
+                Some(read_archive),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+            )
+        },
         // SAFETY: a null archive; `count` is a local.
         unsafe { ssmc_archive_file_count(ptr::null(), &raw mut count) },
         // SAFETY: a null `out_count`; the archive is open.
@@ -1243,7 +1534,9 @@ fn a_null_archive_reader_out_pointer_or_buffer_is_refused() {
         // SAFETY: a null `out_size`; the archive is open.
         unsafe { ssmc_file_size(opened.archive, 0, ptr::null_mut()) },
         // SAFETY: a null archive, refused before `collect` is called.
-        unsafe { ssmc_file_write(ptr::null(), 0, Some(collect), ptr::null_mut(), 1) },
+        unsafe {
+            ssmc_file_write(ptr::null(), 0, Some(collect), ptr::null_mut(), 1)
+        },
         // SAFETY: a null `write`; the archive is open.
         unsafe { ssmc_file_write(opened.archive, 0, None, ptr::null_mut(), 1) },
         // SAFETY: a null archive; `out_reader` is a local.
@@ -1251,7 +1544,9 @@ fn a_null_archive_reader_out_pointer_or_buffer_is_refused() {
         // SAFETY: a null `out_reader`; the archive is open.
         unsafe { ssmc_file_reader_open(opened.archive, 0, ptr::null_mut()) },
         // SAFETY: a null reader; `byte` is a local.
-        unsafe { ssmc_file_reader_read(ptr::null_mut(), 0, 1, byte.as_mut_ptr()) },
+        unsafe {
+            ssmc_file_reader_read(ptr::null_mut(), 0, 1, byte.as_mut_ptr())
+        },
         // SAFETY: a null buffer; the reader is open and used by this thread only.
         unsafe { ssmc_file_reader_read(reader.reader, 0, 1, ptr::null_mut()) },
     ];
@@ -1282,9 +1577,16 @@ fn a_failing_or_cancelling_callback_stops_a_write_with_its_status() {
         (7, SsStatus::CallbackError),
     ] {
         let opened = Opened::memory(&archive).unwrap();
-        assert_eq!(opened.write_responding(0, respond), Err(expected), "write {respond}");
+        assert_eq!(
+            opened.write_responding(0, respond),
+            Err(expected),
+            "write {respond}"
+        );
 
-        let host = ArchiveBytes { fail_at: Some((opening, respond)), ..ArchiveBytes::new(archive.clone()) };
+        let host = ArchiveBytes {
+            fail_at: Some((opening, respond)),
+            ..ArchiveBytes::new(archive.clone())
+        };
         let opened = Opened::from_reader(&host).unwrap();
         assert_eq!(opened.write(0), Err(expected), "read {respond}");
     }

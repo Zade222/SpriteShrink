@@ -2,14 +2,9 @@ use sprite_shrink::{IsCancelled, SpriteShrinkError};
 use thiserror::Error;
 
 use crate::{
-    analyze::AnalysisError,
-    compress::CompressError,
-    cue_parser::ParseError,
-    flac::FlacError,
-    mapper::MapperError,
-    decode::DecodeError,
-    reconstruction::ReconstructionError,
-    util::UtilError,
+    analyze::AnalysisError, compress::CompressError, cue_parser::ParseError,
+    flac::FlacError, mapper::MapperError, decode::DecodeError,
+    reconstruction::ReconstructionError, util::UtilError,
 };
 
 #[derive(Error, Debug)]
@@ -57,7 +52,9 @@ impl SpriteShrinkCDError {
         matches!(
             self,
             Self::Compress(CompressError::DiscDoesNotRebuild { .. })
-                | Self::Reconstruction(ReconstructionError::HashMismatchError { .. })
+                | Self::Reconstruction(
+                    ReconstructionError::HashMismatchError { .. }
+                )
         )
     }
 }

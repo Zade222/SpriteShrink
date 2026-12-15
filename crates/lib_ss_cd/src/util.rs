@@ -10,20 +10,20 @@ use crate::lib_error_handling::SpriteShrinkCDError;
 use sprite_shrink::{ChunkLocation, ChunkMap, Hashable};
 use thiserror::Error;
 
-
 #[derive(Error, Debug)]
 pub enum UtilError {
     #[error("Hash not found for {0} chunk")]
     MissingHash(String),
 
-    #[error("Reading the {expected} bytes stored at offset {offset} \
-        returned {actual} bytes.")]
+    #[error(
+        "Reading the {expected} bytes stored at offset {offset} \
+        returned {actual} bytes."
+    )]
     WrongReadLength { offset: u64, expected: u32, actual: usize },
 
     #[error("A worker thread stopped before sending its result.")]
     WorkerStopped,
 }
-
 
 /// Reads the stored bytes of the chunk or audio block that `index` lists
 /// under `hash`.
@@ -71,11 +71,11 @@ where
             offset: location.offset,
             expected: location.compressed_length,
             actual: data.len(),
-        }.into());
+        }
+        .into());
     }
     Ok(data)
 }
-
 
 /// A fetch batch ends at this many chunks or blocks: enough to keep the
 /// overhead of calling `get_data` low, and a limit that holds whatever
@@ -104,7 +104,8 @@ where
 {
     thread::spawn(move || {
         for batch in split_runs(items, FETCH_BATCH_ITEMS, FETCH_BATCH_BYTES) {
-            let hashes: Vec<H> = batch.into_iter().map(|(hash, _)| hash).collect();
+            let hashes: Vec<H> =
+                batch.into_iter().map(|(hash, _)| hash).collect();
             match get_data(&hashes) {
                 Ok(data) => {
                     if tx.send(Ok(data)).is_err() {
@@ -114,7 +115,8 @@ where
                 Err(e) => {
                     //Returned to the caller, which reports it.
                     tracing::debug!("Data fetcher callback error: {}", e);
-                    if tx.send(Err(SpriteShrinkCDError::External(Box::new(e))))
+                    if tx
+                        .send(Err(SpriteShrinkCDError::External(Box::new(e))))
                         .is_err()
                     {
                         tracing::debug!(
@@ -127,7 +129,6 @@ where
         }
     })
 }
-
 
 /// A run of data chunks ends at this many chunks. A chunk decodes in about
 /// 2 µs, about what handing it to another thread costs, so workers get
@@ -195,7 +196,10 @@ fn split_runs<T>(
 /// The decoded length of the longest run in `runs`.
 fn largest_run<T>(runs: &[Run<T>]) -> usize {
     runs.iter()
-        .map(|run| run.iter().fold(0usize, |total, (_, len)| total.saturating_add(*len)))
+        .map(|run| {
+            run.iter()
+                .fold(0usize, |total, (_, len)| total.saturating_add(*len))
+        })
         .max()
         .unwrap_or(0)
 }
@@ -204,13 +208,18 @@ fn largest_run<T>(runs: &[Run<T>]) -> usize {
 /// more than there are runs, and few enough that two runs per worker fit
 /// in `IN_FLIGHT_BYTE_BUDGET`.
 fn worker_count_for<T>(runs: &[Run<T>], requested: usize) -> usize {
-    let affordable = IN_FLIGHT_BYTE_BUDGET / largest_run(runs).saturating_mul(2).max(1);
+    let affordable =
+        IN_FLIGHT_BYTE_BUDGET / largest_run(runs).saturating_mul(2).max(1);
     requested.min(affordable).min(runs.len()).max(1)
 }
 
 /// How many runs each of `workers` workers' channels holds: each worker's
 /// share of `read_ahead`, in runs, less the one it's decoding. At least 1.
-fn channel_depth_for<T>(runs: &[Run<T>], workers: usize, read_ahead: usize) -> usize {
+fn channel_depth_for<T>(
+    runs: &[Run<T>],
+    workers: usize,
+    read_ahead: usize,
+) -> usize {
     let per_worker = read_ahead / workers.max(1);
     (per_worker / largest_run(runs).max(1)).saturating_sub(1).max(1)
 }
@@ -250,7 +259,8 @@ where
     let workers = worker_count_for(&runs, worker_count);
     let depth = channel_depth_for(&runs, workers, read_ahead);
 
-    let mut assigned: Vec<Vec<Run<T>>> = (0..workers).map(|_| Vec::new()).collect();
+    let mut assigned: Vec<Vec<Run<T>>> =
+        (0..workers).map(|_| Vec::new()).collect();
     for (run, slot) in runs.into_iter().zip((0..workers).cycle()) {
         if let Some(worker_runs) = assigned.get_mut(slot) {
             worker_runs.push(run);
@@ -270,8 +280,10 @@ where
                         Some(state) => state,
                         None => state.insert(new_state()?),
                     };
-                    let run_bytes = run.iter()
-                        .fold(0usize, |total, (_, len)| total.saturating_add(*len));
+                    let run_bytes =
+                        run.iter().fold(0usize, |total, (_, len)| {
+                            total.saturating_add(*len)
+                        });
                     let mut decoded = Vec::with_capacity(run_bytes);
                     for (item, len) in &run {
                         decoded.extend_from_slice(&decode(state, item, *len)?);
@@ -328,7 +340,10 @@ impl OrderedStream {
     /// The error a worker hit, at its run's turn, or
     /// `UtilError::WorkerStopped` if a worker stopped without sending its
     /// run (it panicked; joining it raises the panic).
-    pub fn take(&mut self, amount: usize) -> Result<&[u8], SpriteShrinkCDError> {
+    pub fn take(
+        &mut self,
+        amount: usize,
+    ) -> Result<&[u8], SpriteShrinkCDError> {
         let start = self.start;
         if self.run.len() - start >= amount {
             self.start = start + amount;
@@ -342,10 +357,11 @@ impl OrderedStream {
             let wanted = amount - self.spanning.len();
             let end = self.run.len().min(self.start.saturating_add(wanted));
             self.spanning.extend_from_slice(
-                self.run.get(self.start..end).unwrap_or_default()
+                self.run.get(self.start..end).unwrap_or_default(),
             );
             self.start = end;
-            if self.spanning.len() == amount || self.next_run == self.run_count {
+            if self.spanning.len() == amount || self.next_run == self.run_count
+            {
                 break;
             }
             self.run = self.receive_next()?;
@@ -356,7 +372,8 @@ impl OrderedStream {
 
     /// Receives the next run, in turn.
     fn receive_next(&mut self) -> Result<Vec<u8>, SpriteShrinkCDError> {
-        let run = self.receivers
+        let run = self
+            .receivers
             .get(self.next_run % self.receivers.len().max(1))
             .ok_or(UtilError::WorkerStopped)?
             .recv()
@@ -463,7 +480,8 @@ impl<I, O> OrderedPool<I, O> {
     }
 
     fn receive_oldest(&mut self) -> Result<O, UtilError> {
-        let result = self.receivers
+        let result = self
+            .receivers
             .get(self.received % self.receivers.len().max(1))
             .ok_or(UtilError::WorkerStopped)?
             .recv()
@@ -490,8 +508,11 @@ mod tests {
 
         for len in [2, 4] {
             let Err(SpriteShrinkCDError::Util(UtilError::WrongReadLength {
-                offset: 8, expected: 3, actual,
-            })) = read_stored_at(&returning(len), location) else {
+                offset: 8,
+                expected: 3,
+                actual,
+            })) = read_stored_at(&returning(len), location)
+            else {
                 panic!("a read returning {len} of 3 bytes was accepted");
             };
             assert_eq!(actual, len);
@@ -525,7 +546,13 @@ mod tests {
         };
         thread::scope(|scope| {
             let (mut stream, handles) = spawn_ordered_decoders(
-                scope, items, run_items, AUDIO_READ_AHEAD, workers, &new_state, &decode,
+                scope,
+                items,
+                run_items,
+                AUDIO_READ_AHEAD,
+                workers,
+                &new_state,
+                &decode,
             );
             let mut taken = Vec::new();
             let mut error = None;
@@ -549,17 +576,23 @@ mod tests {
 
     #[test]
     fn decoded_bytes_come_out_in_item_order_with_any_worker_count() {
-        let items: Vec<(u8, usize)> = (0..12).chain(14..60)
+        let items: Vec<(u8, usize)> = (0..12)
+            .chain(14..60)
             .map(|item| (item, usize::from(item % 5) * 700 + 1))
             .collect();
-        let expected: Vec<u8> = items.iter()
-            .flat_map(|&(item, len)| vec![item; len])
-            .collect();
+        let expected: Vec<u8> =
+            items.iter().flat_map(|&(item, len)| vec![item; len]).collect();
 
-        for (run_items, workers, step) in [(1, 1, 2352), (1, 4, 2048), (64, 4, 2352), (3, 7, 1)] {
-            let (taken, error) = take_all(items.clone(), run_items, workers, step);
+        for (run_items, workers, step) in
+            [(1, 1, 2352), (1, 4, 2048), (64, 4, 2352), (3, 7, 1)]
+        {
+            let (taken, error) =
+                take_all(items.clone(), run_items, workers, step);
             assert!(error.is_none(), "{error:?}");
-            assert!(taken == expected, "runs of {run_items}, {workers} workers");
+            assert!(
+                taken == expected,
+                "runs of {run_items}, {workers} workers"
+            );
         }
     }
 
@@ -568,14 +601,18 @@ mod tests {
         // Runs of two: item 13 fails, so its run (items 12 and 13) is
         // replaced by the error. Items 0 to 11 come first, in order.
         let items: Vec<(u8, usize)> = (0..30).map(|item| (item, 100)).collect();
-        let before: Vec<u8> = (0..12).flat_map(|item| vec![item; 100]).collect();
+        let before: Vec<u8> =
+            (0..12).flat_map(|item| vec![item; 100]).collect();
 
         let (taken, error) = take_all(items, 2, 4, 64);
 
         assert!(before.starts_with(&taken), "{} bytes taken", taken.len());
         assert!(taken.len() > before.len() - 64, "{} bytes taken", taken.len());
         assert!(
-            matches!(error, Some(SpriteShrinkCDError::Util(UtilError::MissingHash(_)))),
+            matches!(
+                error,
+                Some(SpriteShrinkCDError::Util(UtilError::MissingHash(_)))
+            ),
             "{error:?}"
         );
     }
@@ -588,11 +625,13 @@ mod tests {
         // didn't stop them.
         let new_state = || Ok(());
         let decode = |(): &mut (), item: &u8, len: usize| Ok(vec![*item; len]);
-        let items: Vec<(u8, usize)> = (0..=255).map(|item| (item, 64)).collect();
+        let items: Vec<(u8, usize)> =
+            (0..=255).map(|item| (item, 64)).collect();
 
         thread::scope(|scope| {
-            let (mut stream, handles) =
-                spawn_ordered_decoders(scope, items, 1, 0, 4, &new_state, &decode);
+            let (mut stream, handles) = spawn_ordered_decoders(
+                scope, items, 1, 0, 4, &new_state, &decode,
+            );
             assert_eq!(stream.take(64).unwrap(), [0; 64]);
             drop(stream);
             for handle in handles {
@@ -602,7 +641,8 @@ mod tests {
     }
 
     #[test]
-    fn an_ordered_pool_returns_results_in_submission_order_and_stops_when_dropped() {
+    fn an_ordered_pool_returns_results_in_submission_order_and_stops_when_dropped()
+     {
         // Odd jobs take longer, so workers finish out of turn; 200 jobs on
         // 3 workers go round the window many times.
         let work = |job: u32| {
@@ -620,7 +660,10 @@ mod tests {
             while let Some(result) = pool.next_result().unwrap() {
                 results.push(result);
             }
-            assert_eq!(results, (0..200).map(|job| job * 10).collect::<Vec<_>>());
+            assert_eq!(
+                results,
+                (0..200).map(|job| job * 10).collect::<Vec<_>>()
+            );
             drop(pool);
             for handle in handles {
                 handle.join().unwrap();

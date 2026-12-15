@@ -2,10 +2,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 //use thiserror::Error;
 
-
-use crate::lib_structs::{
-    SectorMap
-};
+use crate::lib_structs::{SectorMap};
 
 /// The size of a raw CD sector in bytes.
 const SECTOR_BYTES: u64 = 2352;
@@ -31,10 +28,12 @@ fn resolve_seek(pos: SeekFrom, current: u64, len: u64) -> io::Result<u64> {
         SeekFrom::Current(delta) => current.checked_add_signed(delta),
     };
 
-    new_pos.ok_or_else(|| io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "invalid seek to a negative or overflowing position",
-    ))
+    new_pos.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid seek to a negative or overflowing position",
+        )
+    })
 }
 
 /*
@@ -69,13 +68,13 @@ pub struct SectorRegionStream<'a, R: Read + Seek> {
 /// and presents their data to the caller. Seeking and reading outside the
 /// defined sector range will result in an error or an early end-of-file.
 pub struct SectorRegionStream<'a, R: Read + Seek> {
-       source: &'a mut R,
-       start_sector: u32,
-       end_sector: u32,
-       virtual_pos: u64,
-       sector_buffer: Box<[u8; 2352]>,
-       loaded_sector_idx: Option<u32>,
-   }
+    source: &'a mut R,
+    start_sector: u32,
+    end_sector: u32,
+    virtual_pos: u64,
+    sector_buffer: Box<[u8; 2352]>,
+    loaded_sector_idx: Option<u32>,
+}
 
 /*By hand, so `R` does not need to be `Debug`; the source and the sector
  * buffer are left out.*/
@@ -89,7 +88,6 @@ impl<R: Read + Seek> std::fmt::Debug for SectorRegionStream<'_, R> {
             .finish_non_exhaustive()
     }
 }
-
 
 impl<'a, R: Read + Seek> SectorRegionStream<'a, R> {
     /// Creates a new `SectorRegionStream` to read from a specific range of
@@ -176,11 +174,11 @@ impl<R: Read + Seek> Seek for SectorRegionStream<'_, R> {
     /// `InvalidInput` if the position would be before the start of the
     /// region or past `u64::MAX`. The position is unchanged.
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        self.virtual_pos = resolve_seek(pos, self.virtual_pos, self.region_len())?;
+        self.virtual_pos =
+            resolve_seek(pos, self.virtual_pos, self.region_len())?;
         Ok(self.virtual_pos)
     }
 }
-
 
 impl<R: Read + Seek> Read for SectorRegionStream<'_, R> {
     /// Reads bytes from the stream's current virtual position into the
@@ -207,30 +205,33 @@ impl<R: Read + Seek> Read for SectorRegionStream<'_, R> {
 
         // Stop at the end of the region, but still report the bytes this
         // call has already copied.
-        while bytes_written_to_buf < buf.len() && self.virtual_pos < region_len {
+        while bytes_written_to_buf < buf.len() && self.virtual_pos < region_len
+        {
             // The position is inside the region, so the sector number is
             // smaller than the region's sector count.
-            let sector_num_in_region = u32::try_from(self.virtual_pos / SECTOR_BYTES)
-                .map_err(io::Error::other)?;
-            let absolute_sector_to_load = self.start_sector + sector_num_in_region;
+            let sector_num_in_region =
+                u32::try_from(self.virtual_pos / SECTOR_BYTES)
+                    .map_err(io::Error::other)?;
+            let absolute_sector_to_load =
+                self.start_sector + sector_num_in_region;
 
             if self.loaded_sector_idx != Some(absolute_sector_to_load) {
-                let seek_pos = u64::from(absolute_sector_to_load) * SECTOR_BYTES;
+                let seek_pos =
+                    u64::from(absolute_sector_to_load) * SECTOR_BYTES;
                 self.source.seek(SeekFrom::Start(seek_pos))?;
                 self.source.read_exact(self.sector_buffer.as_mut())?;
                 self.loaded_sector_idx = Some(absolute_sector_to_load);
             }
 
-            let pos_in_sector = usize::try_from(self.virtual_pos % SECTOR_BYTES)
-                .map_err(io::Error::other)?;
+            let pos_in_sector =
+                usize::try_from(self.virtual_pos % SECTOR_BYTES)
+                    .map_err(io::Error::other)?;
 
             // Copy what's left of the sector, or what fits in `buf`.
-            let source_slice = self.sector_buffer
-                .get(pos_in_sector..)
-                .unwrap_or_default();
-            let dest_slice = buf
-                .get_mut(bytes_written_to_buf..)
-                .unwrap_or_default();
+            let source_slice =
+                self.sector_buffer.get(pos_in_sector..).unwrap_or_default();
+            let dest_slice =
+                buf.get_mut(bytes_written_to_buf..).unwrap_or_default();
             let bytes_to_copy = source_slice.len().min(dest_slice.len());
             let (Some(src), Some(dst)) = (
                 source_slice.get(..bytes_to_copy),
@@ -280,7 +281,6 @@ impl<R: Read + Seek> std::fmt::Debug for UserDataStream<'_, R> {
     }
 }
 
-
 impl<'a, R: Read + Seek> UserDataStream<'a, R> {
     /// Creates a new `UserDataStream`.
     ///
@@ -299,10 +299,7 @@ impl<'a, R: Read + Seek> UserDataStream<'a, R> {
     /// # Returns
     ///
     /// A new `UserDataStream` instance ready to be read from.
-    pub fn new(
-        source: &'a mut R,
-        sector_map: &'a SectorMap,
-    ) -> Self {
+    pub fn new(source: &'a mut R, sector_map: &'a SectorMap) -> Self {
         Self {
             source,
             sector_map,
@@ -355,7 +352,6 @@ impl<'a, R: Read + Seek> UserDataStream<'a, R> {
     }
 }
 
-
 impl<R: Read + Seek> Read for UserDataStream<'_, R> {
     /// Reads user data bytes from the `UserDataStream` into the provided
     /// buffer.
@@ -386,12 +382,12 @@ impl<R: Read + Seek> Read for UserDataStream<'_, R> {
                 break;
             }
 
-            let source_slice = self.sec_buffer
+            let source_slice = self
+                .sec_buffer
                 .get(self.pos_in_user_data..self.len_of_user_data)
                 .unwrap_or_default();
-            let dest_slice = buf
-                .get_mut(bytes_written_to_buf..)
-                .unwrap_or_default();
+            let dest_slice =
+                buf.get_mut(bytes_written_to_buf..).unwrap_or_default();
             let bytes_to_copy = source_slice.len().min(dest_slice.len());
             let (Some(src), Some(dst)) = (
                 source_slice.get(..bytes_to_copy),
@@ -430,9 +426,7 @@ mod tests {
     /// `len` bytes that don't repeat with a period that divides a sector
     /// or a file length, so an offset error shows up as different bytes.
     fn pattern(len: usize, seed: u8) -> Vec<u8> {
-        (0..len)
-            .map(|i| (i % 251) as u8 ^ seed)
-            .collect()
+        (0..len).map(|i| (i % 251) as u8 ^ seed).collect()
     }
 
     /// Reads `reader` to the end with `read` calls on a `buf_size` buffer,
@@ -460,9 +454,7 @@ mod tests {
 
     /// A source of `sectors` sectors, each with different bytes.
     fn disc(sectors: usize) -> Vec<u8> {
-        (0..sectors)
-            .flat_map(|i| pattern(SECTOR, i as u8))
-            .collect()
+        (0..sectors).flat_map(|i| pattern(SECTOR, i as u8)).collect()
     }
 
     #[test]
@@ -499,8 +491,10 @@ mod tests {
         let mut region = SectorRegionStream::new(&mut source, 2, 3);
 
         region.seek(SeekFrom::Start(SECTOR as u64 - 4)).unwrap();
-        assert_eq!(read_len(&mut region, 8),
-            bytes[base + SECTOR - 4..base + SECTOR + 4]);
+        assert_eq!(
+            read_len(&mut region, 8),
+            bytes[base + SECTOR - 4..base + SECTOR + 4]
+        );
 
         let pos = region.seek(SeekFrom::Current(-(SECTOR as i64))).unwrap();
         assert_eq!(pos, 4);
@@ -508,14 +502,16 @@ mod tests {
 
         let pos = region.seek(SeekFrom::End(-10)).unwrap();
         assert_eq!(pos, 3 * SECTOR as u64 - 10);
-        assert_eq!(read_with(&mut region, 4096),
-            bytes[5 * SECTOR - 10..5 * SECTOR]);
+        assert_eq!(
+            read_with(&mut region, 4096),
+            bytes[5 * SECTOR - 10..5 * SECTOR]
+        );
 
         // Past the end reads nothing; before the start is an error.
         region.seek(SeekFrom::End(5)).unwrap();
         assert_eq!(region.read(&mut [0; 8]).unwrap(), 0);
-        let err = region.seek(SeekFrom::Current(-(4 * SECTOR as i64)))
-            .unwrap_err();
+        let err =
+            region.seek(SeekFrom::Current(-(4 * SECTOR as i64))).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         region.seek(SeekFrom::Start(u64::MAX)).unwrap();
         let err = region.seek(SeekFrom::Current(1)).unwrap_err();
@@ -537,20 +533,23 @@ mod tests {
     /// for types the data stream doesn't store (audio is kept as FLAC).
     fn user_data_start(sector_type: SectorType) -> Option<usize> {
         match sector_type {
-            SectorType::Mode1 | SectorType::Mode1Exception
-            | SectorType::PregapMode1 | SectorType::PregapMode1Exception => {
-                Some(16)
-            }
-            SectorType::Mode2Form1 | SectorType::Mode2Form1Exception
-            | SectorType::Mode2Form2 | SectorType::Mode2Form2Exception
-            | SectorType::PregapMode2 | SectorType::PregapMode2Exception => {
-                Some(24)
-            }
+            SectorType::Mode1
+            | SectorType::Mode1Exception
+            | SectorType::PregapMode1
+            | SectorType::PregapMode1Exception => Some(16),
+            SectorType::Mode2Form1
+            | SectorType::Mode2Form1Exception
+            | SectorType::Mode2Form2
+            | SectorType::Mode2Form2Exception
+            | SectorType::PregapMode2
+            | SectorType::PregapMode2Exception => Some(24),
             SectorType::ZeroedMode1Data | SectorType::ZeroedMode2Data => {
                 Some(0)
             }
-            SectorType::Audio | SectorType::PregapAudio
-            | SectorType::ZeroedAudio | SectorType::None => None,
+            SectorType::Audio
+            | SectorType::PregapAudio
+            | SectorType::ZeroedAudio
+            | SectorType::None => None,
         }
     }
 
@@ -626,9 +625,7 @@ mod tests {
     fn user_data_from_a_short_source_is_an_error() {
         // The map has a data sector the source doesn't. Stopping early
         // would store too little data without saying so.
-        let map = SectorMap {
-            sectors: vec![SectorType::Mode1; 3],
-        };
+        let map = SectorMap { sectors: vec![SectorType::Mode1; 3] };
         let mut source = Cursor::new(disc(2));
         let mut stream = UserDataStream::new(&mut source, &map);
         let mut out = Vec::new();

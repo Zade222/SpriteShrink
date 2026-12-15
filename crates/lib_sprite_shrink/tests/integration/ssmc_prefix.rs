@@ -9,25 +9,31 @@
 use bitcode::{Encode, encode};
 use sprite_shrink::{
     ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_CHUNK_LEN,
-    SSMC_UID,
-    CheckedManifest, ChunkLocation, CompressionResult, FileHeader,
-    FileManifestParent,
-    SSAChunkMeta, SSMCFormatData, SSMCTocEntry, SpriteShrinkError,
-    build_ssmc_prefix, parse_file_chunk_index,
+    SSMC_UID, CheckedManifest, ChunkLocation, CompressionResult, FileHeader,
+    FileManifestParent, SSAChunkMeta, SSMCFormatData, SSMCTocEntry,
+    SpriteShrinkError, build_ssmc_prefix, parse_file_chunk_index,
     parse_file_header, parse_file_metadata, parse_file_toc, parse_format_data,
     parse_ssmc_prefix,
 };
 use sprite_shrink_test_support::{UNSAFE_NAMES, stand_in_for, with_name};
 
 /// The manifests inside `checked`, for comparing with what was written.
-fn unchecked<H: Clone>(checked: &[CheckedManifest<H>]) -> Vec<FileManifestParent<H>> {
+fn unchecked<H: Clone>(
+    checked: &[CheckedManifest<H>],
+) -> Vec<FileManifestParent<H>> {
     checked.iter().map(|checked| checked.manifest().clone()).collect()
 }
 
 fn sample_toc() -> Vec<SSMCTocEntry> {
     vec![
-        SSMCTocEntry { filename: "game (Rev 0).bin".to_string(), uncompressed_size: 4196 },
-        SSMCTocEntry { filename: "game (Rev 1).bin".to_string(), uncompressed_size: 8192 },
+        SSMCTocEntry {
+            filename: "game (Rev 0).bin".to_string(),
+            uncompressed_size: 4196,
+        },
+        SSMCTocEntry {
+            filename: "game (Rev 1).bin".to_string(),
+            uncompressed_size: 8192,
+        },
     ]
 }
 
@@ -98,7 +104,11 @@ fn section(prefix: &[u8], offset: u64, length: u64) -> &[u8] {
 #[test]
 fn build_ssmc_prefix_length_equals_metadata_prefix_end() {
     let cases = [
-        (sample_toc(), sample_manifests([1_u64, 2, 3]), sample_comp([1_u64, 2, 3])),
+        (
+            sample_toc(),
+            sample_manifests([1_u64, 2, 3]),
+            sample_comp([1_u64, 2, 3]),
+        ),
         (Vec::new(), Vec::new(), empty_comp()),
     ];
 
@@ -110,7 +120,10 @@ fn build_ssmc_prefix_length_equals_metadata_prefix_end() {
 
         assert_eq!(prefix.len() as u64, format_data.metadata_prefix_end());
         // Readers load this far; the writer leaves no gap before the data.
-        assert_eq!(format_data.metadata_end(&header).unwrap(), prefix.len() as u64);
+        assert_eq!(
+            format_data.metadata_end(&header).unwrap(),
+            prefix.len() as u64
+        );
     }
 }
 
@@ -121,8 +134,7 @@ fn build_ssmc_prefix_header_describes_the_archive() {
     let comp = sample_comp([1_u64, 2, 3]);
 
     let prefix =
-        build_ssmc_prefix(&toc, &manifests, &comp, HASH_TYPE_XXH3_64)
-            .unwrap();
+        build_ssmc_prefix(&toc, &manifests, &comp, HASH_TYPE_XXH3_64).unwrap();
     let (header, _) = read_layout(&prefix);
 
     assert_eq!(header.file_count, 2);
@@ -194,12 +206,21 @@ fn build_file_header_format_data_offset_overflow_returns_error() {
     let largest = usize::try_from(u32::MAX - FileHeader::HEADER_SIZE).unwrap();
 
     let header = FileHeader::build_file_header(
-        1, ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, SSMC_UID, largest,
-    ).unwrap();
+        1,
+        ALGORITHM_ZSTD,
+        HASH_TYPE_XXH3_64,
+        SSMC_UID,
+        largest,
+    )
+    .unwrap();
     assert_eq!(header.format_data_offset, u32::MAX);
 
     let result = FileHeader::build_file_header(
-        1, ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, SSMC_UID, largest + 1,
+        1,
+        ALGORITHM_ZSTD,
+        HASH_TYPE_XXH3_64,
+        SSMC_UID,
+        largest + 1,
     );
     assert!(
         matches!(result, Err(SpriteShrinkError::Serialization(_))),
@@ -215,7 +236,10 @@ fn build_file_header_counts_past_u32_max_return_error() {
 
     for (file_count, toc_length) in [(too_many, 40), (1, too_many)] {
         let result = FileHeader::build_file_header(
-            file_count, ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, SSMC_UID,
+            file_count,
+            ALGORITHM_ZSTD,
+            HASH_TYPE_XXH3_64,
+            SSMC_UID,
             toc_length,
         );
 
@@ -230,7 +254,11 @@ fn build_file_header_counts_past_u32_max_return_error() {
 fn build_ssmc_prefix_unknown_hash_type_returns_error() {
     for hash_type in [0, 3, u8::MAX] {
         let header = FileHeader::build_file_header(
-            1, ALGORITHM_ZSTD, hash_type, SSMC_UID, 40,
+            1,
+            ALGORITHM_ZSTD,
+            hash_type,
+            SSMC_UID,
+            40,
         );
         let prefix = build_ssmc_prefix(
             &sample_toc(),
@@ -344,7 +372,8 @@ fn parse_ssmc_prefix_ignores_bytes_past_the_prefix() {
         &sample_manifests([1_u64, 2, 3]),
         &comp,
         HASH_TYPE_XXH3_64,
-    ).unwrap();
+    )
+    .unwrap();
     let mut archive = prefix.clone();
     archive.extend_from_slice(&[0xEE; 980]);
 
@@ -367,7 +396,8 @@ fn parse_ssmc_prefix_truncated_prefix_returns_error() {
         &sample_manifests([1_u64, 2, 3]),
         &sample_comp([1_u64, 2, 3]),
         HASH_TYPE_XXH3_64,
-    ).unwrap();
+    )
+    .unwrap();
 
     for len in 0..prefix.len() {
         assert_parse_error(&prefix[..len], &format!("{len} bytes"));
@@ -381,7 +411,8 @@ fn parse_ssmc_prefix_section_past_the_end_returns_error() {
         &sample_manifests([1_u64, 2, 3]),
         &sample_comp([1_u64, 2, 3]),
         HASH_TYPE_XXH3_64,
-    ).unwrap();
+    )
+    .unwrap();
 
     let longer_index = with_format_data(&prefix, |format_data| {
         format_data.enc_chunk_index.length += 1;
@@ -415,7 +446,8 @@ fn a_section_reaching_into_the_data_is_refused() {
         &sample_manifests([1_u64, 2, 3]),
         &sample_comp([1_u64, 2, 3]),
         HASH_TYPE_XXH3_64,
-    ).unwrap();
+    )
+    .unwrap();
     // The whole archive: the prefix, then sample_comp's 980 bytes of data.
     let archive_len = prefix.len() as u64 + 980;
     let mut archive = with_format_data(&prefix, |format_data| {
@@ -439,7 +471,8 @@ fn parse_ssmc_prefix_other_format_id_returns_error() {
         &sample_manifests([1_u64, 2, 3]),
         &sample_comp([1_u64, 2, 3]),
         HASH_TYPE_XXH3_64,
-    ).unwrap();
+    )
+    .unwrap();
 
     let other_format = with_header(&prefix, |header| {
         header.format_id = SSMC_UID + 1;
@@ -455,7 +488,8 @@ fn parse_ssmc_prefix_unknown_hash_type_returns_error() {
         &sample_manifests([1_u64, 2, 3]),
         &sample_comp([1_u64, 2, 3]),
         HASH_TYPE_XXH3_64,
-    ).unwrap();
+    )
+    .unwrap();
 
     for hash_type in [0, 3, u8::MAX] {
         let unknown = with_header(&prefix, |header| {
@@ -478,7 +512,8 @@ fn parse_ssmc_prefix_chunk_offset_overflow_returns_error() {
         &sample_manifests([1_u64, 2, 3]),
         &sample_comp([1_u64, 2, 3]),
         HASH_TYPE_XXH3_64,
-    ).unwrap();
+    )
+    .unwrap();
 
     // The chunk stored at offset 940 ends up past u64::MAX.
     let near_max = with_format_data(&prefix, |format_data| {
@@ -517,9 +552,11 @@ fn a_chunk_past_the_length_cap_is_rejected() {
 #[test]
 fn a_manifest_that_disagrees_with_itself_or_the_toc_is_rejected() {
     let comp = sample_comp([1_u64, 2, 3]);
-    let parse = |toc: &[SSMCTocEntry], manifests: &[FileManifestParent<u64>]| {
+    let parse = |toc: &[SSMCTocEntry],
+                 manifests: &[FileManifestParent<u64>]| {
         let prefix =
-            build_ssmc_prefix(toc, manifests, &comp, HASH_TYPE_XXH3_64).unwrap();
+            build_ssmc_prefix(toc, manifests, &comp, HASH_TYPE_XXH3_64)
+                .unwrap();
         parse_ssmc_prefix::<u64>(&prefix).map(drop)
     };
 
@@ -531,8 +568,18 @@ fn a_manifest_that_disagrees_with_itself_or_the_toc_is_rejected() {
 
     let cases: [(&str, &[SSMCTocEntry], Vec<_>, &str); 3] = [
         ("a gap", &sample_toc(), gap, "file 2: chunk 2 starts at byte 4097"),
-        ("a size the TOC disagrees with", &wrong_size, sample_manifests([1, 2, 3]), "file 2 is listed as 8193 bytes"),
-        ("a missing TOC entry", one_entry, sample_manifests([1, 2, 3]), "2 file manifests but 1 table"),
+        (
+            "a size the TOC disagrees with",
+            &wrong_size,
+            sample_manifests([1, 2, 3]),
+            "file 2 is listed as 8193 bytes",
+        ),
+        (
+            "a missing TOC entry",
+            one_entry,
+            sample_manifests([1, 2, 3]),
+            "2 file manifests but 1 table",
+        ),
     ];
     for (case, toc, manifests, expected) in cases {
         let Err(e) = parse(toc, &manifests) else {
@@ -552,10 +599,11 @@ fn parse_ssmc_prefix_rejects_names_that_leave_the_folder() {
             &sample_manifests([1_u64, 2, 3]),
             &sample_comp([1_u64, 2, 3]),
             HASH_TYPE_XXH3_64,
-        ).unwrap();
+        )
+        .unwrap();
 
-        let err = parse_ssmc_prefix::<u64>(&with_name(&prefix, name))
-            .unwrap_err();
+        let err =
+            parse_ssmc_prefix::<u64>(&with_name(&prefix, name)).unwrap_err();
 
         assert!(
             err.to_string().contains(&format!("Entry name {name:?} can't")),
@@ -575,7 +623,8 @@ fn build_ssmc_prefix_rejects_names_readers_would_refuse() {
             &sample_manifests([1_u64, 2, 3]),
             &sample_comp([1_u64, 2, 3]),
             HASH_TYPE_XXH3_64,
-        ).unwrap_err();
+        )
+        .unwrap_err();
 
         assert!(
             err.to_string().contains(&format!("Entry name {name:?} can't")),

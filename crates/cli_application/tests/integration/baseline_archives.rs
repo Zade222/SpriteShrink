@@ -46,9 +46,8 @@ fn check_against_fixture(archive: &Path, fixture_name: &str) {
         return;
     }
 
-    let expected = fs::read(&fixture).unwrap_or_else(|e| {
-        panic!("can't read {}: {e}", fixture.display())
-    });
+    let expected = fs::read(&fixture)
+        .unwrap_or_else(|e| panic!("can't read {}: {e}", fixture.display()));
     let difference = first_difference(&actual, &expected);
     assert!(
         difference.is_none(),
@@ -99,9 +98,12 @@ fn default_mode_archive_matches_baseline() {
     }
 
     run_cli(&[
-        "-i", archive.to_str().unwrap(),
-        "-o", out_dir.to_str().unwrap(),
-        "-e", "1-3",
+        "-i",
+        archive.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "-e",
+        "1-3",
     ]);
     for (name, data) in &files {
         let extracted = fs::read(out_dir.join(name)).unwrap();
@@ -131,12 +133,20 @@ fn disc_image() -> Vec<u8> {
         let data = sector_data.next().unwrap();
         let sector = if (200..210).contains(&i) {
             rebuild_sector_bitwise(
-                data, &form2_subheader, SectorType::Mode2Form2, frame, None,
+                data,
+                &form2_subheader,
+                SectorType::Mode2Form2,
+                frame,
+                None,
             )
         } else {
             let data = if i < 16 { &[0_u8; 2048][..] } else { &data[..2048] };
             rebuild_sector_bitwise(
-                data, &form1_subheader, SectorType::Mode2Form1, frame, None,
+                data,
+                &form1_subheader,
+                SectorType::Mode2Form1,
+                frame,
+                None,
             )
         };
         image.extend_from_slice(&sector.unwrap());
@@ -179,9 +189,13 @@ fn optical_mode_archive_matches_baseline() {
     let archive = tmp.path().join("disc.ssmd");
     for storage in [None, Some("--low-memory")] {
         let mut args = vec![
-            "-f", "--mode", "optical",
-            "-i", input_dir.to_str().unwrap(),
-            "-o", archive.to_str().unwrap(),
+            "-f",
+            "--mode",
+            "optical",
+            "-i",
+            input_dir.to_str().unwrap(),
+            "-o",
+            archive.to_str().unwrap(),
         ];
         args.extend(storage);
         run_cli(&args);
@@ -190,9 +204,12 @@ fn optical_mode_archive_matches_baseline() {
     }
 
     run_cli(&[
-        "-i", archive.to_str().unwrap(),
-        "-o", out_dir.to_str().unwrap(),
-        "-e", "1",
+        "-i",
+        archive.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "-e",
+        "1",
     ]);
     let extracted = fs::read(out_dir.join("disc.bin")).unwrap();
     assert_bytes_eq(&extracted, &image, "disc.bin");

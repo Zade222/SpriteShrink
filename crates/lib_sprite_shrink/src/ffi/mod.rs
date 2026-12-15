@@ -37,19 +37,17 @@ pub use ssmc_reader_ffi::{
 mod ffi_compress_types;
 pub use ffi_compress_types::{
     SS_DICTIONARY_FAST, SS_DICTIONARY_FULL, SS_DICTIONARY_OPTIMIZE,
-    SS_STORAGE_MEMORY, SS_STORAGE_SOURCE,
-    SsArchiveWriteFn, SsChunkOptions, SsCompressOptions, SsCompressed,
-    SsProgress, SsProgressFn, SsStage,
+    SS_STORAGE_MEMORY, SS_STORAGE_SOURCE, SsArchiveWriteFn, SsChunkOptions,
+    SsCompressOptions, SsCompressed, SsProgress, SsProgressFn, SsStage,
     decode_dictionary_training,
 };
 
 mod ssmc_compress_ffi;
 pub use ssmc_compress_ffi::{
-    SsmcCompressor, SsmcInput, SsmcInputReadFn,
-    ssmc_compressor_chunk, ssmc_compressor_compress, ssmc_compressor_free,
-    ssmc_compressor_new, ssmc_compressor_set_progress,
-    ssmc_compressor_test_compression, ssmc_compressor_unique_size,
-    ssmc_compressor_verify,
+    SsmcCompressor, SsmcInput, SsmcInputReadFn, ssmc_compressor_chunk,
+    ssmc_compressor_compress, ssmc_compressor_free, ssmc_compressor_new,
+    ssmc_compressor_set_progress, ssmc_compressor_test_compression,
+    ssmc_compressor_unique_size, ssmc_compressor_verify,
 };
 
 mod ssmc_write_ffi;

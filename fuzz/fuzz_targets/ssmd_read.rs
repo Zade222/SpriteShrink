@@ -11,7 +11,9 @@ use std::{
 
 use libfuzzer_sys::fuzz_target;
 use sprite_shrink::ChunkLocation;
-use sprite_shrink_cd::{DiscReconstructor, SECTOR_LEN, parse_ssmd_prefix, write_disc};
+use sprite_shrink_cd::{
+    DiscReconstructor, SECTOR_LEN, parse_ssmd_prefix, write_disc,
+};
 
 /// Discs read per input.
 const MAX_DISCS: usize = 4;
@@ -31,9 +33,11 @@ fuzz_target!(|data: &[u8]| {
     // The input is the whole archive, so stored data is read from it, as a
     // host reads it from the archive file.
     let read_stored = |location: ChunkLocation| {
-        usize::try_from(location.offset).ok()
+        usize::try_from(location.offset)
+            .ok()
             .and_then(|start| {
-                let end = start.checked_add(location.compressed_length as usize)?;
+                let end =
+                    start.checked_add(location.compressed_length as usize)?;
                 data.get(start..end)
             })
             .map(<[u8]>::to_vec)
@@ -55,13 +59,17 @@ fuzz_target!(|data: &[u8]| {
             it is, so some reads are past the end. Every fourth read is also
             a run of a few sectors from the same place, which may pass the
             end: `MAX_SECTORS` sectors in all.*/
-            let sectors = u32::try_from(reader.sector_count()).unwrap_or(u32::MAX).max(1);
+            let sectors =
+                u32::try_from(reader.sector_count()).unwrap_or(u32::MAX).max(1);
             let mut run = [[0; SECTOR_LEN]; RUN_SECTORS];
-            for (read, seed) in data.rchunks(4).take(MAX_SECTORS as usize / 2).enumerate() {
+            for (read, seed) in
+                data.rchunks(4).take(MAX_SECTORS as usize / 2).enumerate()
+            {
                 let mut bytes = [0; 4];
                 bytes[..seed.len()].copy_from_slice(seed);
                 let number = u32::from_le_bytes(bytes);
-                let sector = if read % 8 == 7 { number } else { number % sectors };
+                let sector =
+                    if read % 8 == 7 { number } else { number % sectors };
                 // Only a panic is a failure, so the results are dropped.
                 drop(reader.get_sector_data(sector));
                 if read % 4 == 0 {

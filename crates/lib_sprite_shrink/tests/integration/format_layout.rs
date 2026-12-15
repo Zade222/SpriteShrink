@@ -9,9 +9,8 @@ use std::mem::offset_of;
 
 use sprite_shrink::{
     ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAGIC_NUMBER,
-    SS_SEED, SSMC_UID, SUPPORTED_VERSION,
-    FileHeader, FileRegion, HashType, SSMCFormatData,
-    parse_file_header, parse_format_data,
+    SS_SEED, SSMC_UID, SUPPORTED_VERSION, FileHeader, FileRegion, HashType,
+    SSMCFormatData, parse_file_header, parse_format_data,
 };
 
 /// Header from `build_file_header(3, 98, 1, SSMC_UID, 40)`, written out by
@@ -157,7 +156,10 @@ fn build_format_data_regions_are_contiguous() {
         assert_eq!(pair[0].offset + pair[0].length, pair[1].offset);
     }
     let chunk_index = format_data.enc_chunk_index;
-    assert_eq!(chunk_index.offset + chunk_index.length, format_data.data_offset);
+    assert_eq!(
+        chunk_index.offset + chunk_index.length,
+        format_data.data_offset
+    );
 
     assert_eq!(format_data.enc_manifest.length, 100);
     assert_eq!(format_data.data_dictionary.length, 2000);

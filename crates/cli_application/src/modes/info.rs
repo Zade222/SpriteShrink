@@ -5,28 +5,18 @@
 //! a summary of the archive's contents, such as the names and indices of
 //! all contained files, to the console.
 
-use std::{
-    path::Path,
-};
+use std::{path::Path};
 
 use crate::archive_parser::{
-    get_file_header, get_toc, ssmc_metadata_end, ssmd_metadata_end
+    get_file_header, get_toc, ssmc_metadata_end, ssmd_metadata_end,
 };
 
 use human_bytes::human_bytes;
 use serde_json::{self, json, Value, to_string_pretty};
 
-use sprite_shrink::{
-    SSMC_UID,
-    FileHeader, SSMCTocEntry,
-    parse_file_toc
-};
+use sprite_shrink::{SSMC_UID, FileHeader, SSMCTocEntry, parse_file_toc};
 
-use sprite_shrink_cd::{
-    NO_COLLECTION, SSMD_UID,
-    SSMDTocEntry,
-    parse_ssmd_toc
-};
+use sprite_shrink_cd::{NO_COLLECTION, SSMD_UID, SSMDTocEntry, parse_ssmd_toc};
 
 use crate::error_handling::CliError;
 
@@ -56,10 +46,7 @@ use crate::error_handling::CliError;
 /// # Panics
 ///
 /// This function does not panic but prints directly to standard output.
-pub fn run_info(
-    file_path: &Path,
-    metadata: bool
-) -> Result<(), CliError> {
+pub fn run_info(file_path: &Path, metadata: bool) -> Result<(), CliError> {
     /*Get and store the parsed header from the target archive file.*/
     let header = get_file_header(file_path)?;
 
@@ -88,7 +75,7 @@ fn dispatch_print_info(
     file_path: &Path,
     header: &FileHeader,
     metadata: bool,
-    format_id: u16
+    format_id: u16,
 ) -> Result<(), CliError> {
     match format_id {
         SSMC_UID => {
@@ -99,7 +86,7 @@ fn dispatch_print_info(
                 file_path,
                 header.enc_toc_offset,
                 header.enc_toc_length as usize,
-                parse_file_toc
+                parse_file_toc,
             )?;
 
             if metadata {
@@ -107,7 +94,7 @@ fn dispatch_print_info(
             } else {
                 ssmc_print_info_table(&toc);
             }
-        },
+        }
         SSMD_UID => {
             /*Refuses a TOC length that runs into the audio or data before
             the TOC is read, as opening does.*/
@@ -116,7 +103,7 @@ fn dispatch_print_info(
                 file_path,
                 header.enc_toc_offset,
                 header.enc_toc_length as usize,
-                parse_ssmd_toc
+                parse_ssmd_toc,
             )?;
 
             if metadata {
@@ -124,12 +111,9 @@ fn dispatch_print_info(
             } else {
                 ssmd_print_info_table(&toc);
             }
-        },
-        _ => {
-            return Err(CliError::InvalidFormatID(format_id))
         }
+        _ => return Err(CliError::InvalidFormatID(format_id)),
     }
-
 
     Ok(())
 }
@@ -152,23 +136,21 @@ fn dispatch_print_info(
 /// 2       | 8.00 MiB      | file_b.rom
 /// 3       | 8.00 MiB      | file_c.rom
 /// ```
-fn ssmc_print_info_table(
-    ssmc_toc: &[SSMCTocEntry]
-){
+fn ssmc_print_info_table(ssmc_toc: &[SSMCTocEntry]) {
     println!("Index\t| Filesize\t| Filename");
     println!("----------------------------------");
 
     /*For each FileManifestParent in the file manifest print the index
     + 1 to be easily understood by the user and the filename of that index.*/
-    ssmc_toc.iter().enumerate().for_each(|(index, toc_entry)|{
+    ssmc_toc.iter().enumerate().for_each(|(index, toc_entry)| {
         let file_size = toc_entry.uncompressed_size;
-        println!("{}\t| {}\t| {}",
+        println!(
+            "{}\t| {}\t| {}",
             index + 1,
             display_size(file_size),
             toc_entry.filename
         );
     });
-
 }
 
 /// Prints a json formatted table of the file manifest's contents for ssmc
@@ -178,9 +160,10 @@ fn ssmc_print_info_table(
 ///
 /// * `file_manifest`: The archive's table of contents.
 fn ssmc_print_info_json(
-    file_manifest: &[SSMCTocEntry]
-) -> Result<(), CliError>{
-    let files_json: Vec<Value> = file_manifest.iter()
+    file_manifest: &[SSMCTocEntry],
+) -> Result<(), CliError> {
+    let files_json: Vec<Value> = file_manifest
+        .iter()
         .enumerate()
         .map(|(index, toc_entry)| {
             let file_size = toc_entry.uncompressed_size;
@@ -193,32 +176,27 @@ fn ssmc_print_info_json(
         })
         .collect();
 
-
     let output = json!(files_json);
 
     let pretty_json = to_string_pretty(&output)
-        .map_err(
-            |e| CliError::InternalError(e.to_string())
-        )?;
+        .map_err(|e| CliError::InternalError(e.to_string()))?;
 
     println!("{pretty_json}");
 
     Ok(())
 }
 
-
-fn ssmd_print_info_table(
-    ssmd_toc: &[SSMDTocEntry]
-){
+fn ssmd_print_info_table(ssmd_toc: &[SSMDTocEntry]) {
     println!("Index\t| Grp\t| Filesize | Filename");
     println!("-------------------------------------");
 
-    ssmd_toc.iter().enumerate().for_each(|(index, toc_entry)|{
+    ssmd_toc.iter().enumerate().for_each(|(index, toc_entry)| {
         let file_size = toc_entry.uncompressed_size;
         let collection_id = ssmd_group(toc_entry.collection_id)
             .map_or_else(|| "-".to_string(), |group| group.to_string());
 
-        println!("{}\t| {}\t| {} | {}",
+        println!(
+            "{}\t| {}\t| {} | {}",
             index + 1,
             collection_id,
             display_size(file_size),

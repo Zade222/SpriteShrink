@@ -33,9 +33,12 @@ use crate::{
     },
     parsing::{SS_SEED, check_entry_name},
     processing::{
-        DictionaryTraining, Hashable, ProcessingError, SizeEstimator, chunker_sizes,
+        DictionaryTraining, Hashable, ProcessingError, SizeEstimator,
+        chunker_sizes,
     },
-    serialization::{build_ssmc_prefix, serialize_manifests, ssmc_metadata_len},
+    serialization::{
+        build_ssmc_prefix, serialize_manifests, ssmc_metadata_len,
+    },
 };
 
 /// How [`chunk_files`] keeps each unique chunk until it's compressed.
@@ -270,23 +273,26 @@ where
 
     let outcomes: Vec<_> = thread::scope(|scope| {
         let handles: Vec<_> = (0..workers.min(count).max(1))
-            .map(|_| scope.spawn(|| {
-                let mut done = Vec::new();
-                while !failed.load(Ordering::Relaxed) {
-                    let Some(&index) = order.get(next.fetch_add(1, Ordering::Relaxed))
-                    else {
-                        break;
-                    };
-                    match job(index, &failed) {
-                        Ok(value) => done.push((index, value)),
-                        Err(error) => {
-                            failed.store(true, Ordering::Relaxed);
-                            return Err(error);
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    while !failed.load(Ordering::Relaxed) {
+                        let Some(&index) =
+                            order.get(next.fetch_add(1, Ordering::Relaxed))
+                        else {
+                            break;
+                        };
+                        match job(index, &failed) {
+                            Ok(value) => done.push((index, value)),
+                            Err(error) => {
+                                failed.store(true, Ordering::Relaxed);
+                                return Err(error);
+                            }
                         }
                     }
-                }
-                Ok(done)
-            }))
+                    Ok(done)
+                })
+            })
             .collect();
         handles.into_iter().map(thread::ScopedJoinHandle::join).collect()
     });
@@ -298,9 +304,12 @@ where
             Ok(Ok(done)) => results.extend(done),
             Ok(Err(error)) if error.is_cancelled() => cancelled = Some(error),
             Ok(Err(error)) => return Err(error),
-            Err(_) => return Err(ProcessingError::ThreadPanic(
-                "A worker thread panicked.".to_string()
-            ).into()),
+            Err(_) => {
+                return Err(ProcessingError::ThreadPanic(
+                    "A worker thread panicked.".to_string(),
+                )
+                .into());
+            }
         }
     }
     match cancelled {
@@ -361,7 +370,9 @@ where
         lookup's guard is gone before `entry` locks the same shard.*/
         let stored = match &self.store {
             Store::Memory(map) => map.contains_key(&hash),
-            Store::Source(map) => map.get(&hash).is_some_and(|stored| location >= *stored),
+            Store::Source(map) => {
+                map.get(&hash).is_some_and(|stored| location >= *stored)
+            }
         };
         if stored {
             return false;
@@ -394,12 +405,18 @@ where
     fn missing(hash: H) -> SpriteShrinkError {
         ProcessingError::InternalError(format!(
             "chunk {hash:?} is missing from the chunk store"
-        )).into()
+        ))
+        .into()
     }
 
     /// Where the chunk `hash` was first found.
-    fn location(map: &DashMap<H, Location, ChunkHasher>, hash: H) -> Result<Location, SpriteShrinkError> {
-        map.get(&hash).map(|location| *location).ok_or_else(|| Self::missing(hash))
+    fn location(
+        map: &DashMap<H, Location, ChunkHasher>,
+        hash: H,
+    ) -> Result<Location, SpriteShrinkError> {
+        map.get(&hash)
+            .map(|location| *location)
+            .ok_or_else(|| Self::missing(hash))
     }
 
     /// Reads the chunks at `chunks`' locations back from their inputs,
@@ -439,7 +456,8 @@ where
                 ))
             })?;
             buf.resize(run_length, 0);
-            (self.read)(first.input, first.offset, buf).map_err(callback_error)?;
+            (self.read)(first.input, first.offset, buf)
+                .map_err(callback_error)?;
 
             let mut bytes_left: &[u8] = buf;
             for &(hash, location) in run_chunks {
@@ -447,12 +465,15 @@ where
                     bytes_left.split_at_checked(location.length as usize)
                 else {
                     return Err(ProcessingError::InternalError(
-                        "a merged read is shorter than its chunks".to_string()
-                    ).into());
+                        "a merged read is shorter than its chunks".to_string(),
+                    )
+                    .into());
                 };
                 bytes_left = after;
                 if H::from_bytes_with_seed(bytes) != hash {
-                    let name = self.inputs.get(location.input)
+                    let name = self
+                        .inputs
+                        .get(location.input)
                         .map_or_else(String::new, |input| input.name.clone());
                     return Err(ProcessingError::InputChanged(name).into());
                 }
@@ -463,18 +484,25 @@ where
     }
 
     /// The bytes of each chunk in `hashes`, in order, for the compressor.
-    fn get_chunks(&self, hashes: &[H]) -> Result<Vec<Vec<u8>>, SpriteShrinkError> {
+    fn get_chunks(
+        &self,
+        hashes: &[H],
+    ) -> Result<Vec<Vec<u8>>, SpriteShrinkError> {
         if (self.cancelled)() {
             return Err(SpriteShrinkError::Cancelled);
         }
         match &self.store {
-            Store::Memory(map) => hashes.iter().map(|&hash| {
-                map.get(&hash)
-                    .map(|chunk| chunk.clone())
-                    .ok_or_else(|| Self::missing(hash))
-            }).collect(),
+            Store::Memory(map) => hashes
+                .iter()
+                .map(|&hash| {
+                    map.get(&hash)
+                        .map(|chunk| chunk.clone())
+                        .ok_or_else(|| Self::missing(hash))
+                })
+                .collect(),
             Store::Source(map) => {
-                let located = hashes.iter()
+                let located = hashes
+                    .iter()
                     .map(|&hash| Ok((hash, Self::location(map, hash)?)))
                     .collect::<Result<Vec<_>, SpriteShrinkError>>()?;
                 let mut chunks = Vec::with_capacity(hashes.len());
@@ -508,7 +536,8 @@ where
             match &self.store {
                 Store::Memory(map) => {
                     for chunk in batch {
-                        let stored = map.get(&chunk.hash)
+                        let stored = map
+                            .get(&chunk.hash)
                             .ok_or_else(|| Self::missing(chunk.hash))?;
                         hasher.update(&stored);
                     }
@@ -516,14 +545,18 @@ where
                 Store::Source(map) => {
                     located.clear();
                     for chunk in batch {
-                        located.push((chunk.hash, Self::location(map, chunk.hash)?));
+                        located.push((
+                            chunk.hash,
+                            Self::location(map, chunk.hash)?,
+                        ));
                     }
                     self.read_back(&located, &mut buf, |bytes| {
                         hasher.update(bytes);
                     })?;
                 }
             }
-            unreported += batch.iter().map(|chunk| u64::from(chunk.length)).sum::<u64>();
+            unreported +=
+                batch.iter().map(|chunk| u64::from(chunk.length)).sum::<u64>();
             if unreported >= PROGRESS_STEP {
                 progress(unreported);
                 unreported = 0;
@@ -550,13 +583,16 @@ where
         /*The chunker asks for the bytes it has just used, often one chunk's
         worth, so the input is read in larger pieces under it. The cuts
         depend only on the bytes, not on how they're read.*/
-        let mut reader = BufReader::with_capacity(CHUNKING_READ_SIZE, InputReader {
-            read: &self.read,
-            input,
-            position: 0,
-            end: size,
-            error: None,
-        });
+        let mut reader = BufReader::with_capacity(
+            CHUNKING_READ_SIZE,
+            InputReader {
+                read: &self.read,
+                input,
+                position: 0,
+                end: size,
+                error: None,
+            },
+        );
         let mut hasher = Xxh3::new();
         let mut chunk_metadata = Vec::new();
         let mut failure = None;
@@ -687,13 +723,20 @@ where
     for input in &inputs {
         check_entry_name(&input.name)?;
         if !names.insert(&input.name) {
-            return Err(ProcessingError::DuplicateInputName(input.name.clone()).into());
+            return Err(ProcessingError::DuplicateInputName(
+                input.name.clone(),
+            )
+            .into());
         }
     }
 
     let store = match options.storage {
-        ChunkStorage::Memory => Store::Memory(DashMap::with_hasher(ChunkHasher::default())),
-        ChunkStorage::Source => Store::Source(DashMap::with_hasher(ChunkHasher::default())),
+        ChunkStorage::Memory => {
+            Store::Memory(DashMap::with_hasher(ChunkHasher::default()))
+        }
+        ChunkStorage::Source => {
+            Store::Source(DashMap::with_hasher(ChunkHasher::default()))
+        }
     };
     let shared = Shared { inputs, read, cancelled, store };
     let unique_size = AtomicU64::new(0);
@@ -706,20 +749,25 @@ where
     let mut chunked = run_jobs(
         &order,
         worker_count(options.worker_threads),
-        |input, stop| shared.chunk_file(input, sizes, stop, &unique_size, &progress),
+        |input, stop| {
+            shared.chunk_file(input, sizes, stop, &unique_size, &progress)
+        },
     )?;
 
     /*Sorted by name, the order serialize_manifests puts the manifests in,
     so each file's hash lines up with its table of contents entry. Names
     are unique, so the order is the same whichever sort does it.*/
     chunked.sort_unstable_by(|(a, _), (b, _)| {
-        let name = |input: &usize| shared.inputs.get(*input).map(|file| &file.name);
+        let name =
+            |input: &usize| shared.inputs.get(*input).map(|file| &file.name);
         name(a).cmp(&name(b))
     });
     let mut file_hashes = Vec::with_capacity(chunked.len());
     let mut manifests = Vec::with_capacity(chunked.len());
     for (input, (manifest, file_hash)) in chunked {
-        let name = shared.inputs.get(input)
+        let name = shared
+            .inputs
+            .get(input)
             .map_or_else(String::new, |file| file.name.clone());
         file_hashes.push(file_hash);
         manifests.push((name, manifest));
@@ -760,10 +808,14 @@ where
     fn chunk_fetcher(
         shared: Arc<Shared<H, R, C>>,
         kept: &Arc<StoreError>,
-    ) -> impl Fn(&[H]) -> Result<Vec<Vec<u8>>, SpriteShrinkError> + Send + Sync + 'static
-    {
+    ) -> impl Fn(&[H]) -> Result<Vec<Vec<u8>>, SpriteShrinkError>
+    + Send
+    + Sync
+    + 'static {
         let kept = Arc::clone(kept);
-        move |hashes: &[H]| shared.get_chunks(hashes).map_err(|error| kept.keep(error))
+        move |hashes: &[H]| {
+            shared.get_chunks(hashes).map_err(|error| kept.keep(error))
+        }
     }
 
     /// Estimates the archive's size with a dictionary of `dictionary_size`
@@ -795,16 +847,21 @@ where
         worker_threads: usize,
     ) -> Result<u64, SpriteShrinkError> {
         let kept = Arc::new(StoreError::default());
-        let estimate = self.estimator.estimate(
-            dictionary_size,
-            compression_level,
-            worker_threads,
-            Self::chunk_fetcher(Arc::clone(&self.shared), &kept),
-        ).map_err(|error| StoreError::restore(kept, error))?;
-        let metadata = *self.metadata_len.get_or_init(|| ssmc_metadata_len(
-            &self.serialized.archive_toc,
-            &self.serialized.ser_file_manifest,
-        ));
+        let estimate = self
+            .estimator
+            .estimate(
+                dictionary_size,
+                compression_level,
+                worker_threads,
+                Self::chunk_fetcher(Arc::clone(&self.shared), &kept),
+            )
+            .map_err(|error| StoreError::restore(kept, error))?;
+        let metadata = *self.metadata_len.get_or_init(|| {
+            ssmc_metadata_len(
+                &self.serialized.archive_toc,
+                &self.serialized.ser_file_manifest,
+            )
+        });
         Ok(estimate.total() + metadata)
     }
 
@@ -834,9 +891,14 @@ where
 
         /*The largest files start first.*/
         let mut order: Vec<usize> = (0..manifests.len()).collect();
-        order.sort_by_key(|&file| std::cmp::Reverse(
-            self.serialized.archive_toc.get(file).map_or(0, |entry| entry.uncompressed_size)
-        ));
+        order.sort_by_key(|&file| {
+            std::cmp::Reverse(
+                self.serialized
+                    .archive_toc
+                    .get(file)
+                    .map_or(0, |entry| entry.uncompressed_size),
+            )
+        });
 
         run_jobs(&order, worker_count(worker_threads), |file, stop| {
             let manifest = manifests.get(file).ok_or_else(|| {
@@ -849,7 +911,10 @@ where
             if self.file_hashes.get(file) == Some(&rebuilt) {
                 Ok(())
             } else {
-                let name = self.serialized.archive_toc.get(file)
+                let name = self
+                    .serialized
+                    .archive_toc
+                    .get(file)
                     .map_or_else(String::new, |entry| entry.filename.clone());
                 Err(ProcessingError::HashMismatchError(name).into())
             }
@@ -885,13 +950,8 @@ where
         WE: Error + IsCancelled + Send + Sync + 'static,
         P: Fn(Progress) + Send + Sync + 'static,
     {
-        let Self {
-            shared,
-            serialized,
-            file_hashes,
-            estimator,
-            metadata_len,
-        } = self;
+        let Self { shared, serialized, file_hashes, estimator, metadata_len } =
+            self;
         drop(file_hashes);
         drop(metadata_len);
         let unique_size = estimator.total_data_size();
@@ -913,11 +973,14 @@ where
             fetch,
             |data: &[u8]| write(data).map_err(callback_error),
         );
-        builder.compression_level(options.compression_level)
+        builder
+            .compression_level(options.compression_level)
             .dictionary_size(options.dictionary_size)
             .dictionary_training(options.dictionary_training)
             .worker_threads(options.worker_threads);
-        let comp = builder.with_progress(progress).build()
+        let comp = builder
+            .with_progress(progress)
+            .build()
             .map_err(|error| StoreError::restore(kept, error))?;
 
         let prefix = build_ssmc_prefix(
@@ -930,7 +993,6 @@ where
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -941,12 +1003,14 @@ mod tests {
     /// `len` bytes that don't repeat, so they cut into many chunks.
     fn noise(len: usize) -> Vec<u8> {
         let mut state = 0x2545_F491_4F6C_DD1D_u64;
-        (0..len).map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state.to_le_bytes()[0]
-        }).collect()
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state.to_le_bytes()[0]
+            })
+            .collect()
     }
 
     fn options(storage: ChunkStorage) -> ChunkOptions {
@@ -954,7 +1018,11 @@ mod tests {
     }
 
     /// A read callback, boxed so [`chunked_then_changed`] can name it.
-    type BoxedRead = Box<dyn Fn(usize, u64, &mut [u8]) -> Result<(), SpriteShrinkError> + Send + Sync>;
+    type BoxedRead = Box<
+        dyn Fn(usize, u64, &mut [u8]) -> Result<(), SpriteShrinkError>
+            + Send
+            + Sync,
+    >;
 
     /// One input chunked from source, which then reads back different.
     fn chunked_then_changed() -> ChunkedFiles<u64, BoxedRead, fn() -> bool> {
@@ -978,7 +1046,8 @@ mod tests {
             (|| false) as fn() -> bool,
             options(ChunkStorage::Source),
             |_| {},
-        ).unwrap();
+        )
+        .unwrap();
         changed.store(true, Ordering::Relaxed);
         chunked
     }
@@ -996,7 +1065,9 @@ mod tests {
 
     #[test]
     fn an_input_that_changes_after_chunking_is_reported() {
-        assert_input_changed(&chunked_then_changed().verify(1, |_| {}).unwrap_err());
+        assert_input_changed(
+            &chunked_then_changed().verify(1, |_| {}).unwrap_err(),
+        );
     }
 
     /*The compressor passes on a read error as its message only, so this
@@ -1005,7 +1076,9 @@ mod tests {
     #[cfg_attr(miri, ignore = "zstd is C code, which Miri can't run")]
     fn an_input_that_changes_is_reported_when_compressing_too() {
         let chunked = chunked_then_changed();
-        assert_input_changed(&chunked.test_compression(1, 1024, 1).unwrap_err());
+        assert_input_changed(
+            &chunked.test_compression(1, 1024, 1).unwrap_err(),
+        );
 
         let options = CompressOptions {
             compression_level: 1,
@@ -1015,7 +1088,9 @@ mod tests {
             hash_type: crate::HASH_TYPE_XXH3_64,
         };
         let write = |_: &[u8]| Ok::<_, SpriteShrinkError>(());
-        assert_input_changed(&chunked.compress(options, write, |_| {}).unwrap_err());
+        assert_input_changed(
+            &chunked.compress(options, write, |_| {}).unwrap_err(),
+        );
     }
 
     /*The estimate used to leave out the manifests and chunk index, which
@@ -1026,12 +1101,16 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "zstd is C code, which Miri can't run")]
     fn the_estimate_is_the_archive_size() {
-        let files: Vec<Vec<u8>> =
-            (0..4).map(|seed| tiled_bytes(0x5EED_7700 + seed, 96 * 1024)).collect();
+        let files: Vec<Vec<u8>> = (0..4)
+            .map(|seed| tiled_bytes(0x5EED_7700 + seed, 96 * 1024))
+            .collect();
         let inputs = files
             .iter()
             .enumerate()
-            .map(|(i, data)| InputFile { name: format!("{i}.bin"), size: data.len() as u64 })
+            .map(|(i, data)| InputFile {
+                name: format!("{i}.bin"),
+                size: data.len() as u64,
+            })
             .collect();
         let read = move |input: usize, offset: u64, buf: &mut [u8]| {
             let start = usize::try_from(offset).unwrap();
@@ -1042,9 +1121,14 @@ mod tests {
             inputs,
             read,
             || false,
-            ChunkOptions { window_size: 512, worker_threads: 2, storage: ChunkStorage::Memory },
+            ChunkOptions {
+                window_size: 512,
+                worker_threads: 2,
+                storage: ChunkStorage::Memory,
+            },
             |_| {},
-        ).unwrap();
+        )
+        .unwrap();
 
         let estimate = chunked.test_compression(3, 4096, 2).unwrap();
 
@@ -1089,7 +1173,8 @@ mod tests {
             || false,
             options(ChunkStorage::Source),
             |_| {},
-        ).unwrap();
+        )
+        .unwrap();
         let trial = |dictionary_size| {
             bytes_read.store(0, Ordering::Relaxed);
             chunked.test_compression(1, dictionary_size, 1).unwrap();
@@ -1105,16 +1190,30 @@ mod tests {
     }
 
     /// `data` chunked by `chunk_files` as one file, read back from source.
-    fn manifest_of<H: Hashable + Ord>(data: Vec<u8>, window_size: u64) -> FileManifestParent<H> {
-        let input = InputFile { name: "a.bin".to_string(), size: data.len() as u64 };
+    fn manifest_of<H: Hashable + Ord>(
+        data: Vec<u8>,
+        window_size: u64,
+    ) -> FileManifestParent<H> {
+        let input =
+            InputFile { name: "a.bin".to_string(), size: data.len() as u64 };
         let read = move |_: usize, offset: u64, buf: &mut [u8]| {
             let start = usize::try_from(offset).unwrap();
             buf.copy_from_slice(&data[start..start + buf.len()]);
             Ok::<_, SpriteShrinkError>(())
         };
-        let options = ChunkOptions { window_size, worker_threads: 1, storage: ChunkStorage::Source };
-        let chunked = chunk_files::<H, _, _, _, _>(vec![input], read, || false, options, |_| {})
-            .unwrap();
+        let options = ChunkOptions {
+            window_size,
+            worker_threads: 1,
+            storage: ChunkStorage::Source,
+        };
+        let chunked = chunk_files::<H, _, _, _, _>(
+            vec![input],
+            read,
+            || false,
+            options,
+            |_| {},
+        )
+        .unwrap();
         chunked.serialized.ser_file_manifest.into_iter().next().unwrap()
     }
 
@@ -1209,7 +1308,8 @@ mod tests {
             || false,
             options(ChunkStorage::Memory),
             |_| {},
-        ).unwrap_err();
+        )
+        .unwrap_err();
         assert!(
             matches!(
                 &error,

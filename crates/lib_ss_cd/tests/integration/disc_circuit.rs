@@ -20,12 +20,10 @@ use sprite_shrink_cd::{
     ContentBlock, CueSheet, DataChunkLayout, DiscManifest, DiscReconstructor,
     ExceptionRegistry, ExceptionTable, FileSizeProvider, SSMDIndices,
     SectorDataProvider, SectorMap, SectorRegionStream, SectorType,
-    SubheaderRegistry, SubheaderTable, UserDataStream,
-    analyze_and_map_disc, analyze_cue_sheets,
-    compress_audio_block, disc_files, generate_cue_string,
-    generate_split_cue_string,
-    rebuild_sector_simd, resolve_file_sector_counts, rle_encode_map,
-    verify_disc_integrity, write_disc,
+    SubheaderRegistry, SubheaderTable, UserDataStream, analyze_and_map_disc,
+    analyze_cue_sheets, compress_audio_block, disc_files, generate_cue_string,
+    generate_split_cue_string, rebuild_sector_simd, resolve_file_sector_counts,
+    rle_encode_map, verify_disc_integrity, write_disc,
 };
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -80,7 +78,8 @@ fn numbered_sector(
     sector_type: SectorType,
     metadata: [u8; 8],
 ) -> [u8; SECTOR] {
-    let user_data = payload(usize::from(sector_type.data_size()), sector_number);
+    let user_data =
+        payload(usize::from(sector_type.data_size()), sector_number);
     rebuild_sector_simd(&user_data, &metadata, sector_type, sector_number, None)
         .unwrap()
 }
@@ -130,7 +129,10 @@ impl FileSizeProvider for BinSizes {
 struct Sectors<'a>(&'a [u8]);
 
 impl SectorDataProvider for Sectors<'_> {
-    fn read_sector(&mut self, sector_index: u32) -> std::io::Result<[u8; SECTOR]> {
+    fn read_sector(
+        &mut self,
+        sector_index: u32,
+    ) -> std::io::Result<[u8; SECTOR]> {
         let start = sector_index as usize * SECTOR;
         let mut sector = [0; SECTOR];
         sector.copy_from_slice(&self.0[start..start + SECTOR]);
@@ -180,15 +182,18 @@ fn read_stored(
     archive: &[u8],
 ) -> impl Fn(ChunkLocation) -> io::Result<Vec<u8>> + Sync + '_ {
     move |location| {
-        usize::try_from(location.offset).ok()
+        usize::try_from(location.offset)
+            .ok()
             .and_then(|start| {
                 archive.get(start..start + location.compressed_length as usize)
             })
             .map(<[u8]>::to_vec)
-            .ok_or_else(|| io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "stored data runs past the end of the archive",
-            ))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "stored data runs past the end of the archive",
+                )
+            })
     }
 }
 
@@ -274,11 +279,15 @@ fn archive_files(bins: Vec<(&str, Vec<u8>)>, cue: &str) -> Archived {
         let bytes = run_bytes(&mut source, run_start, run_len, sector_type);
 
         if is_audio(sector_type) {
-            for (i, block) in bytes.chunks(AUDIO_BLOCK_SECTORS * SECTOR).enumerate() {
+            for (i, block) in
+                bytes.chunks(AUDIO_BLOCK_SECTORS * SECTOR).enumerate()
+            {
                 let hash = u64::from_bytes_with_seed(block);
                 if let Entry::Vacant(slot) = audio_blocks.entry(hash) {
                     let flac = compress_audio_block(block, false).unwrap();
-                    indices.audio_block_index.insert(hash, store(&mut stored, &flac));
+                    indices
+                        .audio_block_index
+                        .insert(hash, store(&mut stored, &flac));
                     slot.insert(block.to_vec());
                 }
                 audio_block_map.push(ContentBlock {
@@ -396,8 +405,8 @@ fn assert_reads_back(disc: &Archived) {
     // Multiplying by a number coprime with the length visits every sector
     // once, out of order.
     let total = disc.bin.len() / SECTOR;
-    let step = (2..total).find(|n| gcd(*n, total) == 1 && *n > total / 3)
-        .unwrap_or(1);
+    let step =
+        (2..total).find(|n| gcd(*n, total) == 1 && *n > total / 3).unwrap_or(1);
     for visit in 0..total {
         let index = visit * step % total;
         let sector = reader
@@ -446,7 +455,11 @@ fn full_disc() -> Vec<u8> {
 #[test]
 fn the_disc_is_analyzed_as_built() {
     let disc = archive(full_disc(), FULL_DISC_CUE);
-    let types: Vec<SectorType> = disc.manifest.rle_sector_map.runs.iter()
+    let types: Vec<SectorType> = disc
+        .manifest
+        .rle_sector_map
+        .runs
+        .iter()
         .flat_map(|&(n, t)| std::iter::repeat_n(t, n as usize))
         .collect();
 
@@ -497,7 +510,10 @@ fn failed_sector_reads(disc: &Archived) -> Vec<String> {
     for (index, original) in disc.bin.chunks(SECTOR).enumerate() {
         match reader.get_sector_data(u32::try_from(index).unwrap()) {
             Ok(sector) => {
-                assert!(sector[..] == *original, "sector {index} read back wrong");
+                assert!(
+                    sector[..] == *original,
+                    "sector {index} read back wrong"
+                );
             }
             Err(e) => errors.push(e.to_string()),
         }
@@ -537,11 +553,13 @@ fn a_damaged_audio_block_is_not_read_back() {
 fn a_block_shorter_than_its_record_is_not_read_back() {
     let mut disc = archive(full_disc(), FULL_DISC_CUE);
     let blocks = &mut disc.manifest.audio_block_map;
-    let short = blocks.iter()
+    let short = blocks
+        .iter()
         .find(|block| (block.sector_count as usize) < AUDIO_BLOCK_SECTORS)
         .unwrap()
         .content_hash;
-    let full = blocks.iter_mut()
+    let full = blocks
+        .iter_mut()
         .find(|block| block.sector_count as usize == AUDIO_BLOCK_SECTORS)
         .unwrap();
     full.content_hash = short;
@@ -559,7 +577,9 @@ fn a_block_shorter_than_its_record_is_not_read_back() {
 #[test]
 fn a_hash_missing_from_the_index_is_a_missing_hash() {
     let mut disc = archive(full_disc(), FULL_DISC_CUE);
-    for index in [&mut disc.indices.chunk_index, &mut disc.indices.audio_block_index] {
+    for index in
+        [&mut disc.indices.chunk_index, &mut disc.indices.audio_block_index]
+    {
         let lowest = *index.keys().min().unwrap();
         index.remove(&lowest);
     }
@@ -664,7 +684,9 @@ fn a_wrong_integrity_hash_fails_verification_and_write_disc() {
 
     let fetcher = |store: HashMap<u64, Vec<u8>>| {
         move |hashes: &[u64]| {
-            Ok::<_, Infallible>(hashes.iter().map(|hash| store[hash].clone()).collect())
+            Ok::<_, Infallible>(
+                hashes.iter().map(|hash| store[hash].clone()).collect(),
+            )
         }
     };
     let verified = verify_disc_integrity(
@@ -852,8 +874,9 @@ fn a_failed_read_of_stored_data_is_reported() {
             "audio {audio}: {errors:?}"
         );
 
-        let result = write_disc_or_hang(past_the_end(audio), io::sink(), || false)
-            .expect("write_disc hung after a read failed");
+        let result =
+            write_disc_or_hang(past_the_end(audio), io::sink(), || false)
+                .expect("write_disc hung after a read failed");
         let (cancelled, err) = result.unwrap_err();
         assert!(!cancelled, "{err}");
         assert!(err.contains(host_error), "audio {audio}: {err}");
@@ -978,7 +1001,11 @@ const JUMP_BY: u32 = 10_000;
 fn jumping_disc() -> Vec<u8> {
     image(600, |i| {
         let jump = if i < JUMP_AT { 0 } else { JUMP_BY };
-        numbered_sector(number(i) + jump, SectorType::Mode2Form1, FORM1_SUBHEADER)
+        numbered_sector(
+            number(i) + jump,
+            SectorType::Mode2Form1,
+            FORM1_SUBHEADER,
+        )
     })
 }
 
@@ -1029,7 +1056,11 @@ fn a_gdrom_keeps_its_areas_and_gaps() {
     let data = |first_lba: u32, len: u32| -> Vec<u8> {
         (0..len)
             .flat_map(|k| {
-                numbered_sector(first_lba + k + LEAD_IN, SectorType::Mode1, [0; 8])
+                numbered_sector(
+                    first_lba + k + LEAD_IN,
+                    SectorType::Mode1,
+                    [0; 8],
+                )
             })
             .collect()
     };
@@ -1097,7 +1128,11 @@ fn a_second_session_s_data_keeps_its_addresses_after_the_gap() {
     const SESSION_2_LBA: u32 = 300 + 6750 + 4500 + 150;
     let data: Vec<u8> = (0..300)
         .flat_map(|k| {
-            numbered_sector(SESSION_2_LBA + k + LEAD_IN, SectorType::Mode1, [0; 8])
+            numbered_sector(
+                SESSION_2_LBA + k + LEAD_IN,
+                SectorType::Mode1,
+                [0; 8],
+            )
         })
         .collect();
     let pcm = image(300, |i| audio(30_000 + i));
@@ -1131,7 +1166,8 @@ const MODE1_ONE_TRACK_CUE: &str = r#"FILE "disc.bin" BINARY
 
 /// A disc with one odd sector: what the case is called, its CUE sheet,
 /// the odd sector, and the type it must be stored as.
-type OddSectorCase = (&'static str, &'static str, fn(usize) -> [u8; SECTOR], SectorType);
+type OddSectorCase =
+    (&'static str, &'static str, fn(usize) -> [u8; SECTOR], SectorType);
 
 fn with_byte(mut sector: [u8; SECTOR], at: usize, value: u8) -> [u8; SECTOR] {
     sector[at] = value;
@@ -1146,27 +1182,52 @@ fn sectors_that_dont_rebuild_plain_are_stored_whole() {
     // index couldn't give an offset, so its sector got the one before.
     // The Mode 0 and mode 3 sectors stopped analysis.
     let odd: [OddSectorCase; 7] = [
-        ("Form 1, changed sync", ONE_TRACK_MODE2_CUE,
-            |i| with_byte(form1(i), 3, 0xFE), SectorType::Mode2Form1Exception),
-        ("Form 2, changed sync", ONE_TRACK_MODE2_CUE,
-            |i| with_byte(form2(i), 3, 0xFE), SectorType::Mode2Form2Exception),
-        ("Form 1, non-BCD header", ONE_TRACK_MODE2_CUE,
-            |i| with_byte(form1(i), 13, 0x0A), SectorType::Mode2Form1Exception),
-        ("Form 1, header below its index", ONE_TRACK_MODE2_CUE,
+        (
+            "Form 1, changed sync",
+            ONE_TRACK_MODE2_CUE,
+            |i| with_byte(form1(i), 3, 0xFE),
+            SectorType::Mode2Form1Exception,
+        ),
+        (
+            "Form 2, changed sync",
+            ONE_TRACK_MODE2_CUE,
+            |i| with_byte(form2(i), 3, 0xFE),
+            SectorType::Mode2Form2Exception,
+        ),
+        (
+            "Form 1, non-BCD header",
+            ONE_TRACK_MODE2_CUE,
+            |i| with_byte(form1(i), 13, 0x0A),
+            SectorType::Mode2Form1Exception,
+        ),
+        (
+            "Form 1, header below its index",
+            ONE_TRACK_MODE2_CUE,
             |_| numbered_sector(3, SectorType::Mode2Form1, FORM1_SUBHEADER),
-            SectorType::Mode2Form1Exception),
-        ("Mode 1, header below its index", MODE1_ONE_TRACK_CUE,
+            SectorType::Mode2Form1Exception,
+        ),
+        (
+            "Mode 1, header below its index",
+            MODE1_ONE_TRACK_CUE,
             |_| numbered_sector(3, SectorType::Mode1, [0; 8]),
-            SectorType::Mode1Exception),
-        ("Mode 0 with a header", ONE_TRACK_MODE2_CUE,
+            SectorType::Mode1Exception,
+        ),
+        (
+            "Mode 0 with a header",
+            ONE_TRACK_MODE2_CUE,
             |i| {
                 let mut sector = with_byte(form1(i), 15, 0);
                 sector[16..].fill(0);
                 sector
             },
-            SectorType::Mode1Exception),
-        ("mode 3", ONE_TRACK_MODE2_CUE,
-            |i| with_byte(form1(i), 15, 3), SectorType::Mode1Exception),
+            SectorType::Mode1Exception,
+        ),
+        (
+            "mode 3",
+            ONE_TRACK_MODE2_CUE,
+            |i| with_byte(form1(i), 15, 3),
+            SectorType::Mode1Exception,
+        ),
     ];
 
     for (case, cue, odd_sector, expected) in odd {
@@ -1178,7 +1239,11 @@ fn sectors_that_dont_rebuild_plain_are_stored_whole() {
         let bin = image(40, |i| if i == 10 { odd_sector(i) } else { plain(i) });
         let disc = archive(bin, cue);
 
-        let types: Vec<SectorType> = disc.manifest.rle_sector_map.runs.iter()
+        let types: Vec<SectorType> = disc
+            .manifest
+            .rle_sector_map
+            .runs
+            .iter()
             .flat_map(|&(n, t)| std::iter::repeat_n(t, n as usize))
             .collect();
         assert_eq!(types[10], expected, "{case}");

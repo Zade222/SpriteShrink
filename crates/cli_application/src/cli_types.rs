@@ -17,15 +17,15 @@ pub struct ProjectIdentifier {
     pub qualifier: &'static str,
     pub organization: &'static str,
     pub application: &'static str,
-    pub config_name: &'static str
+    pub config_name: &'static str,
 }
 
 /// Static instance of the application's project identifiers.
-pub static APPIDENTIFIER: ProjectIdentifier =  ProjectIdentifier {
+pub static APPIDENTIFIER: ProjectIdentifier = ProjectIdentifier {
     qualifier: "",
     organization: "Zade222",
     application: "SpriteShrink",
-    config_name: "SpriteShrink-config"
+    config_name: "SpriteShrink-config",
 };
 
 /// How the compression dictionary is trained: `--dictionary-training`, and
@@ -35,7 +35,17 @@ pub static APPIDENTIFIER: ProjectIdentifier =  ProjectIdentifier {
 // The levels are described in the option's help text, not in doc comments
 // here: clap shows doc comments on values only in its long help layout,
 // which would change how every option in `--help` is shown.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Deserialize,
+    Eq,
+    PartialEq,
+    Serialize,
+    ValueEnum,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum TrainingLevel {
     #[default]
@@ -80,7 +90,7 @@ pub struct SpriteShrinkConfig {
     pub json_output: bool,
     pub log_retention_days: u16,
     pub quiet_output: bool,
-    pub log_level: String
+    pub log_level: String,
 }
 
 impl Default for SpriteShrinkConfig {
@@ -98,7 +108,7 @@ impl Default for SpriteShrinkConfig {
             low_memory: false,
             log_retention_days: 7,
             quiet_output: false,
-            log_level: "error".to_string()
+            log_level: "error".to_string(),
         }
     }
 }
