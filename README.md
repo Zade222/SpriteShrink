@@ -279,3 +279,5 @@ The author of this project has used AI to assist them in the coding process such
 If you encounter issues or would like to provide feedback, please open an issue on the [GitHub Issues page](https://github.com/Zade222/SpriteShrink/issues). Please understand that the issue tracker isn't a forum. It is for tracking feature requests, problems, issues, etc.
 
 If you want to discuss the software and it's capabilities with others please use the [GitHub Discussions page](https://github.com/Zade222/SpriteShrink/discussions).
+
+To contribute, see the [contributing guidelines](CONTRIBUTING.md), which also cover what issues and discussions are for. Everyone taking part is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).

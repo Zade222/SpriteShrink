@@ -22,6 +22,9 @@ We welcome contributions to SpriteShrink! This document outlines the guidelines 
 4. [Reporting Issues](#4-reporting-issues)
    * [Bug Reports](#bug-reports)
    * [Feature Requests](#feature-requests)
+5. [Scope and Discussion Guidelines](#5-scope-and-discussion-guidelines)
+   * [Staying On-Topic](#staying-on-topic)
+   * [Repository Housekeeping](#repository-housekeeping)
 
 ## 1. Getting Started
 
@@ -99,7 +102,7 @@ git push origin your-branch-name
 
 Then, go to the original SpriteShrink GitHub repository and open a new Pull Request (PR) from your branch.
 
-When creating your PR, please ensure you fill out the provided Pull Request template completely. This template includes a checklist to help you confirm that you've followed all project guidelines (e.g., tested, updated documentation, followed formatting rules).
+When creating your PR, please describe what you changed and why, and check that you've followed all project guidelines (e.g., tested, updated documentation, followed formatting rules).
 
 ## 3. Coding Standards
 
@@ -205,7 +208,7 @@ When implementing new functionality, ensure that errors are handled gracefully a
 
 ### Bug Reports
 
-If you find a bug, please open a new issue on GitHub. When reporting a bug, please use the provided Bug Report template and include:
+If you find a bug, please open a new issue on GitHub. When reporting a bug, please include:
 
 * **Steps to reproduce:** Clear and concise instructions to replicate the issue.
 * **Expected behavior:** What you expected to happen.
@@ -214,8 +217,26 @@ If you find a bug, please open a new issue on GitHub. When reporting a bug, plea
 
 ### Feature Requests
 
-If you have an idea for a new feature or enhancement, please open a new issue on GitHub. When requesting a feature, please use the provided Feature Request template and include:
+If you have an idea for a new feature or enhancement, please open a new issue on GitHub. When requesting a feature, please include:
 
 * **Description of the problem:** What problem does this feature solve?
 * **Proposed solution:** A clear description of how you envision the feature working.
 * **Use case examples:** How would this feature be used in practice?
+
+## 5. Scope and Discussion Guidelines
+
+This repository is dedicated to building and maintaining SpriteShrink. To keep signal-to-noise high and respect everyone's time, all issues, pull requests, and discussions must stay tied to using SpriteShrink, or to its codebase, documentation, licensing, compliance, or design trade-offs.
+
+### Staying On-Topic
+
+* **Keep discussions concrete and actionable.** Ground proposals, bug reports, policy questions, and code reviews in reproducible behavior, specific requirements, or project trade-offs.
+* **No product promotion.** The project does not list, feature, or endorse products, including applications and other software that use SpriteShrink or its libraries. Naming your product is fine when it is context for a bug report or question.
+* **Don't ask for, link to, or attach ROMs or disc images.** Describe the file instead, with its size and hash.
+* **Avoid unrelated or abstract debate.** Project spaces are not forums for spam, unrelated current events, or broad philosophical debates detached from a specific change or requirement in this repository.
+* **Critique the work, not the contributor.** Candid disagreement over architecture, licensing, or design choices is welcome; keep feedback direct, constructive, and focused on the work.
+
+### Repository Housekeeping
+
+Maintainers may mark comments as off-topic, lock threads, or close issues and pull requests that drift outside the project's scope or stop being productive. Routine locks and closures are standard housekeeping and do not imply a formal disciplinary action.
+
+All participation is also governed by our [Code of Conduct](CODE_OF_CONDUCT.md), which covers behavioral expectations and how to report harassment or abuse.
