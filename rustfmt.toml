@@ -1,0 +1,10 @@
+# Stable options only, so that `cargo fmt` gives the same result for
+# everyone. See "Rustfmt" in CONTRIBUTING.md for what they don't cover.
+style_edition = "2024"
+max_width = 80
+# Fills each line up to `max_width`. The default breaks calls, chains and
+# struct literals much earlier.
+use_small_heuristics = "Max"
+# Keeps imports in the order they're written. rustfmt can only sort them by
+# name, which mixes constants and types.
+reorder_imports = false
