@@ -13,9 +13,10 @@ use sprite_shrink::{
     HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_WINDOW_SIZE, MIN_WINDOW_SIZE,
     ChunkOptions, ChunkStorage, CompressOptions, IsCancelled, Progress,
     ffi::{
-        SS_STORAGE_MEMORY, SS_STORAGE_SOURCE, decode_dictionary_training,
-        SsArchiveWriteFn, SsCallbackStatus, SsChunkOptions, SsCompressOptions,
-        SsCompressed, SsProgress, SsProgressFn, SsStage, SsStatus,
+        SS_STORAGE_MEMORY, SS_STORAGE_SOURCE, SsArchiveWriteFn,
+        SsCallbackStatus, SsChunkOptions, SsCompressOptions, SsCompressed,
+        SsProgress, SsProgressFn, SsStage, SsStatus,
+        decode_dictionary_training,
     },
 };
 

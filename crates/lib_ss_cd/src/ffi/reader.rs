@@ -5,9 +5,9 @@ use std::fmt::Display;
 use sprite_shrink::{ChunkLocation, Hashable, ffi::SsStatus};
 
 use crate::{
-    disc_reader::{DiscReconstructor, SECTOR_LEN},
+    disc_reader::{SECTOR_LEN, DiscReconstructor},
     ffi::{
-        archive::{Parsed, SsmdArchive, Source},
+        archive::{Parsed, Source, SsmdArchive},
         status::FfiError,
     },
     lib_structs::ParsedSSMD,

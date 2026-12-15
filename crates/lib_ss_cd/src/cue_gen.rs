@@ -97,7 +97,6 @@ mod tests {
         lib_structs::{DiscFile, RleSectorMap, SectorType},
         mapper::{MapperError, disc_files},
     };
-
     use super::*;
 
     fn manifest(

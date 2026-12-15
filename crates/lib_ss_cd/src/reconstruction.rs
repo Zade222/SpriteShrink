@@ -8,28 +8,28 @@ use std::{
     vec,
 };
 
+use flume::{Receiver, bounded};
+use sprite_shrink::{ChunkDecompressor, ChunkLocation, Hashable, SpriteShrinkError};
+use thiserror::Error;
+use xxhash_rust::xxh3::Xxh3;
+
 use crate::{
     analyze::SYNC_PATTERN,
     disc_reader::SECTOR_LEN,
-    ecc::{EdcSpan, calc_ecc_simd_inplace, calc_ecc_bitwise, calculate_edc},
+    ecc::{EdcSpan, calc_ecc_bitwise, calc_ecc_simd_inplace, calculate_edc},
     flac::{audio_block_len, decompress_flac_block},
     lib_error_handling::SpriteShrinkCDError,
-    manifest_check::{ManifestError, check_manifest},
     lib_structs::{
-        DecodedSectorInfo, DiscManifest, MsfTime, RleSectorMap, SectorType,
-        SSMDIndices, SubHeaderEntry,
+        DecodedSectorInfo, DiscManifest, MsfTime, RleSectorMap, SSMDIndices,
+        SectorType, SubHeaderEntry,
     },
+    manifest_check::{ManifestError, check_manifest},
     util::{
         AUDIO_READ_AHEAD, AUDIO_RUN_ITEMS, DATA_READ_AHEAD, DATA_RUN_ITEMS,
         OrderedPool, OrderedStream, read_by_hash, spawn_data_fetcher,
         spawn_ordered_decoders, spawn_ordered_pool,
     },
 };
-
-use flume::{Receiver, bounded};
-use sprite_shrink::{ChunkDecompressor, ChunkLocation, Hashable, SpriteShrinkError};
-use thiserror::Error;
-use xxhash_rust::xxh3::Xxh3;
 
 #[derive(Error, Debug)]
 pub enum ReconstructionError {

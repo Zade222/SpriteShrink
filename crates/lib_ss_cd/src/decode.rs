@@ -1,4 +1,5 @@
 use std::hash::Hash;
+
 use bitcode::{Decode, decode};
 use sprite_shrink::{
     MAX_CHUNK_LEN, ChunkLocation, ChunkMap, FileHeader, FileRegion,
@@ -8,11 +9,11 @@ use thiserror::Error;
 
 use crate::{
     lib_error_handling::SpriteShrinkCDError,
-    manifest_check::{ManifestError, check_manifest},
     lib_structs::{
         SSMD_UID, DiscManifest, ParsedSSMD, SSMDFormatData, SSMDIndices,
         SSMDTocEntry,
     },
+    manifest_check::{ManifestError, check_manifest},
 };
 
 #[derive(Error, Debug)]

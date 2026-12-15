@@ -1,16 +1,16 @@
 use std::{borrow::Cow, io};
 
-use crate::lib_error_handling::SpriteShrinkCDError;
-
-use crate::lib_structs::{
-    CueFile, CueSheet, DiscFile, DiscIndex, DiscTrack, ExceptionRegistry,
-    ExceptionType, MsfTime, RleSectorMap, SectorMap, SectorMapResult,
-    SectorType, SubHeaderEntry, SubheaderRegistry, Track, TrackType,
-};
-
-use crate::analyze::analyze_data_sector;
-
 use thiserror::Error;
+
+use crate::{
+    analyze::analyze_data_sector,
+    lib_error_handling::SpriteShrinkCDError,
+    lib_structs::{
+        CueFile, CueSheet, DiscFile, DiscIndex, DiscTrack, ExceptionRegistry,
+        ExceptionType, MsfTime, RleSectorMap, SectorMap, SectorMapResult,
+        SectorType, SubHeaderEntry, SubheaderRegistry, Track, TrackType,
+    },
+};
 
 #[derive(Error, Debug)]
 pub enum MapperError {

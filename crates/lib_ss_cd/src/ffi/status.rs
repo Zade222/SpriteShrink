@@ -202,9 +202,10 @@ impl From<ReconstructionError> for SsStatus {
 
 #[cfg(test)]
 mod tests {
+    use sprite_shrink::{check_entry_name, decompress_chunk};
+
     use super::*;
     use crate::decode::DecodeError;
-    use sprite_shrink::{check_entry_name, decompress_chunk};
 
     fn assert_statuses(cases: Vec<(SpriteShrinkCDError, SsStatus)>) {
         for (error, expected) in cases {

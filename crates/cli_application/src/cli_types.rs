@@ -4,7 +4,7 @@
 //! configuration and log folders, and its saved settings.
 
 use clap::ValueEnum;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 use sprite_shrink::DictionaryTraining;
 
 /// Defines cross-platform identifiers for the application.

@@ -10,12 +10,12 @@ use sprite_shrink::{ChunkDecompressor, ChunkLocation, Hashable};
 
 use crate::{
     flac::{audio_block_len, decompress_flac_block},
-    manifest_check::check_manifest,
     lib_error_handling::SpriteShrinkCDError,
     lib_structs::{
         DataChunkLayout, DecodedSectorInfo, DiscManifest, SSMDIndices,
         SectorType,
     },
+    manifest_check::check_manifest,
     reconstruction::{
         ReconstructionError, build_decoded_map, exception_data_for,
         expand_subheader_map, rebuild_sector_simd, subheader_for,
@@ -565,8 +565,8 @@ fn frame_number(lba_map: &[(u32, u32)], sector_idx: u32) -> u32 {
 mod tests {
     use super::*;
     use crate::{
-        manifest_check::ManifestError,
         lib_structs::{ContentBlock, RleSectorMap},
+        manifest_check::ManifestError,
         reconstruction::MsfOffsets,
     };
 

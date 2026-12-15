@@ -29,9 +29,9 @@ use dashmap::{DashMap, mapref::entry::Entry};
 use fastcdc::v2020::{Normalization, StreamCDC};
 use sprite_shrink::{
     MAX_DICTIONARY_SIZE, MAX_WINDOW_SIZE, MIN_WINDOW_SIZE, SS_SEED,
-    check_entry_name, ArchiveBuilder, ChunkHasher, ChunkLocation, ChunkOptions,
-    ChunkStorage, CompressOptions, CompressedArchive, Hashable, IsCancelled,
-    Progress, SizeEstimator, SpriteShrinkError,
+    ArchiveBuilder, ChunkHasher, ChunkLocation, ChunkOptions, ChunkStorage,
+    CompressOptions, CompressedArchive, Hashable, IsCancelled, Progress,
+    SizeEstimator, SpriteShrinkError, check_entry_name,
 };
 use thiserror::Error;
 use xxhash_rust::xxh3::Xxh3;
@@ -1966,7 +1966,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use sprite_shrink::{DictionaryTraining, HASH_TYPE_XXH3_64};
+    use sprite_shrink::{HASH_TYPE_XXH3_64, DictionaryTraining};
 
     use super::*;
     use crate::reconstruction::rebuild_sector_bitwise;

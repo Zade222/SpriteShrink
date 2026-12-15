@@ -15,9 +15,8 @@ use std::{
 use bitcode::Decode;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
-
 use sprite_shrink::{
-    SSMC_UID, FileHeader, Hashable, HashType, IsCancelled, ParsedSSMC,
+    SSMC_UID, FileHeader, HashType, Hashable, IsCancelled, ParsedSSMC,
 };
 use sprite_shrink_cd::{SSMD_UID, ParsedSSMD, write_disc};
 

@@ -18,7 +18,7 @@ use sprite_shrink::{
 use sprite_shrink_cd::{NO_COLLECTION, SpriteShrinkCDError};
 use range_parser::RangeError;
 use thiserror::Error;
-use tracing::{Level, level_filters::LevelFilter, debug, warn};
+use tracing::{Level, debug, level_filters::LevelFilter, warn};
 use tracing_appender::{
     non_blocking::WorkerGuard,
     rolling::{RollingFileAppender, Rotation},

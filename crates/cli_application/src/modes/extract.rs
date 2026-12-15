@@ -16,16 +16,15 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
+
 use bitcode::Decode;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info};
-
 use sprite_shrink::{
-    SSMC_UID, HashType, CheckedManifest, ChunkLocation, FileHeader,
-    FileManifestParent, Hashable, ParsedSSMC, IsCancelled, SSAChunkMeta,
-    SSMCTocEntry, SpriteShrinkError, check_entry_name, decompress_chunks_with,
+    SSMC_UID, CheckedManifest, ChunkLocation, FileHeader, FileManifestParent,
+    HashType, Hashable, IsCancelled, ParsedSSMC, SSAChunkMeta, SSMCTocEntry,
+    SpriteShrinkError, check_entry_name, decompress_chunks_with,
 };
-
 use sprite_shrink_cd::{
     SSMD_UID, DiscManifest, ParsedSSMD, SSMDTocEntry, generate_cue_string,
     generate_split_cue_string, write_disc,

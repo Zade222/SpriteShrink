@@ -28,8 +28,8 @@ use crate::{
     archive::ArchiveBuilder,
     lib_error_handling::{IsCancelled, SpriteShrinkError},
     lib_structs::{
-        ChunkHasher, FileManifestParent, Progress, SerializedData,
-        SSAChunkMeta, SSMCTocEntry,
+        ChunkHasher, FileManifestParent, Progress, SSAChunkMeta, SSMCTocEntry,
+        SerializedData,
     },
     parsing::{SS_SEED, check_entry_name},
     processing::{

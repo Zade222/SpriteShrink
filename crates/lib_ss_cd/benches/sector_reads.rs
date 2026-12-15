@@ -38,7 +38,7 @@ use criterion::{
     BenchmarkId, Criterion, Throughput, criterion_group, criterion_main,
 };
 use sprite_shrink::{
-    ChunkLocation, ChunkMap, FileHeader, HASH_TYPE_XXH3_128, HASH_TYPE_XXH3_64,
+    HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, ChunkLocation, ChunkMap, FileHeader,
     Hashable, parse_file_header,
 };
 use sprite_shrink_cd::{

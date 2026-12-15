@@ -7,14 +7,16 @@
 //! and supported version, to ensure file integrity and compatibility.
 
 use bitcode::{Decode, decode};
-use serde::{Deserialize};
+use serde::Deserialize;
 use thiserror::Error;
 
-use crate::lib_error_handling::SpriteShrinkError;
-use crate::processing::MAX_CHUNK_LEN;
-use crate::lib_structs::{
-    SSMC_UID, HashType, ChunkLocation, ChunkMap, FileHeader,
-    FileManifestParent, FileRegion, ParsedSSMC, SSMCTocEntry, SSMCFormatData,
+use crate::{
+    lib_error_handling::SpriteShrinkError,
+    lib_structs::{
+        SSMC_UID, ChunkLocation, ChunkMap, FileHeader, FileManifestParent,
+        FileRegion, HashType, ParsedSSMC, SSMCFormatData, SSMCTocEntry,
+    },
+    processing::MAX_CHUNK_LEN,
 };
 
 /// The most bytes zstd compresses a chunk of `MAX_CHUNK_LEN` to: its
