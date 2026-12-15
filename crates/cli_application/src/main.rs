@@ -109,7 +109,7 @@ fn run(
     args: &Args,
     running: Arc<AtomicBool>
 ) -> Result<(), CliError> {
-    let (mut file_paths, dir_paths) = organize_paths(&args.input)?;
+    let (mut file_paths, dir_paths) = organize_paths(&args.input);
 
     if !dir_paths.is_empty() {
         file_paths.extend(files_from_dirs(&dir_paths)?);
@@ -127,9 +127,7 @@ fn run(
                     .to_string(),
                 ));
             }
-            let file_path = file_paths.first().ok_or_else(
-                CliError::NoFilesFound
-            )?;
+            let file_path = file_paths.first().ok_or(CliError::NoFilesFound)?;
 
             let file_count = get_file_header(file_path)?.file_count;
             let indices = parse_rom_indices(extract_str, file_count)?;
@@ -145,7 +143,7 @@ fn run(
                 output_path,
                 &indices,
                 args,
-                running,
+                &running,
             )?;
         }
 
@@ -155,7 +153,7 @@ fn run(
                     debug!("Mode: Info");
                     run_info(file_path, args.metadata || args.json_output)?;
                 },
-                [] => return Err(CliError::NoFilesFound()),
+                [] => return Err(CliError::NoFilesFound),
                 _ => {
                     if !dir_paths.is_empty() {
                         return Err(CliError::DirectoryNotSupported(
@@ -175,7 +173,7 @@ fn run(
 
             /*Verify if the list of files paths is empty, throw error if true. */
             if file_paths.is_empty() {
-                return Err(CliError::NoFilesFound());
+                return Err(CliError::NoFilesFound);
             }
 
             check_input_names(&file_paths, &args.mode)?;
@@ -185,11 +183,10 @@ fn run(
             parent_dir reads as the current folder.*/
             let out_dir = parent_dir(&archive_path);
 
-            if !out_dir.exists() && !args.force{
-                return Err(CliError::InvalidOutputPath())
-            } else {
-                create_dir_all(out_dir)?;
+            if !out_dir.exists() && !args.force {
+                return Err(CliError::InvalidOutputPath);
             }
+            create_dir_all(out_dir)?;
 
             let hash_bit_length = args.hash_bit_length.unwrap_or(64);
 
@@ -199,7 +196,7 @@ fn run(
                         file_paths,
                         &archive_path,
                         args,
-                        &hash_bit_length,
+                        hash_bit_length,
                         running,
                     )?;
                 }
@@ -208,7 +205,7 @@ fn run(
                         file_paths,
                         &archive_path,
                         args,
-                        &hash_bit_length,
+                        hash_bit_length,
                         running,
                     )?;
                 }
@@ -241,7 +238,7 @@ fn verify(
 ) -> Result<(), CliError> {
     let file_path = match file_paths {
         [file_path] => file_path,
-        [] => return Err(CliError::NoFilesFound()),
+        [] => return Err(CliError::NoFilesFound),
         _ => return Err(CliError::TooManyFiles(
             "Only one archive can be verified at a time.".to_string(),
         )),
@@ -307,7 +304,7 @@ fn check_input_names(
 /// initially `true` and will be set to `false` when the user presses Ctrl+C.
 fn setup_ctrlc_handler() -> Arc<AtomicBool> {
     let running = Arc::new(AtomicBool::new(true));
-    let r = running.clone();
+    let r = Arc::clone(&running);
 
     set_handler(move || {
         r.store(false, Ordering::SeqCst);
@@ -423,11 +420,10 @@ fn main() -> Result<ExitCode, CliError>{
     flags and the on disk config.*/
     let final_args = merge_config_and_args(&file_cfg, args, &matches);
 
-    let log_level = if final_args.disable_logging ||
-        file_cfg.log_level == "off" {
-            "off".to_string()
+    let log_level = if final_args.disable_logging {
+        "off"
     } else {
-        file_cfg.log_level.to_string()
+        file_cfg.log_level.as_str()
     };
 
     //Found once: logging and the old-log cleanup both use it.
@@ -436,7 +432,7 @@ fn main() -> Result<ExitCode, CliError>{
     //Initiate logging
     let _guard = initiate_logging(
         final_args.quiet,
-        &log_level,
+        log_level,
         log_dir.as_deref()
     )?;
 
@@ -458,7 +454,7 @@ fn main() -> Result<ExitCode, CliError>{
 
     //Further validate and check for conflicting options.
     match validate_args(&final_args, &matches) {
-        Ok(_) => {
+        Ok(()) => {
             debug!("Command-line arguments are valid.");
         },
         Err(e) => {
@@ -466,7 +462,7 @@ fn main() -> Result<ExitCode, CliError>{
             error!(target: LOG_FILE_ONLY, error = %e, "Invalid command-line \
                 arguments. Please verify input."
             );
-            eprintln!("\nError: {}", e);
+            eprintln!("\nError: {e}");
 
             /*Returned rather than `process::exit`, so `_guard` is dropped
             and the log file gets the error above.*/
@@ -512,7 +508,7 @@ mod tests {
     #[test]
     fn a_failed_run_exits_with_failure() {
         let failed = [
-            CliError::NoFilesFound(),
+            CliError::NoFilesFound,
             CliError::from(SpriteShrinkError::External("read".into())),
             CliError::from(SpriteShrinkCDError::from(
                 SpriteShrinkError::External("read".into()),

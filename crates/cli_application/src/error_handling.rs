@@ -55,7 +55,7 @@ pub enum CliError {
     #[error("Provided output path does not exist. \
         Use force flag to create parent directory."
     )]
-    InvalidOutputPath(),
+    InvalidOutputPath,
 
     #[error("Invalid ROM index range format. {0}")]
     InvalidFormRomRange(String),
@@ -67,7 +67,7 @@ pub enum CliError {
     MissingFlag(String),
 
     #[error("The provided input paths contain no files.")]
-    NoFilesFound(),
+    NoFilesFound,
 
     #[error("Optical mode needs a .cue file for each disc; none were found \
         in the input paths.")]

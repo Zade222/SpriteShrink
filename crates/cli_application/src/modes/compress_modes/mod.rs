@@ -73,7 +73,7 @@ pub fn run_default_compression(
     file_paths: Vec<PathBuf>,
     archive_path: &Path,
     args: &Args,
-    hash_bit_length: &u32,
+    hash_bit_length: u32,
     running: Arc<AtomicBool>,
 ) -> Result<(), CliError> {
     match hash_bit_length {
@@ -102,7 +102,7 @@ pub fn run_optical_compression(
     file_paths: Vec<PathBuf>,
     archive_path: &Path,
     args: &Args,
-    hash_bit_length: &u32,
+    hash_bit_length: u32,
     running: Arc<AtomicBool>,
 ) -> Result<(), CliError> {
     match hash_bit_length {

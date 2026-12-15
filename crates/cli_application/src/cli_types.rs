@@ -54,7 +54,7 @@ impl From<TrainingLevel> for DictionaryTraining {
     }
 }
 
-/// Represents the user-configurable settings for the SpriteShrink application.
+/// The application's user-configurable settings.
 ///
 /// This struct is automatically serialized to and deserialized from a TOML
 /// configuration file, allowing users to persist their preferred settings
@@ -62,6 +62,11 @@ impl From<TrainingLevel> for DictionaryTraining {
 /// performance, and output formatting.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is an on/off key of the config file; enums would \
+              change the file's format"
+)]
 pub struct SpriteShrinkConfig {
     pub compression_level: u8,
     pub window_size: String,

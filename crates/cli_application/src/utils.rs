@@ -3,7 +3,10 @@ use std::{
 };
 
 use sysinfo::System;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use thread_priority::{ThreadPriority, set_current_thread_priority};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use thread_priority::ThreadPriorityValue;
 #[cfg(target_os = "windows")]
 use thread_priority::WinAPIThreadPriority;
 use tracing::{
@@ -49,10 +52,12 @@ pub fn process_in_memory_check (
 
     let free_mem = system_info.available_memory();
 
-    if (0.8 * free_mem as f64) > (input_data_size +
-        min(input_data_size, u32::MAX as u64) +
-        ((u32::MAX / 4) as u64)) as f64
-    {
+    let needed = input_data_size
+        .saturating_add(min(input_data_size, u64::from(u32::MAX)))
+        .saturating_add(u64::from(u32::MAX / 4));
+    /*80% of the available memory, in integers: u128 can't overflow from
+    u64 sizes, and floats would need casts that lose precision.*/
+    if u128::from(free_mem) * 4 / 5 > u128::from(needed) {
         debug!("Processing in memory.");
         true
     } else {
@@ -63,32 +68,17 @@ pub fn process_in_memory_check (
 
 
 pub fn set_priority() -> Result<(), CliError> {
-    #[cfg(target_os = "linux")]
-    {
-        let priority = ThreadPriority::Crossplatform(
-            30.try_into().unwrap()
-        );
-
-        set_current_thread_priority(priority)?;
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        let priority = ThreadPriority::Crossplatform(
-            30.try_into().unwrap()
-        );
-
-        set_current_thread_priority(priority)?;
-    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let priority = ThreadPriority::Crossplatform(
+        //30 is within the 0..=99 the crate accepts.
+        ThreadPriorityValue::try_from(30_u8).map_err(CliError::InternalError)?
+    );
 
     #[cfg(target_os = "windows")]
-    {
-        let priority = ThreadPriority::Os(
-            WinAPIThreadPriority::BelowNormal.into()
-        );
+    let priority = ThreadPriority::Os(WinAPIThreadPriority::BelowNormal.into());
 
-        set_current_thread_priority(priority)?;
-    }
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    set_current_thread_priority(priority)?;
 
     Ok(())
 }

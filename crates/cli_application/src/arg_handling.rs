@@ -5,10 +5,7 @@
 //! all available options and flags, and the validation logic to ensure
 //! that user input is sensible and complete before execution.
 
-use std::{
-    path::PathBuf,
-    option::Option
-};
+use std::path::PathBuf;
 
 use bytesize::ByteSize;
 use clap::{ArgMatches, Parser, parser::ValueSource};
@@ -41,6 +38,11 @@ const CUSTOM_HELP_TEMPLATE: &str = "\
     long_about = None,
     help_template = CUSTOM_HELP_TEMPLATE,
     //term_width = 80
+)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the command-line flags clap parses, and the config's \
+              `json_output`, are each a bool"
 )]
 pub struct Args {
     //Primary group of arguments.
@@ -433,7 +435,7 @@ pub fn validate_args(
             ));
         }
 
-        if args.input.len() == 1 && args.input[0].is_file() {
+        if let [only] = args.input.as_slice() && only.is_file() {
             return Err(CliError::NotEnoughFiles);
         }
 
