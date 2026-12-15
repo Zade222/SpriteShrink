@@ -17,8 +17,8 @@ use sprite_shrink::{ChunkLocation, IsCancelled, compress_chunks_with};
 
 #[derive(Error, Debug)]
 pub enum FlacError {
-    #[error("Flac write buffer error.")]
-    Buffer,
+    #[error("Flac write buffer error: {0}")]
+    Buffer(#[source] std::io::Error),
 
     #[error("Flac decode error: {0}")]
     Decode(String),
@@ -51,7 +51,22 @@ pub(crate) fn audio_block_len(sector_count: u32) -> usize {
 }
 
 
+/// Compresses CD audio (16-bit stereo at 44.1 kHz) to FLAC, with the
+/// encoder's best or fast settings.
+///
+/// # Errors
+///
+/// `SpriteShrinkCDError::Flac` if the encoder can't start, take the samples
+/// or finish.
 pub fn compress_audio_block(
+    audio_block: &[u8],
+    best_comp: bool
+) -> Result<Vec<u8>, SpriteShrinkCDError> {
+    Ok(encode_audio_block(audio_block, best_comp)?)
+}
+
+/// [`compress_audio_block`] with the error as the crate's workers take it.
+fn encode_audio_block(
     audio_block: &[u8],
     best_comp: bool
 ) -> Result<Vec<u8>, FlacError> {
@@ -71,7 +86,7 @@ pub fn compress_audio_block(
         Some(audio_block.len() as u64)
     ).map_err(|e| FlacError::Init(e.to_string()))?;
 
-    writer.write_all(audio_block).map_err(|_| FlacError::Buffer)?;
+    writer.write_all(audio_block).map_err(FlacError::Buffer)?;
     writer.finalize().map_err(|e| FlacError::Finalization(e.to_string()))?;
 
     Ok(flac_dest.into_inner())
@@ -96,7 +111,7 @@ pub fn compress_audio_block(
 pub fn decompress_flac_block(
     flac_block: &[u8],
     max_len: usize,
-) -> Result<Vec<u8>, FlacError> {
+) -> Result<Vec<u8>, SpriteShrinkCDError> {
     let max_len = max_len.min(MAX_AUDIO_BLOCK_LEN);
 
     let reader = FlacByteReader::endian(
@@ -113,7 +128,7 @@ pub fn decompress_flac_block(
         .map_err(|e| FlacError::Decode(e.to_string()))?;
 
     if audio_bytes.len() > max_len {
-        return Err(FlacError::TooLong { limit: max_len });
+        return Err(FlacError::TooLong { limit: max_len }.into());
     }
 
     Ok(audio_bytes)
@@ -165,7 +180,7 @@ where
     /*FLAC keeps no state between blocks, so every worker's compressor is
     the same stateless function.*/
     let new_compressor = || Ok::<_, FlacError>(
-        |block: &[u8]| compress_audio_block(block, true)
+        |block: &[u8]| encode_audio_block(block, true)
     );
 
     Ok(compress_chunks_with(
@@ -278,7 +293,7 @@ mod tests {
         // sectors, so the CLI never asks for one.
         assert!(matches!(
             compress_audio_block(&[], true),
-            Err(FlacError::Init(_))
+            Err(SpriteShrinkCDError::Flac(FlacError::Init(_)))
         ));
     }
 
@@ -306,7 +321,11 @@ mod tests {
         let flac = compress_audio_block(&sine(32 * SECTOR / 4), true).unwrap();
         let result = decompress_flac_block(&flac, 16 * SECTOR);
         assert!(
-            matches!(result, Err(FlacError::TooLong { limit }) if limit == 16 * SECTOR),
+            matches!(
+                result,
+                Err(SpriteShrinkCDError::Flac(FlacError::TooLong { limit }))
+                    if limit == 16 * SECTOR
+            ),
             "{result:?}"
         );
     }
@@ -321,7 +340,9 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err(FlacError::TooLong { limit: MAX_AUDIO_BLOCK_LEN })
+                Err(SpriteShrinkCDError::Flac(
+                    FlacError::TooLong { limit: MAX_AUDIO_BLOCK_LEN }
+                ))
             ),
             "{result:?}"
         );

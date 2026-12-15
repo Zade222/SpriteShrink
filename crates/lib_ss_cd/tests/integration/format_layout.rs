@@ -8,7 +8,11 @@
 
 use std::mem::offset_of;
 
-use sprite_shrink_cd::{SSMD_UID, SSMDFormatData, decode_ssmd_format_data};
+use sprite_shrink_cd::{
+    SSMD_UID,
+    SSMDFormatData, SSMDSectionLengths,
+    decode_ssmd_format_data
+};
 
 /// Format data from `sample_format_data()`, as the little-endian `u64`
 /// values of each region's offset and length in field order, then
@@ -28,7 +32,16 @@ const GOLDEN_FORMAT_DATA: [u64; 17] = [
 /// Format data placed at offset 76, after a 36-byte header and a 40-byte
 /// TOC, with a different length for every section.
 fn sample_format_data() -> SSMDFormatData {
-    SSMDFormatData::build_format_data(76, 100, 2000, 300, 50, 60, 16, 24, 5000)
+    SSMDFormatData::build_format_data(76, &SSMDSectionLengths {
+        disc_manifest: 100,
+        data_dictionary: 2000,
+        chunk_index: 300,
+        audio_index: 50,
+        exception_index: 60,
+        subheader_table: 16,
+        exception_data: 24,
+        audio_data: 5000,
+    })
 }
 
 fn golden_bytes() -> Vec<u8> {

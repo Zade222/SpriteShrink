@@ -40,9 +40,6 @@ use xxhash_rust::xxh3::Xxh3;
 
 #[derive(Error, Debug)]
 pub enum ReconstructionError {
-    #[error("ECC Reconstruction failed at sector {sector_idx}: {source}")]
-    EccError { sector_idx: u32, source: crate::ecc::EccError },
-
     #[error("Verification failed.\n
         Original Hash: {orig_hash}\n
         Calculated Hash: {calc_hash}")]
@@ -136,13 +133,13 @@ pub fn build_decoded_map(rle_map: &RleSectorMap) -> Vec<DecodedSectorInfo> {
 /// Expands the disc's exception index into one entry per sector.
 ///
 /// # Errors
-/// [`ReconstructionError::ExceptionSectorOutOfRange`] when an entry names a
+/// `ReconstructionError::ExceptionSectorOutOfRange` when an entry names a
 /// sector at or past `total_sectors`. The index is read from the archive, so
 /// this means the archive is corrupt.
 pub fn expand_exception_index(
     excep_idx: &[(u32, u32)],
     total_sectors: usize
-) -> Result<Vec<Option<u32>>, ReconstructionError> {
+) -> Result<Vec<Option<u32>>, SpriteShrinkCDError> {
     let mut lookup = vec![None; total_sectors];
 
     for &(sector, excep_id) in excep_idx {
@@ -276,9 +273,9 @@ const PROGRESS_SECTORS: usize = 256;
 /// # Errors
 ///
 /// Returns an error if the manifest fails its checks
-/// ([`ReconstructionError::Manifest`]), either fetch callback fails, a
+/// (`ReconstructionError::Manifest`), either fetch callback fails, a
 /// sector can't be rebuilt, or the rebuilt disc doesn't match the
-/// manifest's `integrity_hash` ([`ReconstructionError::HashMismatchError`]).
+/// manifest's `integrity_hash` (`ReconstructionError::HashMismatchError`).
 pub fn verify_disc_integrity<A, D, E, H, P>(
     manifest: &DiscManifest<H>,
     exception_index: &[u64],
@@ -424,9 +421,7 @@ where
             }
         };
 
-        let reconstructed_sector = result.map_err(|e| {
-            SpriteShrinkCDError::Reconstruction(e)
-        })?;
+        let reconstructed_sector = result?;
 
         hasher.update(&reconstructed_sector);
 
@@ -455,7 +450,7 @@ where
 ///
 /// # Errors
 ///
-/// [`ReconstructionError::HashMismatchError`], with both hashes in hex, if
+/// `ReconstructionError::HashMismatchError`, with both hashes in hex, if
 /// they differ.
 fn check_integrity_hash(
     stored: u64,
@@ -701,10 +696,10 @@ fn rebuild_sector_with(
 ///
 /// # Errors
 ///
-/// [`ReconstructionError::DataLengthMismatch`] if `user_data` or
+/// `ReconstructionError::DataLengthMismatch` if `user_data` or
 /// `exception_data` isn't the length the type needs,
-/// [`ReconstructionError::MissingExceptionData`] if an exception type has
-/// none, and [`ReconstructionError::UnsupportedType`] for audio and other
+/// `ReconstructionError::MissingExceptionData` if an exception type has
+/// none, and `ReconstructionError::UnsupportedType` for audio and other
 /// types that aren't rebuilt.
 pub fn rebuild_sector_bitwise(
     user_data: &[u8],
@@ -712,11 +707,11 @@ pub fn rebuild_sector_bitwise(
     sector_type: SectorType,
     sector_num: u32,
     exception_data: Option<&[u8]>,
-) -> Result<[u8; SECTOR_LEN], ReconstructionError> {
+) -> Result<[u8; SECTOR_LEN], SpriteShrinkCDError> {
     rebuild_sector_with(
         user_data, *metadata_bytes, sector_type, sector_num, exception_data,
         calc_ecc_bitwise,
-    )
+    ).map_err(SpriteShrinkCDError::from)
 }
 
 
@@ -727,10 +722,10 @@ pub fn rebuild_sector_bitwise(
 ///
 /// # Errors
 ///
-/// [`ReconstructionError::DataLengthMismatch`] if `user_data` or
+/// `ReconstructionError::DataLengthMismatch` if `user_data` or
 /// `exception_data` isn't the length the type needs,
-/// [`ReconstructionError::MissingExceptionData`] if an exception type has
-/// none, and [`ReconstructionError::UnsupportedType`] for audio and other
+/// `ReconstructionError::MissingExceptionData` if an exception type has
+/// none, and `ReconstructionError::UnsupportedType` for audio and other
 /// types that aren't rebuilt.
 pub fn rebuild_sector_simd(
     user_data: &[u8],
@@ -738,11 +733,11 @@ pub fn rebuild_sector_simd(
     sector_type: SectorType,
     sector_num: u32,
     exception_data: Option<&[u8]>,
-) -> Result<[u8; SECTOR_LEN], ReconstructionError> {
+) -> Result<[u8; SECTOR_LEN], SpriteShrinkCDError> {
     rebuild_sector_with(
         user_data, *metadata_bytes, sector_type, sector_num, exception_data,
         calc_ecc_simd_inplace,
-    )
+    ).map_err(SpriteShrinkCDError::from)
 }
 
 
@@ -832,7 +827,7 @@ impl<'a> RebuildBatch<'a> {
 
 /// Rebuilds a batch's data sectors into their slots and hands the batch
 /// back, its `sectors` ready to write.
-fn rebuild_batch(mut batch: RebuildBatch<'_>) -> Result<RebuildBatch<'_>, ReconstructionError> {
+fn rebuild_batch(mut batch: RebuildBatch<'_>) -> Result<RebuildBatch<'_>, SpriteShrinkCDError> {
     for job in &batch.data_jobs {
         let user_data = batch.user_data.get(job.user_data.clone()).unwrap_or_default();
         let rebuilt = rebuild_sector_simd(
@@ -875,7 +870,7 @@ fn rebuild_batch(mut batch: RebuildBatch<'_>) -> Result<RebuildBatch<'_>, Recons
 /// # Errors
 ///
 /// Returns an error if the manifest fails its checks
-/// ([`ReconstructionError::Manifest`]), `read_stored` fails or returns the
+/// (`ReconstructionError::Manifest`), `read_stored` fails or returns the
 /// wrong number of bytes, a chunk or audio block can't be decompressed,
 /// a sector can't be rebuilt, writing fails, the rebuilt disc doesn't match
 /// the integrity hash, or `is_cancelled` returns `true`. `writer` may hold
@@ -953,7 +948,7 @@ where
         let location = indices.audio_block_index.get(hash)
             .ok_or_else(|| UtilError::MissingHash(hash.to_string()))?;
         let stored = read_stored_at(&read_stored, *location)?;
-        Ok(decompress_flac_block(&stored, len)?)
+        decompress_flac_block(&stored, len)
     };
 
     let rebuild = |batch| rebuild_batch(batch);
@@ -992,7 +987,7 @@ where
         let (mut rebuilds, rebuild_workers) =
             spawn_ordered_pool(scope, rebuilders, &rebuild);
         /*Writes a rebuilt batch and returns it emptied, for reuse.*/
-        let mut write_rebuilt = |rebuilt: Result<_, ReconstructionError>| {
+        let mut write_rebuilt = |rebuilt: Result<_, SpriteShrinkCDError>| {
             let mut batch: RebuildBatch = rebuilt?;
             hasher.update(&batch.sectors);
             /*A batch is a few hundred KiB, too little for `BufWriter` to
@@ -1500,7 +1495,7 @@ mod tests {
 
     type Rebuild = fn(
         &[u8], &[u8; 8], SectorType, u32, Option<&[u8]>
-    ) -> Result<[u8; SECTOR_SIZE], ReconstructionError>;
+    ) -> Result<[u8; SECTOR_SIZE], SpriteShrinkCDError>;
 
     const REBUILDERS: [(&str, Rebuild); 2] = [
         ("bitwise", rebuild_sector_bitwise),
@@ -1531,9 +1526,11 @@ mod tests {
                     assert!(
                         matches!(
                             result,
-                            Err(ReconstructionError::DataLengthMismatch {
-                                expected: e, actual, ..
-                            }) if e == expected && actual == len
+                            Err(SpriteShrinkCDError::Reconstruction(
+                                ReconstructionError::DataLengthMismatch {
+                                    expected: e, actual, ..
+                                }
+                            )) if e == expected && actual == len
                         ),
                         "{name} {sector_type:?} with {len} bytes"
                     );
@@ -1555,8 +1552,9 @@ mod tests {
                 assert!(
                     matches!(
                         result,
-                        Err(ReconstructionError::UnsupportedType(t))
-                            if t == sector_type
+                        Err(SpriteShrinkCDError::Reconstruction(
+                            ReconstructionError::UnsupportedType(t)
+                        )) if t == sector_type
                     ),
                     "{name} {sector_type:?}"
                 );
@@ -1577,7 +1575,12 @@ mod tests {
                     &user_data, &[0; 8], sector_type, LEAD_IN_FRAMES, None
                 );
                 assert!(
-                    matches!(result, Err(ReconstructionError::MissingExceptionData)),
+                    matches!(
+                        result,
+                        Err(SpriteShrinkCDError::Reconstruction(
+                            ReconstructionError::MissingExceptionData
+                        ))
+                    ),
                     "{name} {sector_type:?}"
                 );
 
@@ -1587,8 +1590,9 @@ mod tests {
                 assert!(
                     matches!(
                         result,
-                        Err(ReconstructionError::DataLengthMismatch { expected, actual: 1, .. })
-                            if expected == sector_type.excep_size()
+                        Err(SpriteShrinkCDError::Reconstruction(
+                            ReconstructionError::DataLengthMismatch { expected, actual: 1, .. }
+                        )) if expected == sector_type.excep_size()
                     ),
                     "{name} {sector_type:?} with 1 byte of exception data"
                 );
@@ -1696,9 +1700,11 @@ mod tests {
         let result = expand_exception_index(&[(1, 0), (4, 1)], 4);
         assert!(matches!(
             result,
-            Err(ReconstructionError::ExceptionSectorOutOfRange {
-                sector: 4, total_sectors: 4
-            })
+            Err(SpriteShrinkCDError::Reconstruction(
+                ReconstructionError::ExceptionSectorOutOfRange {
+                    sector: 4, total_sectors: 4
+                }
+            ))
         ));
     }
 

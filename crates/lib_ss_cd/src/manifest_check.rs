@@ -45,6 +45,10 @@ pub enum ManifestError {
     #[error("The disc's {table} has an entry of no sectors at sector \
         {start}.")]
     EmptyEntry { table: &'static str, start: u32 },
+
+    #[error("Track {track} lists a time of {sectors} sectors, longer than \
+        the {max} a CD or GD-ROM can hold.", max = MAX_DISC_SECTORS)]
+    TimeTooLong { track: u8, sectors: u32 },
 }
 
 /// Checks the tables of `manifest` that readers size their memory and
@@ -99,6 +103,21 @@ pub(crate) fn check_manifest<H>(manifest: &DiscManifest<H>) -> Result<(), Manife
         }
     }
 
+    /*The CUE sheet writes these as MM:SS:FF, whose minutes are a u8, so a
+    time far beyond any disc would come out wrong.*/
+    for track in manifest.files.iter().flat_map(|file| &file.tracks) {
+        let session = &track.session;
+        let too_long = [
+            track.pregap, track.postgap, session.lead_in, session.pregap,
+            session.lead_out,
+        ].into_iter()
+            .chain(track.indices.iter().map(|index| index.sector))
+            .find(|&sectors| u64::from(sectors) > MAX_DISC_SECTORS);
+        if let Some(sectors) = too_long {
+            return Err(ManifestError::TimeTooLong { track: track.number, sectors });
+        }
+    }
+
     let subheaders = &manifest.subheader_index;
     let overlap = subheaders.windows(2).find_map(|pair| match pair {
         [entry, next] => entry.start_lba.checked_add(entry.count)
@@ -133,7 +152,10 @@ pub(crate) fn check_manifest<H>(manifest: &DiscManifest<H>) -> Result<(), Manife
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lib_structs::{ContentBlock, RleSectorMap, SectorType, SubHeaderEntry};
+    use crate::lib_structs::{
+        ContentBlock, DiscArea, DiscIndex, DiscTrack, RleSectorMap, SectorType,
+        SubHeaderEntry, TrackSession, TrackType,
+    };
 
     fn manifest() -> DiscManifest<u64> {
         DiscManifest {
@@ -154,6 +176,37 @@ mod tests {
     fn a_disc_without_files_is_refused() {
         let manifest = DiscManifest { files: Vec::new(), ..manifest() };
         assert!(matches!(check_manifest(&manifest), Err(ManifestError::NoFiles)));
+    }
+
+    #[test]
+    fn a_time_longer_than_a_disc_is_refused() {
+        let track = DiscTrack {
+            number: 1,
+            track_type: TrackType::Audio,
+            indices: vec![DiscIndex { number: 1, sector: 0 }],
+            pregap: 0,
+            postgap: 0,
+            area: DiscArea::default(),
+            session: TrackSession::default(),
+        };
+        let with = |track: DiscTrack| {
+            let mut manifest = manifest();
+            manifest.files[0].tracks = vec![track];
+            check_manifest(&manifest)
+        };
+        let max = u32::try_from(MAX_DISC_SECTORS).unwrap();
+
+        with(DiscTrack { postgap: max, ..track.clone() }).unwrap();
+        let session = TrackSession { lead_out: max + 1, ..TrackSession::default() };
+        assert!(matches!(
+            with(DiscTrack { session, ..track.clone() }),
+            Err(ManifestError::TimeTooLong { track: 1, sectors }) if sectors == max + 1
+        ));
+        let indices = vec![DiscIndex { number: 1, sector: u32::MAX }];
+        assert!(matches!(
+            with(DiscTrack { indices, ..track }),
+            Err(ManifestError::TimeTooLong { .. })
+        ));
     }
 
     #[test]

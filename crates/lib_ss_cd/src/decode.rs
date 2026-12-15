@@ -47,6 +47,12 @@ pub enum DecodeError {
     //ManifestDecodeError(String),
 }
 
+/// Reads an SSMD archive's format data from its bytes.
+///
+/// # Errors
+///
+/// `DecodeError::InvalidFormatData` if `format_data` isn't
+/// [`SSMDFormatData::SIZE`] bytes long.
 pub fn decode_ssmd_format_data(
     format_data: &[u8]
 ) -> Result<SSMDFormatData, SpriteShrinkCDError> {
@@ -280,7 +286,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DataChunkLayout, RleSectorMap};
+    use crate::{DataChunkLayout, RleSectorMap, SSMDSectionLengths};
 
     /// An 8-byte aligned buffer, so a test can place bytes at an offset
     /// that is known to be misaligned.
@@ -318,7 +324,16 @@ mod tests {
 
     fn sample_format_data() -> SSMDFormatData {
         SSMDFormatData::build_format_data(
-            76, 100, 2000, 300, 50, 60, 16, 24, 5000
+            76, &SSMDSectionLengths {
+                disc_manifest: 100,
+                data_dictionary: 2000,
+                chunk_index: 300,
+                audio_index: 50,
+                exception_index: 60,
+                subheader_table: 16,
+                exception_data: 24,
+                audio_data: 5000,
+            },
         )
     }
 

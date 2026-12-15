@@ -22,8 +22,8 @@ pub enum ParseError {
     MissingTrack,
     #[error("Invalid MM:SS:FF timestamp format: {0}:{1}:{2}")]
     InvalidTimestamp(String, String, String),
-    #[error("Failed to parse number from string: {0}")]
-    ParseIntError(String),
+    #[error("Failed to parse number from string: {text}: {source}")]
+    ParseIntError { text: String, source: std::num::ParseIntError },
     #[error("Invalid track type: {0}")]
     InvalidTrackType(String),
     #[error("Unsupported file type: {0}")]
@@ -206,9 +206,7 @@ fn parse_cue_lines(
             }
 
             let num_str = num_match.as_str();
-            let number: u8 = num_str
-                .parse()
-                .map_err(|_| ParseError::ParseIntError(num_str.to_string()))?;
+            let number: u8 = parse_u8(num_str)?;
 
             let type_str = type_match.as_str();
             let track_type = parse_track_type(type_str)?;
@@ -324,10 +322,7 @@ fn read_index(
     if let (Some(num), Some(min), Some(sec), Some(fra)) =
         (caps.get(1), caps.get(2), caps.get(3), caps.get(4))
     {
-        let number: u8 = num
-            .as_str()
-            .parse()
-            .map_err(|_| ParseError::ParseIntError(num.as_str().to_string()))?;
+        let number: u8 = parse_u8(num.as_str())?;
         let position = parse_msf(min.as_str(), sec.as_str(), fra.as_str())?;
         track.indices.push(TrackIndex { number, position });
     }
@@ -611,20 +606,23 @@ impl Sessions {
 }
 
 
+/// `text`, digits the line's pattern matched, as a number. It fails only
+/// past 255.
+fn parse_u8(text: &str) -> Result<u8, ParseError> {
+    text.parse().map_err(|source| ParseError::ParseIntError {
+        text: text.to_string(),
+        source,
+    })
+}
+
 fn parse_msf(
     minute_str: &str,
     second_str: &str,
     frame_str: &str
 ) -> Result<MsfTime, ParseError> {
-    let minute: u8 = minute_str
-        .parse()
-        .map_err(|_| ParseError::ParseIntError(minute_str.to_string()))?;
-    let second: u8 = second_str
-        .parse()
-        .map_err(|_| ParseError::ParseIntError(second_str.to_string()))?;
-    let frame: u8 = frame_str
-        .parse()
-        .map_err(|_| ParseError::ParseIntError(frame_str.to_string()))?;
+    let minute: u8 = parse_u8(minute_str)?;
+    let second: u8 = parse_u8(second_str)?;
+    let frame: u8 = parse_u8(frame_str)?;
 
     if second >= 60 || frame >= 75 {
         return Err(ParseError::InvalidTimestamp(
@@ -705,6 +703,15 @@ FILE \"game.bin\" BINARY
         let sheet = parse(PS1).unwrap();
         assert_eq!(sheet.source_filename, "game.cue");
         assert_eq!(sheet.files, ps1_files());
+    }
+
+    #[test]
+    fn a_number_too_large_for_a_byte_names_its_text() {
+        let result = parse("FILE \"game.bin\" BINARY\n  TRACK 256 MODE1/2352\n");
+        assert!(
+            matches!(&result, Err(ParseError::ParseIntError { text, .. }) if text == "256"),
+            "{result:?}"
+        );
     }
 
     #[test]

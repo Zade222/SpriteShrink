@@ -21,6 +21,8 @@ pub enum AnalysisError {
     SliceConversion(#[from] TryFromSliceError),
     #[error("Failed to get size for file '{0}': {1}")]
     FileSizeError(String, #[source] std::io::Error),
+    #[error("{0} names no CUE file: it has no file name or no folder.")]
+    NotACueFilePath(String),
     #[error("{0} is a malformed bin file. Not a multiple of 2352 bytes.")]
     MalformedBin(String),
     #[error("The disc's files hold {0} or more sectors, more than the \
@@ -34,7 +36,14 @@ pub const SYNC_PATTERN: [u8; 12] = [
 ];
 
 
+/// Gives the size of a disc's files, named as its CUE sheet names them, so
+/// the library doesn't read the file system itself.
 pub trait FileSizeProvider {
+    /// The size in bytes of the file `filename`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever error the host has for a file it can't measure.
     fn get_file_size_bytes(
         &self, filename: &str
     ) -> Result<u64, std::io::Error>;
@@ -150,6 +159,15 @@ fn as_exception(sector: &[u8; 2352], exception: SectorType) -> SectorAnalysis {
 }
 
 
+/// Parses each CUE sheet, named by its path, and totals the size of the
+/// files they list, from `size_resolver`, which gets each file's path
+/// inside its sheet's folder.
+///
+/// # Errors
+///
+/// `AnalysisError::NotACueFilePath` for a path with no file name or
+/// folder (such as `/`), a parse error for a sheet that can't be read, and
+/// `AnalysisError::FileSizeError` for a file `size_resolver` can't size.
 pub fn analyze_cue_sheets<F>(
     cue_sheets: &[(PathBuf, String)],
     size_resolver: F,
@@ -163,12 +181,13 @@ where
     );
 
     for (cue_path, cue_content) in cue_sheets {
-        let sheet = parse_cue_sheet(
-            &cue_path.file_stem().unwrap().to_string_lossy(),
-            cue_content
-        )?;
-
-        let cue_dir = cue_path.parent().unwrap();
+        let (Some(stem), Some(cue_dir)) = (cue_path.file_stem(), cue_path.parent())
+        else {
+            return Err(AnalysisError::NotACueFilePath(
+                cue_path.display().to_string()
+            ).into());
+        };
+        let sheet = parse_cue_sheet(&stem.to_string_lossy(), cue_content)?;
 
         for file_entry in &sheet.files {
             let data_file_path = cue_dir.join(&file_entry.name);
@@ -194,6 +213,15 @@ where
 }
 
 
+/// The number of sectors in each of `cue_sheet`'s files, sized by
+/// `provider`, in the sheet's order.
+///
+/// # Errors
+///
+/// `AnalysisError::FileSizeError` for a file `provider` can't size,
+/// `AnalysisError::MalformedBin` for a file that isn't a whole number of
+/// 2352-byte sectors, and `AnalysisError::TooManySectors` if the files
+/// hold more than [`MAX_DISC_SECTORS`] together.
 pub fn resolve_file_sector_counts(
     cue_sheet: &CueSheet,
     provider: &impl FileSizeProvider,
@@ -280,6 +308,20 @@ mod tests {
                 Err(SpriteShrinkCDError::Analysis(
                     AnalysisError::TooManySectors(_)
                 ))
+            ),
+            "{result:?}"
+        );
+    }
+
+    /// A path with no file name used to panic on an `unwrap`.
+    #[test]
+    fn a_path_naming_no_file_is_refused() {
+        let cue = "FILE \"disc.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n";
+        let result = analyze_cue_sheets(&[(PathBuf::from("/"), cue.to_string())], |_| Ok(0));
+        assert!(
+            matches!(
+                result,
+                Err(SpriteShrinkCDError::Analysis(AnalysisError::NotACueFilePath(_)))
             ),
             "{result:?}"
         );

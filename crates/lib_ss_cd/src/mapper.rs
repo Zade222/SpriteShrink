@@ -24,8 +24,6 @@ pub enum MapperError {
     EmptyCueSheet,
     #[error("The number of file lengths provided ({0}) does not match the number of files in the CUE sheet ({1}).")]
     FileCountMismatch(usize, usize),
-    #[error("Failed to read from sector provider: {0}")]
-    ProviderIo(#[from] io::Error),
     #[error("More different exceptions were found than a u32 ID can number.")]
     TooManyExceptions,
     #[error("More than 65,536 different subheaders were found, more than a u16 ID can number.")]
@@ -36,11 +34,32 @@ pub enum MapperError {
     UnregisteredSubheader(u16),
 }
 
+/// Gives a disc's sectors, numbered from the start of its first file, so
+/// the library doesn't read the file system itself.
 pub trait SectorDataProvider {
+    /// The 2352 bytes of sector `sector_index`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever error the host has for a sector it can't read.
     fn read_sector(&mut self, sector_index: u32) -> io::Result<[u8; 2352]>;
 }
 
 
+/// Reads every sector of a disc from `provider`, works out its type, and
+/// returns the sector map, the exception and subheader indexes (registering
+/// new exception data and subheaders), and the LBA map. A disc of several
+/// files is first mapped onto one image, `file_sec_count` giving each
+/// file's sectors.
+///
+/// # Errors
+///
+/// - `MapperError::FileCountMismatch` if `file_sec_count` doesn't give one
+///   length per file of the sheet.
+/// - `MapperError::EmptyCueSheet` for a sheet with no files.
+/// - `MapperError::MissingIndex01` for a track without INDEX 01.
+/// - `SpriteShrinkCDError::Io` with `provider`'s own error, for a sector it
+///   can't read.
 pub fn analyze_and_map_disc(
     cue_sheet: &CueSheet,
     file_sec_count: &[u32],
@@ -48,12 +67,20 @@ pub fn analyze_and_map_disc(
     subheader_registry: &SubheaderRegistry,
     exception_registry: &ExceptionRegistry
 ) -> Result<SectorMapResult, SpriteShrinkCDError> {
-    let normalized_sheet= if cue_sheet.files.len() > 1 {
+    /*Checked here, not only when the files are joined below: with one file,
+    a wrong count would be read as that file's length.*/
+    if file_sec_count.len() != cue_sheet.files.len() {
+        return Err(MapperError::FileCountMismatch(
+            file_sec_count.len(), cue_sheet.files.len()
+        ).into());
+    }
+
+    let normalized_sheet = if cue_sheet.files.len() > 1 {
         Cow::Owned(normalize_cue_sheet(
             cue_sheet,
             file_sec_count,
             &cue_sheet.source_filename
-        )?)
+        ))
     } else {
         Cow::Borrowed(cue_sheet)
     };
@@ -194,7 +221,7 @@ pub fn analyze_and_map_disc(
                 if excep_type != ExceptionType::None {
                     let id = exception_registry.get_or_register(data);
                     excep_index.push((i, id));
-                };
+                }
             }
         }
     }
@@ -207,7 +234,7 @@ pub fn analyze_and_map_disc(
         });
     }
 
-    for sector in sectors.iter_mut() {
+    for sector in &mut sectors {
         if *sector == SectorType::None {
             *sector = SectorType::PregapAudio;
         }
@@ -264,12 +291,12 @@ fn get_track_start_sector(track: &Track) -> Result<u32, MapperError> {
 pub fn disc_files(
     cue_sheet: &CueSheet,
     file_sec_count: &[u32],
-) -> Result<Vec<DiscFile>, MapperError> {
+) -> Result<Vec<DiscFile>, SpriteShrinkCDError> {
     if file_sec_count.len() != cue_sheet.files.len() {
         return Err(MapperError::FileCountMismatch(
             file_sec_count.len(),
             cue_sheet.files.len()
-        ));
+        ).into());
     }
 
     Ok(cue_sheet.files.iter()
@@ -302,18 +329,11 @@ fn normalize_cue_sheet(
     source_sheet: &CueSheet,
     file_sec_count: &[u32],
     new_bin_filename: &str,
-) -> Result<CueSheet, MapperError> {
-    if file_sec_count.len() != source_sheet.files.len() {
-        return Err(MapperError::FileCountMismatch(
-            file_sec_count.len(),
-            source_sheet.files.len()
-        ))
-    }
-
+) -> CueSheet {
     let mut normalized_tracks = Vec::new();
     let mut file_start_offset: u32 = 0;
 
-    for (file_idx, file) in source_sheet.files.iter().enumerate() {
+    for (file, &sector_count) in source_sheet.files.iter().zip(file_sec_count) {
         for track in &file.tracks {
             let mut new_track = track.clone();
             new_track.indices.clear();
@@ -331,29 +351,30 @@ fn normalize_cue_sheet(
             normalized_tracks.push(new_track);
         }
 
-        file_start_offset += file_sec_count[file_idx];
+        file_start_offset += sector_count;
     }
 
-    Ok(CueSheet {
+    CueSheet {
         source_filename: new_bin_filename.to_string(),
         files: vec![CueFile {
             name: new_bin_filename.to_string(),
             tracks: normalized_tracks,
         }],
-    })
+    }
 }
 
+#[must_use]
 pub fn rle_encode_map(sector_map: &SectorMap) -> RleSectorMap {
     let mut runs: Vec<(u32, SectorType)> = Vec::new();
 
-    if sector_map.sectors.is_empty() {
+    let Some((&first, rest)) = sector_map.sectors.split_first() else {
         return RleSectorMap { runs };
-    }
+    };
 
-    let mut current_type = sector_map.sectors[0];
-    let mut current_count = 0;
+    let mut current_type = first;
+    let mut current_count = 1;
 
-    for &sector_type in sector_map.sectors.iter() {
+    for &sector_type in rest {
         if sector_type == current_type {
             current_count += 1;
         } else {

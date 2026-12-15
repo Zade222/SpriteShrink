@@ -2,13 +2,6 @@ use crate::disc_reader::SECTOR_LEN;
 
 use crc_fast::{checksum, CrcAlgorithm};
 use fearless_simd::{Bytes, Level, Simd, SimdBase, SimdMask, dispatch};
-use thiserror::Error;
-
-#[derive(Debug, Error)]
-pub enum EccError {
-
-}
-
 
 /// Computes the P and Q parity of a sector in place, with the SIMD level
 /// `ecc_level` picks.

@@ -26,7 +26,7 @@ type RebuildFn = fn(
     SectorType,
     u32,
     Option<&[u8]>,
-) -> Result<[u8; 2352], sprite_shrink_cd::ReconstructionError>;
+) -> Result<[u8; 2352], sprite_shrink_cd::SpriteShrinkCDError>;
 
 /// Fixed-seed xorshift, so every run and every commit sees the same data.
 struct XorShift(u64);

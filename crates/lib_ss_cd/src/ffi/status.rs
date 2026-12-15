@@ -94,12 +94,12 @@ impl From<SpriteShrinkCDError> for SsStatus {
                 | UtilError::WrongReadLength { .. } => SsStatus::DamagedData,
                 UtilError::WorkerStopped => SsStatus::InternalError,
             },
-            SpriteShrinkCDError::Ecc(e) => match e {},
             SpriteShrinkCDError::Compress(e) => e.into(),
             SpriteShrinkCDError::Parse(_) => SsStatus::InvalidCueSheet,
             SpriteShrinkCDError::Mapper(e) => e.into(),
             SpriteShrinkCDError::Analysis(e) => match e {
                 AnalysisError::MalformedBin(_)
+                | AnalysisError::NotACueFilePath(_)
                 | AnalysisError::TooManySectors(_) => SsStatus::InvalidArgument,
                 AnalysisError::SliceConversion(_)
                 | AnalysisError::FileSizeError(..) => SsStatus::InternalError,
@@ -127,7 +127,7 @@ impl From<CompressError> for SsStatus {
 /// A sheet that doesn't fit its disc's files is a bad CUE sheet, and more
 /// subheaders or exceptions than the format can number is too large an
 /// archive; the rest are the library's own bookkeeping. A failed read of the disc
-/// comes back as the read callback's error, not as `ProviderIo`.
+/// comes back as the read callback's error, not as a `MapperError`.
 impl From<MapperError> for SsStatus {
     fn from(err: MapperError) -> Self {
         match err {
@@ -138,8 +138,7 @@ impl From<MapperError> for SsStatus {
             the format can number.*/
             MapperError::TooManyExceptions
             | MapperError::TooManySubheaders => SsStatus::ArchiveTooLarge,
-            MapperError::ProviderIo(_)
-            | MapperError::UnregisteredException(_)
+            MapperError::UnregisteredException(_)
             | MapperError::UnregisteredSubheader(_) => SsStatus::InternalError,
         }
     }
@@ -176,8 +175,7 @@ impl From<ReconstructionError> for SsStatus {
             ReconstructionError::SectorOutOfRange { .. } => {
                 SsStatus::ReadOutOfRange
             }
-            ReconstructionError::EccError { .. }
-            | ReconstructionError::HashMismatchError { .. }
+            ReconstructionError::HashMismatchError { .. }
             | ReconstructionError::UnsupportedType(_)
             | ReconstructionError::DataLengthMismatch { .. }
             | ReconstructionError::MissingSubheader(_)
@@ -240,7 +238,7 @@ mod tests {
             ),
             (
                 ReconstructionError::Manifest(
-                    crate::ManifestError::TooManyFiles { files: 100 }
+                    crate::manifest_check::ManifestError::TooManyFiles { files: 100 }
                 ).into(),
                 SsStatus::DamagedData,
             ),

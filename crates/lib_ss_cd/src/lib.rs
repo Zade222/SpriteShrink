@@ -32,7 +32,7 @@ pub use analyze::analyze_data_sector;
 
 mod compress;
 pub use compress::{
-    AnalysedDiscs, ChunkedDiscs, CompressError, DiscInput, DiscProgress,
+    AnalysedDiscs, ChunkedDiscs, DiscInput, DiscProgress,
     SplitBinsProblem, SsmdProgress,
     analyse_discs, chunk_discs, parse_cue_sheet, split_bins_problem
 };
@@ -50,7 +50,6 @@ pub use decode::{
 };
 
 mod manifest_check;
-pub use manifest_check::ManifestError;
 
 mod disc_reader;
 pub use disc_reader::{DiscReconstructor, SECTOR_LEN};
@@ -80,8 +79,8 @@ pub use lib_structs::{
     DiscManifest, DiscTrack, TrackSession, TrackType,
     ExceptionInfo, ExceptionRegistry, ExceptionTable, ExceptionType,
     ParsedSSMD, RleSectorMap, SectorMap, SectorType,
-    SSMDFormatData, SSMDIndices, SSMDTocEntry, SubHeaderEntry,
-    SubheaderRegistry, SubheaderTable
+    SSMDFormatData, SSMDIndices, SSMDSectionLengths, SSMDTocEntry,
+    SubHeaderEntry, SubheaderRegistry, SubheaderTable
 };
 
 mod mapper;
@@ -91,7 +90,6 @@ pub use mapper::{
 
 mod reconstruction;
 pub use reconstruction::{
-    ReconstructionError,
     expand_exception_index, expand_sector_map, expand_subheader_map,
     rebuild_sector_bitwise, rebuild_sector_simd, verify_disc_integrity,
     write_disc

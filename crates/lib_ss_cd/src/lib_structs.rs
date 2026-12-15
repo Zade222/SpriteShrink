@@ -49,6 +49,7 @@ pub struct ContentBlock<H> {
     pub sector_type: SectorType,
 }
 
+#[derive(Debug)]
 pub struct CueAnalysisResult {
     pub total_data_size: u64,
     pub cue_sheets: Vec<CueSheet>,
@@ -70,11 +71,12 @@ pub struct CueSheet {
 
 
 impl CueSheet {
-    /// Converts the CueSheet struct into a String with the format of a .cue
-    /// file.
+    /// Converts the `CueSheet` struct into a String with the format of a
+    /// .cue file.
     ///
     /// This is an alias for the standard `to_string()` method provided by
     /// implementing the `Display` trait.
+    #[must_use]
     pub fn to_cue_string(&self) -> String {
         self.to_string()
     }
@@ -313,7 +315,8 @@ impl<H> DiscManifest<H> {
 
     /// Whether the disc must be extracted in its original file layout,
     /// never joined: a GD-ROM, or a disc whose sheet has session lines.
-    /// See [`keeps_layout`].
+    /// No emulator is known to run a joined GD-ROM sheet, and session times
+    /// mean different things in the two layouts (see [`TrackSession`]).
     #[must_use]
     pub fn keeps_layout(&self) -> bool {
         keeps_layout(self.files.iter().flat_map(|file| &file.tracks)
@@ -355,6 +358,17 @@ pub struct ExceptionInfo {
 pub struct ExceptionRegistry {
     map: DashMap<Vec<u8>, u32>,
     next_id: AtomicU32,
+}
+
+/*The `Debug` impls below give counts, not contents: a disc can have
+hundreds of thousands of sectors and exceptions.*/
+impl fmt::Debug for ExceptionRegistry {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExceptionRegistry")
+            .field("entries", &self.map.len())
+            .field("next_id", &self.next_id)
+            .finish()
+    }
 }
 
 
@@ -455,6 +469,15 @@ pub enum ExceptionType {
 pub struct SubheaderRegistry {
     map: DashMap<[u8; 8], u16>,
     next_id: AtomicU16,
+}
+
+impl fmt::Debug for SubheaderRegistry {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SubheaderRegistry")
+            .field("entries", &self.map.len())
+            .field("next_id", &self.next_id)
+            .finish()
+    }
 }
 
 
@@ -578,21 +601,24 @@ pub struct MsfTime {
 impl MsfTime {
     /// Converts the MSF time into an absolute total number of frames, aka
     /// sectors, from the beginning of the file.
+    #[must_use]
     pub fn to_total_frames(&self) -> u32 {
-        ((self.minute as u32 * 60) + self.second as u32) * 75 + self.frame as u32
+        ((u32::from(self.minute) * 60) + u32::from(self.second)) * 75
+            + u32::from(self.frame)
     }
 
-    /// Creates a new MsfTime from an absolute sector count.
+    /// Creates a new `MsfTime` from an absolute sector count.
     /// If called on an already relative CUE sheet type, will return the same
-    /// values.
+    /// values. Minutes past 255, far beyond any disc, saturate; archives
+    /// with such times are refused when read.
+    #[must_use]
     pub fn from_total_frames(total_frames: u32) -> Self {
         let minutes = total_frames / (60 * 75);
-        let seconds = (total_frames / 75) % 60;
-        let frames = total_frames % 75;
         MsfTime {
-            minute: minutes as u8,
-            second: seconds as u8,
-            frame: frames as u8,
+            minute: u8::try_from(minutes).unwrap_or(u8::MAX),
+            //Below 60 and 75, so they fit.
+            second: ((total_frames / 75) % 60) as u8,
+            frame: (total_frames % 75) as u8,
         }
     }
 }
@@ -619,12 +645,31 @@ pub struct SectorMap {
     pub sectors: Vec<SectorType>,
 }
 
+impl fmt::Debug for SectorMap {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SectorMap")
+            .field("sectors", &self.sectors.len())
+            .finish()
+    }
+}
+
 
 pub struct SectorMapResult {
     pub sector_map: SectorMap,
     pub exception_index: Vec<(u32, u32)>,
     pub subheader_index: Vec<SubHeaderEntry>,
     pub lba_map: Vec<(u32, u32)>,
+}
+
+impl fmt::Debug for SectorMapResult {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SectorMapResult")
+            .field("sector_map", &self.sector_map)
+            .field("exception_index", &self.exception_index.len())
+            .field("subheader_index", &self.subheader_index.len())
+            .field("lba_map", &self.lba_map.len())
+            .finish()
+    }
 }
 
 
@@ -651,35 +696,37 @@ pub enum SectorType {
 }
 
 impl SectorType {
+    /// The bytes of a sector of this type that the data stream (or, for
+    /// audio, a FLAC block) stores.
+    #[must_use]
     pub fn data_size(&self) -> u16 {
         match self {
-            SectorType::Audio => 2352,
-            SectorType::Mode1 => 2048,
-            SectorType::Mode1Exception => 2048,
-            SectorType::Mode2Form1 => 2048,
-            SectorType::Mode2Form1Exception => 2048,
-            SectorType::Mode2Form2 => 2324,
-            SectorType::Mode2Form2Exception => 2324,
-            SectorType::PregapMode1 => 2048,
-            SectorType::PregapMode1Exception => 2048,
-            SectorType::PregapMode2 => 2048,
-            SectorType::PregapMode2Exception => 2048,
-            SectorType::PregapAudio => 2352,
-            SectorType::ZeroedAudio => 2352,
-            SectorType::ZeroedMode1Data => 2352,
-            SectorType::ZeroedMode2Data => 2352,
+            SectorType::Mode1 | SectorType::Mode1Exception
+            | SectorType::Mode2Form1 | SectorType::Mode2Form1Exception
+            | SectorType::PregapMode1 | SectorType::PregapMode1Exception
+            | SectorType::PregapMode2 | SectorType::PregapMode2Exception => 2048,
+            SectorType::Mode2Form2 | SectorType::Mode2Form2Exception => 2324,
+            SectorType::Audio | SectorType::PregapAudio | SectorType::ZeroedAudio
+            | SectorType::ZeroedMode1Data | SectorType::ZeroedMode2Data => 2352,
             SectorType::None => 0
         }
     }
 
+    /// The bytes of a sector of this type kept as exception data: those
+    /// that don't match what would be computed for it. 0 for types that
+    /// aren't exceptions.
+    #[must_use]
     pub fn excep_size(&self) -> usize {
         match self {
-            SectorType::Mode1Exception => 296,
-            SectorType::Mode2Form1Exception => 296,
+            SectorType::Mode1Exception | SectorType::Mode2Form1Exception
+            | SectorType::PregapMode1Exception
+            | SectorType::PregapMode2Exception => 296,
             SectorType::Mode2Form2Exception => 20,
-            SectorType::PregapMode1Exception => 296,
-            SectorType::PregapMode2Exception => 296,
-            _ => 0
+            SectorType::Audio | SectorType::Mode1 | SectorType::Mode2Form1
+            | SectorType::Mode2Form2 | SectorType::PregapMode1
+            | SectorType::PregapMode2 | SectorType::PregapAudio
+            | SectorType::ZeroedAudio | SectorType::ZeroedMode1Data
+            | SectorType::ZeroedMode2Data | SectorType::None => 0,
         }
     }
 
@@ -715,6 +762,7 @@ impl SectorType {
         }
     }
 
+    #[must_use]
     pub fn is_pregap(&self) -> bool {
         matches!(
             self,
@@ -727,6 +775,21 @@ impl SectorType {
     }
 }
 
+
+/// The length in bytes of each section of an SSMD archive's metadata and
+/// stored data, in the order they're written, for
+/// [`SSMDFormatData::build_format_data`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SSMDSectionLengths {
+    pub disc_manifest: u64,
+    pub data_dictionary: u64,
+    pub chunk_index: u64,
+    pub audio_index: u64,
+    pub exception_index: u64,
+    pub subheader_table: u64,
+    pub exception_data: u64,
+    pub audio_data: u64,
+}
 
 #[repr(C)]
 #[derive(
@@ -749,59 +812,56 @@ pub struct SSMDFormatData {
 impl SSMDFormatData {
     pub const SIZE: u64 = mem::size_of::<SSMDFormatData>() as u64;
 
-    pub fn build_format_data (
-        format_data_offset:     usize,
-        man_length:             usize,
-        data_dict_length:       u64,
-        enc_chunk_idx_length:   u64,
-        enc_audio_idx_length:   u64,
-        enc_excep_index_length: u64,
-        subheader_tbl_size:     u64,
-        exception_data_length:  u64,
-        audio_data_length:      u64,
+    /// The format data for sections of `lengths`, written one after
+    /// another, starting straight after the format data itself at
+    /// `format_data_offset`.
+    #[must_use]
+    pub fn build_format_data(
+        format_data_offset: u64,
+        lengths: &SSMDSectionLengths,
     ) -> Self {
-        let man_offset = format_data_offset as u64 + Self::SIZE;
-        let data_dict_offset = man_offset + man_length as u64;
-        let enc_chunk_idx_offset = data_dict_offset + data_dict_length;
-        let enc_audio_idx_offset = enc_chunk_idx_offset + enc_chunk_idx_length;
-        let enc_except_idx_offset = enc_audio_idx_offset + enc_audio_idx_length;
-        let subheader_tbl_offset = enc_except_idx_offset + enc_excep_index_length;
-        let exception_data_offset = subheader_tbl_offset + subheader_tbl_size;
-        let audio_data_offset = exception_data_offset + exception_data_length;
-        let data_offset = audio_data_offset + audio_data_length;
+        let man_offset = format_data_offset + Self::SIZE;
+        let data_dict_offset = man_offset + lengths.disc_manifest;
+        let enc_chunk_idx_offset = data_dict_offset + lengths.data_dictionary;
+        let enc_audio_idx_offset = enc_chunk_idx_offset + lengths.chunk_index;
+        let enc_except_idx_offset = enc_audio_idx_offset + lengths.audio_index;
+        let subheader_tbl_offset = enc_except_idx_offset + lengths.exception_index;
+        let exception_data_offset = subheader_tbl_offset + lengths.subheader_table;
+        let audio_data_offset = exception_data_offset + lengths.exception_data;
+        let data_offset = audio_data_offset + lengths.audio_data;
 
         SSMDFormatData {
             enc_disc_manifest: FileRegion {
                 offset: man_offset,
-                length: man_length as u64
+                length: lengths.disc_manifest
             },
             data_dictionary: FileRegion {
                 offset: data_dict_offset,
-                length: data_dict_length
+                length: lengths.data_dictionary
             },
             enc_chunk_index: FileRegion {
                 offset: enc_chunk_idx_offset,
-                length: enc_chunk_idx_length
+                length: lengths.chunk_index
             },
             enc_audio_index: FileRegion {
                 offset: enc_audio_idx_offset,
-                length: enc_audio_idx_length
+                length: lengths.audio_index
             },
             enc_excep_index: FileRegion {
                 offset: enc_except_idx_offset,
-                length: enc_excep_index_length
+                length: lengths.exception_index
             },
             subheader_table: FileRegion {
                 offset: subheader_tbl_offset,
-                length: subheader_tbl_size
+                length: lengths.subheader_table
             },
             exception_data: FileRegion {
                 offset: exception_data_offset,
-                length: exception_data_length
+                length: lengths.exception_data
             },
             audio_data: FileRegion {
                 offset: audio_data_offset,
-                length: audio_data_length
+                length: lengths.audio_data
             },
             data_offset
         }
@@ -942,6 +1002,10 @@ pub struct SubHeaderEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Track {
     pub number: u8,
+    #[expect(
+        clippy::struct_field_names,
+        reason = "mirrors `DiscTrack::track_type`, which it converts to and from"
+    )]
     pub track_type: TrackType,
     pub indices: Vec<TrackIndex>,
     /// PREGAP length in sectors; 0 when the sheet gives none.

@@ -104,14 +104,14 @@ where
     /// gets an error, not an allocation of its sector count.
     ///
     /// # Errors
-    /// - [`ReconstructionError::Manifest`] when the manifest lists no
+    /// - `ReconstructionError::Manifest` when the manifest lists no
     ///   files or more than `MAX_DISC_FILES`, has more sectors than a
     ///   disc, or has an audio block or subheader run that's
     ///   empty, too long, out of order or past the end of the disc.
-    /// - [`ReconstructionError::ExceptionSectorOutOfRange`] when the
+    /// - `ReconstructionError::ExceptionSectorOutOfRange` when the
     ///   manifest's exception index names a sector past the end of the
     ///   disc.
-    /// - [`ReconstructionError::UnorderedIndex`] when its audio blocks
+    /// - `ReconstructionError::UnorderedIndex` when its audio blocks
     ///   aren't in sector order or overlap, its LBA map isn't in sector
     ///   order, or its exception index isn't in sector order or lists a
     ///   sector twice. The reader finds entries by binary search, which
@@ -123,8 +123,8 @@ where
         read_stored: R,
         exception_blob: &'a [u8],
         subheader_table: &'a [[u8; 8]],
-    ) -> Result<Self, ReconstructionError> {
-        check_manifest(manifest)?;
+    ) -> Result<Self, SpriteShrinkCDError> {
+        check_manifest(manifest).map_err(ReconstructionError::from)?;
         let sectors = build_decoded_map(&manifest.rle_sector_map);
         check_order(manifest, sectors.len())?;
         let subheaders = expand_subheader_map(&manifest.subheader_index, sectors.len());
@@ -172,7 +172,7 @@ where
     /// `first_sector`, counted from the start of the disc from 0.
     ///
     /// # Errors
-    /// - [`ReconstructionError::SectorOutOfRange`] if the sectors run past
+    /// - `ReconstructionError::SectorOutOfRange` if the sectors run past
     ///   the end of the disc, before anything is read.
     /// - An error saying the archive's data for a sector is damaged or
     ///   missing, or `read_stored`'s error. The sectors before it have been
@@ -512,7 +512,7 @@ fn frame_number(lba_map: &[(u32, u32)], sector_idx: u32) -> u32 {
 mod tests {
     use super::*;
     use crate::{
-        ManifestError,
+        manifest_check::ManifestError,
         lib_structs::{ContentBlock, RleSectorMap},
         reconstruction::MsfOffsets,
     };
@@ -598,7 +598,7 @@ mod tests {
         let read_stored = |_| Ok::<_, std::io::Error>(Vec::new());
         assert!(matches!(
             DiscReconstructor::new(&manifest, &indices, &[], read_stored, &[], &[]),
-            Err(ReconstructionError::Manifest(ManifestError::TooManySectors { .. }))
+            Err(SpriteShrinkCDError::Reconstruction(ReconstructionError::Manifest(ManifestError::TooManySectors { .. })))
         ));
     }
 
