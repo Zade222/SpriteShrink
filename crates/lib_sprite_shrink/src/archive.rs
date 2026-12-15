@@ -1040,6 +1040,7 @@ where
     }
 
     /// Sets a callback function for progress reporting.
+    #[must_use]
     pub fn with_progress<F>(mut self, callback: F) -> Self
     where
         F: Fn(Progress) + Sync + Send + 'static,

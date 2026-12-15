@@ -204,11 +204,11 @@ const _: () = assert!(
 
 /// The seed value used for deterministic chunking and hashing.
 ///
-/// This constant is passed to the FastCDC chunking algorithm and the
+/// This constant is passed to the `FastCDC` chunking algorithm and the
 /// xxHash hashing function. Using a fixed seed ensures that the same
 /// file will always produce the same set of chunks and hashes, which is
 /// critical for reliable deduplication.
-pub static SS_SEED: u64 = 0x4202803010192019;
+pub static SS_SEED: u64 = 0x4202_8030_1019_2019;
 
 
 /// Parses the binary header data from a sprite-shrink archive.
@@ -222,12 +222,14 @@ pub static SS_SEED: u64 = 0x4202803010192019;
 ///
 /// * `header_data`: A byte slice of the raw header data from an archive.
 ///
-/// # Returns
+/// # Errors
 ///
-/// A `Result` which is:
-/// - `Ok(FileHeader)` containing the parsed and validated header.
-/// - `Err(SpriteShrinkError)` if the data is malformed, the magic number is
-///   incorrect, or the file version or hash type is unsupported.
+/// `SpriteShrinkError::Parsing` if:
+/// - `header_data` isn't [`FileHeader::HEADER_SIZE`] bytes;
+/// - the magic number is wrong;
+/// - the format version isn't one this library reads, in which case
+///   [`SpriteShrinkError::unsupported_version`] gives the version;
+/// - or the hash type is one this library doesn't know.
 pub fn parse_file_header(
     header_data: &[u8]
 ) -> Result<FileHeader, SpriteShrinkError> {
@@ -273,12 +275,10 @@ pub fn parse_file_header(
 ///
 /// * `manifest_data`: A byte slice holding the binary-encoded manifest.
 ///
-/// # Returns
+/// # Errors
 ///
-/// A `Result` which is:
-/// - `Ok(Vec<FileManifestParent>)` containing the parsed file manifests.
-/// - `Err(SpriteShrinkError)` if the byte slice cannot be decoded due to data
-///   corruption or a format mismatch.
+/// `SpriteShrinkError::Parsing` if the bytes don't decode, because they're
+/// damaged or aren't a manifest.
 pub fn parse_file_metadata<H>(
     manifest_data: &[u8]
 ) -> Result<Vec<FileManifestParent<H>>, SpriteShrinkError>
@@ -305,11 +305,9 @@ where
 ///
 /// * `chunk_index_data`: A byte slice of the binary-encoded chunk index.
 ///
-/// # Returns
+/// # Errors
 ///
-/// A `Result` which is:
-/// - `Ok(ChunkMap<H, ChunkLocation>)` containing the parsed index.
-/// - `Err(SpriteShrinkError)` if the byte slice cannot be decoded.
+/// `SpriteShrinkError::Parsing` if the bytes don't decode.
 pub fn parse_file_chunk_index<H>(
     chunk_index_data: &[u8]
 ) -> Result<ChunkMap<H, ChunkLocation>, SpriteShrinkError>
@@ -426,6 +424,13 @@ pub fn parse_file_toc(
 }
 
 
+/// Reads an SSMC archive's format data, which gives where each of the
+/// archive's sections is.
+///
+/// # Errors
+///
+/// `SpriteShrinkError::Parsing` if `format_data` isn't
+/// [`SSMCFormatData::SIZE`] bytes.
 pub fn parse_format_data(
     format_data: &[u8]
 ) -> Result<SSMCFormatData, SpriteShrinkError> {

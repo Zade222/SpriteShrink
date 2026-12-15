@@ -262,8 +262,18 @@ pub struct FileHeader {
     pub file_count:         u32,
     pub algorithm:          u16,
     pub hash_type:          u8,
+    #[expect(
+        clippy::pub_underscore_fields,
+        reason = "padding in the on-disk layout; public so the header can be \
+                  built as a struct literal, and renaming it breaks callers"
+    )]
     pub _pad1:              u8,
     pub format_id:          u16,
+    #[expect(
+        clippy::pub_underscore_fields,
+        reason = "padding in the on-disk layout; public so the header can be \
+                  built as a struct literal, and renaming it breaks callers"
+    )]
     pub _pad2:              [u8; 2],
     pub enc_toc_offset:     u32,
     pub enc_toc_length:     u32,
@@ -271,6 +281,10 @@ pub struct FileHeader {
 }
 
 impl FileHeader {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the header is 36 bytes; `TryFrom` can't be used in a const"
+    )]
     pub const HEADER_SIZE: u32 = mem::size_of::<FileHeader>() as u32;
 
     /// Builds the header for an archive of `file_count` files whose encoded
@@ -662,6 +676,7 @@ pub struct SSMCFormatData {
 impl SSMCFormatData {
     pub const SIZE: u64 = mem::size_of::<SSMCFormatData>() as u64;
 
+    #[must_use]
     pub fn build_format_data(
         format_data_offset: usize,
         enc_man_length: usize,

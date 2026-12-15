@@ -325,13 +325,14 @@ pub fn gen_zstd_opt_dict(
     // SAFETY: `ZDICT_isError` only compares its argument with zstd's
     // error-code range and touches no memory.
     if unsafe { zstd_sys::ZDICT_isError(dict_size) } != 0 {
+        // SAFETY: `ZDICT_getErrorName` only maps an error code to a pointer
+        // to one of zstd's static strings; it reads and writes no memory of
+        // ours.
+        let name = unsafe { zstd_sys::ZDICT_getErrorName(dict_size) };
         // SAFETY: `dict_size` is a zstd error code, checked just above, and
-        // `ZDICT_getErrorName` returns a pointer to a static, NUL-terminated
-        // string for every error code, which outlives the borrow here.
-        let e = unsafe {
-            std::ffi::CStr::from_ptr(zstd_sys::ZDICT_getErrorName(
-                dict_size)).to_string_lossy()
-        };
+        // for every error code `ZDICT_getErrorName` returns a pointer to a
+        // static, NUL-terminated string, which outlives the borrow here.
+        let e = unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy();
         return Err(ProcessingError::DictionaryError(e.to_string()))
     }
 
@@ -340,9 +341,7 @@ pub fn gen_zstd_opt_dict(
     // SAFETY: on success zstd returns the dictionary's size, at most
     // `max_dict_size` (the buffer's capacity), and has initialised that
     // many bytes at the start of `dict_buffer`.
-    unsafe {
-        dict_buffer.set_len(dict_size);
-    }
+    unsafe { dict_buffer.set_len(dict_size) };
 
     /*Return the dictionary buffer.*/
     Ok(dict_buffer)
@@ -789,7 +788,7 @@ impl<H: Copy> CheckedManifest<H> {
             //Calculate start offset of the chunk within the virtual file.
             let chunk_start_offset = chunk_meta.offset;
             //Calculate end offset of the chunk within the virtual file.
-            let chunk_end_offset = chunk_meta.offset + chunk_meta.length as u64;
+            let chunk_end_offset = chunk_meta.offset + u64::from(chunk_meta.length);
 
             //Check if a chunk is found within the desired range.
             if (chunk_start_offset < seek_end) && (chunk_end_offset > seek_offset){
@@ -813,7 +812,7 @@ impl<H: Copy> CheckedManifest<H> {
                     chunk_meta.hash,
                     read_start_in_chunk,
                     read_end_in_chunk
-                ))
+                ));
             }
             /*If a chunk is found beyond the end of the seek request, end the
             loop.*/
