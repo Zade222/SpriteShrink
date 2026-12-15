@@ -81,6 +81,7 @@ fn sheet_track(track: &DiscTrack, offset: u32) -> Track {
 #[cfg(test)]
 mod tests {
     use crate::{
+        SpriteShrinkCDError,
         cue_parser::parse_cue,
         lib_structs::{DiscFile, RleSectorMap, SectorType},
         mapper::{MapperError, disc_files},
@@ -355,7 +356,7 @@ FILE \"game.bin\" BINARY
         let sheet = parse_cue("game.cue", DATA_PREGAP).unwrap();
         assert!(matches!(
             disc_files(&sheet, &[1, 2]),
-            Err(MapperError::FileCountMismatch(2, 1))
+            Err(SpriteShrinkCDError::Mapper(MapperError::FileCountMismatch(2, 1)))
         ));
     }
 }

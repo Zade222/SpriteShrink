@@ -18,7 +18,6 @@ use std::{
 use sprite_shrink::{ChunkLocation, ChunkMap, Hashable, IsCancelled};
 use sprite_shrink_cd::{
     ContentBlock, CueSheet, DataChunkLayout, DiscManifest, DiscReconstructor,
-    ReconstructionError, SpriteShrinkCDError,
     ExceptionRegistry, ExceptionTable, FileSizeProvider, SSMDIndices,
     SectorDataProvider, SectorMap, SectorRegionStream, SectorType,
     SubheaderRegistry, SubheaderTable, UserDataStream,
@@ -665,10 +664,7 @@ fn a_wrong_integrity_hash_fails_verification_and_write_disc() {
         fetcher(disc.audio_blocks.clone()),
         |_| {},
     );
-    assert!(matches!(
-        verified,
-        Err(SpriteShrinkCDError::Reconstruction(ReconstructionError::HashMismatchError { .. }))
-    ));
+    assert!(verified.is_err_and(|err| err.is_integrity_mismatch()));
 
     let mut writer = BufWriter::new(Vec::new());
     write_disc(
@@ -684,6 +680,21 @@ fn a_wrong_integrity_hash_fails_verification_and_write_disc() {
         |_| {},
     )
     .unwrap_err();
+}
+
+/// A single-file sheet given two lengths used to be mapped as one file of
+/// both lengths together.
+#[test]
+fn mapping_needs_one_length_per_file() {
+    let sheet = parse(FULL_DISC_CUE, 0);
+    let result = analyze_and_map_disc(
+        &sheet,
+        &[10, 10],
+        &mut Sectors(&vec![0; 20 * SECTOR]),
+        &SubheaderRegistry::default(),
+        &ExceptionRegistry::default(),
+    );
+    result.unwrap_err();
 }
 
 const ONE_AUDIO_TRACK_CUE: &str = r#"FILE "disc.bin" BINARY

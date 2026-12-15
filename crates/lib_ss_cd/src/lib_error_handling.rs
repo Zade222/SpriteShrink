@@ -5,7 +5,6 @@ use crate::{
     analyze::AnalysisError,
     compress::CompressError,
     cue_parser::ParseError,
-    ecc::EccError,
     flac::FlacError,
     mapper::MapperError,
     decode::DecodeError,
@@ -23,9 +22,6 @@ pub enum SpriteShrinkCDError {
 
     #[error("An decode error occurred: {0}")]
     Decode(#[from] DecodeError),
-
-    #[error("An ECC error occurred: {0}")]
-    Ecc(#[from] EccError),
 
     #[error("A flac error occurred. {0}")]
     Flac(#[from] FlacError),
@@ -50,6 +46,20 @@ pub enum SpriteShrinkCDError {
 
     #[error("Library utility error: {0}")]
     Util(#[from] UtilError),
+}
+
+impl SpriteShrinkCDError {
+    /// Whether this is the error for a disc that rebuilt to a different
+    /// hash than the one stored for it, when verifying a new archive or
+    /// writing a disc out. Its message gives both hashes.
+    #[must_use]
+    pub fn is_integrity_mismatch(&self) -> bool {
+        matches!(
+            self,
+            Self::Compress(CompressError::DiscDoesNotRebuild { .. })
+                | Self::Reconstruction(ReconstructionError::HashMismatchError { .. })
+        )
+    }
 }
 
 /// A cancellation from `sprite_shrink`, such as a read or write callback

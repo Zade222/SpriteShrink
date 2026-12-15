@@ -13,7 +13,10 @@ use sprite_shrink::{
 
 use crate::{
     lib_error_handling::SpriteShrinkCDError,
-    lib_structs::{SSMD_UID, DiscManifest, SSMDFormatData, SSMDTocEntry}
+    lib_structs::{
+        SSMD_UID,
+        DiscManifest, SSMDFormatData, SSMDSectionLengths, SSMDTocEntry
+    }
 };
 
 /// Everything [`build_ssmd_prefix`] needs to lay out an SSMD archive's
@@ -134,15 +137,17 @@ where
     /*Offsets come from the lengths of the bytes actually written, so the
     format data always matches the prefix.*/
     let format_data = SSMDFormatData::build_format_data(
-        file_header.format_data_offset as usize,
-        enc_disc_manifest.len(),
-        parts.comp.dictionary.len() as u64,
-        parts.comp.enc_chunk_index.len() as u64,
-        enc_audio_index.len() as u64,
-        enc_excep_index.len() as u64,
-        subheader_bytes.len() as u64,
-        parts.exception_blob.len() as u64,
-        parts.audio_blob_size,
+        u64::from(file_header.format_data_offset),
+        &SSMDSectionLengths {
+            disc_manifest: enc_disc_manifest.len() as u64,
+            data_dictionary: parts.comp.dictionary.len() as u64,
+            chunk_index: parts.comp.enc_chunk_index.len() as u64,
+            audio_index: enc_audio_index.len() as u64,
+            exception_index: enc_excep_index.len() as u64,
+            subheader_table: subheader_bytes.len() as u64,
+            exception_data: parts.exception_blob.len() as u64,
+            audio_data: parts.audio_blob_size,
+        },
     );
 
     let mut prefix = Vec::with_capacity(

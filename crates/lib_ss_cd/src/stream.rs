@@ -77,6 +77,19 @@ pub struct SectorRegionStream<'a, R: Read + Seek> {
        loaded_sector_idx: Option<u32>,
    }
 
+/*By hand, so `R` does not need to be `Debug`; the source and the sector
+ * buffer are left out.*/
+impl<R: Read + Seek> std::fmt::Debug for SectorRegionStream<'_, R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SectorRegionStream")
+            .field("start_sector", &self.start_sector)
+            .field("end_sector", &self.end_sector)
+            .field("virtual_pos", &self.virtual_pos)
+            .field("loaded_sector_idx", &self.loaded_sector_idx)
+            .finish_non_exhaustive()
+    }
+}
+
 
 impl<'a, R: Read + Seek> SectorRegionStream<'a, R> {
     /// Creates a new `SectorRegionStream` to read from a specific range of
@@ -253,6 +266,18 @@ pub struct UserDataStream<'a, R: Read + Seek> {
     sec_buffer: Box<[u8; 2352]>,
     pos_in_user_data: usize,
     len_of_user_data: usize,
+}
+
+/*By hand, so `R` needn't be `Debug`; the source, the sector map and the
+sector buffer are left out.*/
+impl<R: Read + Seek> std::fmt::Debug for UserDataStream<'_, R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserDataStream")
+            .field("cur_sec_idx", &self.cur_sec_idx)
+            .field("pos_in_user_data", &self.pos_in_user_data)
+            .field("len_of_user_data", &self.len_of_user_data)
+            .finish_non_exhaustive()
+    }
 }
 
 

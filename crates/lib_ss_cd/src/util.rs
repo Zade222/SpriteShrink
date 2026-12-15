@@ -75,9 +75,13 @@ where
                 Err(e) => {
                     //Returned to the caller, which reports it.
                     tracing::debug!("Data fetcher callback error: {}", e);
-                    let _ = tx.send(Err(
-                        SpriteShrinkCDError::External(Box::new(e))
-                    ));
+                    if tx.send(Err(SpriteShrinkCDError::External(Box::new(e))))
+                        .is_err()
+                    {
+                        tracing::debug!(
+                            "The reader stopped before the error could reach it."
+                        );
+                    }
                     break;
                 }
             }

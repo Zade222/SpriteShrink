@@ -25,7 +25,7 @@ use sprite_shrink::{
 };
 use sprite_shrink_cd::{
     NO_COLLECTION,
-    CompressError, CueSheet, DiscInput, SpriteShrinkCDError, SsmdProgress,
+    CueSheet, DiscInput, SsmdProgress,
     analyse_discs, parse_cue_sheet, split_bins_problem,
 };
 use tempfile::tempfile_in;
@@ -224,12 +224,8 @@ where
     );
     match chunked.verify(threads, |bytes| verification_bar.inc(bytes)) {
         Ok(()) => {}
-        Err(SpriteShrinkCDError::Compress(CompressError::DiscDoesNotRebuild {
-            disc, stored, rebuilt
-        })) => {
-            eprintln!("Integrity check failed for {disc}");
-            eprintln!("Expected: {stored}");
-            eprintln!("Calculated: {rebuilt}");
+        Err(err) if err.is_integrity_mismatch() => {
+            eprintln!("Integrity check failed: {err}");
             return Err(CliError::InternalError(
                 "Disc verification failed".to_string()
             ));
