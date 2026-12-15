@@ -2,12 +2,14 @@
 //!
 //! The archive is built here from audio sectors only: writing or reading it
 //! back decodes FLAC, which is Rust, and never zstd, which is C, so these
-//! tests run under Miri too. Only the test that reads data chunks is
-//! skipped there.
+//! tests run under Miri too. The tests that need zstd are skipped there.
 //!
-//! The audio is stored already encoded, in `tests/fixtures`: under Miri,
-//! encoding it took about as long as the rest of a test, and nextest runs
-//! each test in its own process, so it would be encoded once per test.
+//! The encoded audio and the sectors of the compressor tests' discs are
+//! stored in `tests/fixtures`: building them took much of these tests' time
+//! under Miri, and nextest runs each test in its own process, so every test
+//! would build them again. The first CUE sheet a process parses is slow
+//! there too, as it compiles the patterns, so checks that can share a
+//! compressor are in one test.
 
 use std::{
     ffi::{CStr, CString, c_char, c_void},
@@ -1050,21 +1052,35 @@ struct HostDisc {
     files: Vec<Vec<u8>>,
 }
 
+/// The discs' sectors: six of data, which both discs have, then four of
+/// audio for the first disc and three for the second.
+/// [`the_stored_sectors_are_the_generated_ones`] checks them.
+const STORED_SECTORS: &[u8] =
+    include_bytes!("../fixtures/ffi_compressor_discs.bin");
+
+#[test]
+#[cfg_attr(miri, ignore = "slow, and checks only test data")]
+fn the_stored_sectors_are_the_generated_ones() {
+    let generated =
+        [mode1_sectors(1, 6), noise(2, 4 * SECTOR), noise(3, 3 * SECTOR)];
+    assert_bytes_eq(STORED_SECTORS, &generated.concat(), "stored sectors");
+}
+
 /// Two discs sharing their data: one in one file, the other split into a
 /// data file and an audio file.
 fn host_discs() -> Vec<HostDisc> {
-    let data = mode1_sectors(1, 6);
-    let one = [data.clone(), noise(2, 4 * SECTOR)].concat();
+    let (one, two_audio) = STORED_SECTORS.split_at(10 * SECTOR);
+    let data = &one[..6 * SECTOR];
     vec![
         HostDisc {
             name: c"One".into(),
             cue_sheet: c"FILE \"one.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 00:00:06\n".into(),
-            files: vec![one],
+            files: vec![one.to_vec()],
         },
         HostDisc {
             name: c"Two".into(),
             cue_sheet: c"FILE \"two (data).bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\nFILE \"two (audio).bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n".into(),
-            files: vec![data, noise(3, 3 * SECTOR)],
+            files: vec![data.to_vec(), two_audio.to_vec()],
         },
     ]
 }
@@ -1516,20 +1532,20 @@ fn assert_stage_counts_up(reports: &[SsProgress], stage: SsStage, total: u64) {
 
 #[test]
 fn discs_are_chunked_and_verified_through_the_compressor() {
+    let host = Host::new(host_discs());
+    let total = host.total_size();
+    let log = ProgressLog::default();
+    let mut compressor = Compressor::new(&host).unwrap();
+    assert_eq!(
+        *host.sizes.lock().unwrap(),
+        ["one.bin", "two (data).bin", "two (audio).bin"]
+    );
+    compressor.log_progress_to(&log);
+
+    let mut classified = false;
     for hash_type in [HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128] {
         for storage in STORAGES {
             let case = format!("hash type {hash_type}, storage {storage}");
-            let host = Host::new(host_discs());
-            let total = host.total_size();
-            let log = ProgressLog::default();
-            let mut compressor = Compressor::new(&host).unwrap();
-            assert_eq!(
-                *host.sizes.lock().unwrap(),
-                ["one.bin", "two (data).bin", "two (audio).bin"],
-                "{case}"
-            );
-            compressor.log_progress_to(&log);
-
             assert_eq!(
                 compressor.chunk(chunk_options(hash_type, storage)),
                 SsStatus::Ok,
@@ -1544,26 +1560,22 @@ fn discs_are_chunked_and_verified_through_the_compressor() {
             assert_eq!(compressor.verify(), SsStatus::Ok, "{case}");
 
             let reports = std::mem::take(&mut *log.reports.lock().unwrap());
-            for stage in
-                [SsStage::Classifying, SsStage::Chunking, SsStage::Verifying]
-            {
+            for stage in [SsStage::Chunking, SsStage::Verifying] {
                 assert_stage_counts_up(&reports, stage, total);
             }
-
-            // Chunking again reuses the classification.
-            assert_eq!(
-                compressor.chunk(chunk_options(hash_type, storage)),
-                SsStatus::Ok,
-                "{case}"
-            );
-            let reports = log.reports.lock().unwrap().clone();
-            assert!(
-                reports
-                    .iter()
-                    .all(|report| report.stage != SsStage::Classifying),
-                "{case}"
-            );
-            assert_stage_counts_up(&reports, SsStage::Chunking, total);
+            // Only the first chunking classifies the sectors. The others
+            // reuse that, whatever their hash type and storage.
+            if classified {
+                assert!(
+                    reports
+                        .iter()
+                        .all(|report| report.stage != SsStage::Classifying),
+                    "{case}"
+                );
+            } else {
+                assert_stage_counts_up(&reports, SsStage::Classifying, total);
+                classified = true;
+            }
         }
     }
 }
@@ -1630,6 +1642,12 @@ fn compressing_reports_its_stages_and_stops_at_the_next_chunk() {
 #[test]
 fn a_failing_or_cancelling_callback_stops_the_compressor_with_its_status() {
     let source = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_SOURCE);
+    let host = Host::new(host_discs());
+    let mut compressor = Compressor::new(&host).unwrap();
+    assert_eq!(compressor.chunk(source), SsStatus::Ok);
+    let chunking_reads = host.reads.load(Ordering::SeqCst);
+    drop(compressor);
+
     for (respond, expected) in [
         (SsCallbackStatus::Cancelled as i32, SsStatus::Cancelled),
         (7, SsStatus::CallbackError),
@@ -1660,11 +1678,6 @@ fn a_failing_or_cancelling_callback_stops_the_compressor_with_its_status() {
         assert_eq!(compressor.verify(), SsStatus::OutOfOrder, "read {respond}");
 
         // The read callback, while verifying from source: the chunks stay.
-        let host = Host::new(host_discs());
-        let mut compressor = Compressor::new(&host).unwrap();
-        assert_eq!(compressor.chunk(source), SsStatus::Ok);
-        let chunking_reads = host.reads.load(Ordering::SeqCst);
-        drop(compressor);
         let host = Host {
             fail_read_at: Some((chunking_reads, respond)),
             ..Host::new(host_discs())
@@ -1699,11 +1712,10 @@ fn a_failing_or_cancelling_callback_stops_the_compressor_with_its_status() {
     }
 }
 
-#[test]
-fn creating_a_compressor_refuses_null_pointers_and_bad_discs() {
-    let host = Host::new(host_discs());
+/// `ssmd_compressor_new` with null pointers and bad discs.
+fn assert_bad_input_is_refused(host: &Host) {
     let c_discs = host.c_discs();
-    let user_data: *mut c_void = ptr::from_ref(&host).cast_mut().cast();
+    let user_data: *mut c_void = ptr::from_ref(host).cast_mut().cast();
     let mut out = ptr::null_mut();
     let new = |discs: *const SsmdDiscInput,
                count,
@@ -1773,10 +1785,9 @@ fn creating_a_compressor_refuses_null_pointers_and_bad_discs() {
     );
 }
 
-#[test]
-fn the_compressor_refuses_bad_options_and_calls_out_of_order() {
-    let host = Host::new(host_discs());
-    let mut compressor = Compressor::new(&host).unwrap();
+/// The calls on a new `compressor` before it has chunks, then with bad
+/// options. Leaves it with chunks.
+fn assert_bad_calls_are_refused(compressor: &mut Compressor<'_>) {
     assert_eq!(compressor.unique_size(), Err(SsStatus::OutOfOrder));
     assert_eq!(compressor.test_compression(4096), Err(SsStatus::OutOfOrder));
     assert_eq!(compressor.verify(), SsStatus::OutOfOrder);
@@ -1829,13 +1840,10 @@ fn the_compressor_refuses_bad_options_and_calls_out_of_order() {
     }
 }
 
-#[test]
-fn the_compressor_calls_refuse_null_pointers() {
-    let host = Host::new(host_discs());
-    let mut compressor = Compressor::new(&host).unwrap();
+/// Every call with each of its pointers null in turn. `compressor` has
+/// chunks, so a null pointer is the only reason to refuse.
+fn assert_null_pointers_are_refused(compressor: &mut Compressor<'_>) {
     let chunk = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY);
-    assert_eq!(compressor.chunk(chunk), SsStatus::Ok);
-
     let null = ptr::null_mut();
     let mut size_out = 0_u64;
     let mut compressed =
@@ -1917,4 +1925,15 @@ fn the_compressor_calls_refuse_null_pointers() {
 
     // SAFETY: freeing null does nothing.
     unsafe { ssmd_compressor_free(ptr::null_mut()) };
+}
+
+/// One test, so that the CUE patterns are compiled and the discs chunked
+/// once (see the top of this file).
+#[test]
+fn the_compressor_refuses_null_pointers_bad_discs_and_calls_out_of_order() {
+    let host = Host::new(host_discs());
+    assert_bad_input_is_refused(&host);
+    let mut compressor = Compressor::new(&host).unwrap();
+    assert_bad_calls_are_refused(&mut compressor);
+    assert_null_pointers_are_refused(&mut compressor);
 }

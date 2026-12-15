@@ -736,11 +736,10 @@ fn a_progress_callback_stops_compressing_at_the_next_chunk() {
     assert!(last.total > 3, "{last:?}");
 }
 
-#[test]
-fn creating_a_compressor_refuses_null_pointers_and_bad_names() {
-    let inputs = Inputs::new(&small_files());
+/// `ssmc_compressor_new` with null pointers and bad names.
+fn assert_bad_input_is_refused(inputs: &Inputs) {
     let c_inputs = inputs.c_inputs();
-    let user_data: *mut c_void = ptr::from_ref(&inputs).cast_mut().cast();
+    let user_data: *mut c_void = ptr::from_ref(inputs).cast_mut().cast();
     let mut out = ptr::null_mut();
     let new = |inputs: *const SsmcInput,
                count,
@@ -787,10 +786,9 @@ fn creating_a_compressor_refuses_null_pointers_and_bad_names() {
     assert!(out.is_null());
 }
 
-#[test]
-fn the_compressor_refuses_bad_options_and_calls_out_of_order() {
-    let inputs = Inputs::new(&small_files());
-    let mut compressor = Compressor::new(&inputs).unwrap();
+/// The calls on a new `compressor` before it has chunks, then with bad
+/// options. Leaves it with chunks.
+fn assert_bad_calls_are_refused(compressor: &mut Compressor<'_>) {
     assert_eq!(compressor.unique_size(), Err(SsStatus::OutOfOrder));
     assert_eq!(compressor.test_compression(), Err(SsStatus::OutOfOrder));
     assert_eq!(compressor.verify(), SsStatus::OutOfOrder);
@@ -839,13 +837,10 @@ fn the_compressor_refuses_bad_options_and_calls_out_of_order() {
     }
 }
 
-#[test]
-fn the_compressor_calls_refuse_null_pointers() {
-    let inputs = Inputs::new(&small_files());
-    let mut compressor = Compressor::new(&inputs).unwrap();
+/// Every call with each of its pointers null in turn. `compressor` has
+/// chunks, so a null pointer is the only reason to refuse.
+fn assert_null_pointers_are_refused(compressor: &mut Compressor<'_>) {
     let chunk = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY);
-    assert_eq!(compressor.chunk(chunk), SsStatus::Ok);
-
     let null = ptr::null_mut();
     let mut size = 0_u64;
     let mut estimate = 0_u64;
@@ -924,6 +919,17 @@ fn the_compressor_calls_refuse_null_pointers() {
     for (index, status) in statuses.into_iter().enumerate() {
         assert_eq!(status, SsStatus::NullArgument, "call {index}");
     }
+}
+
+/// One test, so that under Miri the files are built and chunked once:
+/// nextest runs each test in its own process.
+#[test]
+fn the_compressor_refuses_null_pointers_bad_options_and_calls_out_of_order() {
+    let inputs = Inputs::new(&small_files());
+    assert_bad_input_is_refused(&inputs);
+    let mut compressor = Compressor::new(&inputs).unwrap();
+    assert_bad_calls_are_refused(&mut compressor);
+    assert_null_pointers_are_refused(&mut compressor);
 }
 
 /// A host may pass on whatever a failed call left behind, which is null, so
