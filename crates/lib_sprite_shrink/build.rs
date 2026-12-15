@@ -1,43 +1,44 @@
-extern crate cbindgen;
+//! Writes the C header, `sprite_shrink.h`, to
+//! `<target dir>/<target triple>/<profile>/`. Cargo always gives build
+//! scripts the target triple, so a build without `--target` still uses
+//! that folder, not the `<target dir>/<profile>/` its library goes in.
 
-use std::env;
-use std::path::PathBuf;
+use std::{
+    env,
+    error::Error,
+    path::{Path, PathBuf},
+};
 
-fn main() {
-    let crate_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
-    let package_name = env::var("CARGO_PKG_NAME").unwrap();
-    let output_file = target_dir()
-        .join(format!("{package_name}.h"))
-        .to_str()
-        .unwrap()
-        .to_string();
+fn main() -> Result<(), Box<dyn Error>> {
+    let crate_dir = PathBuf::from(
+        env::var_os("CARGO_MANIFEST_DIR").ok_or("CARGO_MANIFEST_DIR is not set")?
+    );
+    let package_name = env::var("CARGO_PKG_NAME")?;
+    let output_file = target_dir(&crate_dir).join(format!("{package_name}.h"));
 
-    let config = cbindgen::Config::from_file("cbindgen.toml")
-        .expect("Failed to load cbindgen.toml");
+    let config = cbindgen::Config::from_file(crate_dir.join("cbindgen.toml"))?;
 
     cbindgen::Builder::new()
-      .with_crate(&crate_dir)
-      .with_config(config)
-      .generate()
-      .expect("Unable to generate C bindings")
-      .write_to_file(&output_file);
+        .with_crate(&crate_dir)
+        .with_config(config)
+        .generate()?
+        .write_to_file(output_file);
+
+    Ok(())
 }
 
-fn target_dir() -> PathBuf {
-    let mut path = if let Ok(target_dir) = env::var("CARGO_TARGET_DIR") {
-        PathBuf::from(target_dir)
-    } else {
-        PathBuf::from(env::var("CARGO_MANIFEST_DIR")
-            .unwrap())
-            .join("../../target")
-    };
+/// `CARGO_TARGET_DIR`, or the workspace's `target` folder, then the target
+/// triple and the profile.
+fn target_dir(crate_dir: &Path) -> PathBuf {
+    let mut path = env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| crate_dir.join("../../target"), PathBuf::from);
 
-    if let Ok(target_triple) = env::var("TARGET") {
-        path = path.join(target_triple);
+    if let Some(target_triple) = env::var_os("TARGET") {
+        path.push(target_triple);
     }
 
-    if let Ok(profile) = env::var("PROFILE") {
-        path = path.join(profile);
+    if let Some(profile) = env::var_os("PROFILE") {
+        path.push(profile);
     }
 
     path
