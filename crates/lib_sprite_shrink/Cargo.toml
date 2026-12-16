@@ -25,10 +25,8 @@ dashmap = { version = "~6.1", default-features = false }
 fastcdc = { version = "~3.2", default-features = false }
 flume = { version = "~0.11", default-features = false }
 foldhash = { version = "~0.2", default-features = false, features = ["std"] }
-serde = { version = "~1.0", default-features = false, features = ["derive",  "std"] }
 thiserror = { version = "~2.0", default-features = false}
 xxhash-rust = { version = "~0.8", default-features = false, features = ["xxh3"] }
-zerocopy = { version = "~0.8", default-features = false, features = ["derive"] }
 zstd = { version = "~0.13", default-features = false, features = ["zdict_builder"] }
 zstd-sys = { version = "~2.0", default-features = false, features = ["experimental"] }
 

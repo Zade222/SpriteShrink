@@ -1239,11 +1239,9 @@ dependencies = [
  "flume",
  "foldhash",
  "proptest",
- "serde",
  "sprite_shrink_test_support",
  "thiserror 2.0.12",
  "xxhash-rust",
- "zerocopy",
  "zstd",
  "zstd-sys",
 ]
@@ -1294,13 +1292,11 @@ dependencies = [
  "flume",
  "proptest",
  "regex",
- "serde",
  "sprite_shrink",
  "sprite_shrink_test_support",
  "thiserror 2.0.12",
  "tracing",
  "xxhash-rust",
- "zerocopy",
  "zstd",
 ]
 
