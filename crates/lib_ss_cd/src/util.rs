@@ -332,8 +332,8 @@ pub struct OrderedStream {
 
 impl OrderedStream {
     /// Takes the next `amount` bytes, receiving runs as needed, and lends
-    /// them until the next call. Returns fewer only if the stream has
-    /// ended.
+    /// them until the next call. Returns `None` if the stream ends before
+    /// that many.
     ///
     /// # Errors
     ///
@@ -343,11 +343,11 @@ impl OrderedStream {
     pub fn take(
         &mut self,
         amount: usize,
-    ) -> Result<&[u8], SpriteShrinkCDError> {
+    ) -> Result<Option<&[u8]>, SpriteShrinkCDError> {
         let start = self.start;
         if self.run.len() - start >= amount {
             self.start = start + amount;
-            return Ok(self.run.get(start..self.start).unwrap_or_default());
+            return Ok(self.run.get(start..self.start));
         }
 
         /*The take spans the end of this run, so gather it from as many runs
@@ -360,14 +360,15 @@ impl OrderedStream {
                 self.run.get(self.start..end).unwrap_or_default(),
             );
             self.start = end;
-            if self.spanning.len() == amount || self.next_run == self.run_count
-            {
-                break;
+            if self.spanning.len() == amount {
+                return Ok(Some(&self.spanning));
+            }
+            if self.next_run == self.run_count {
+                return Ok(None);
             }
             self.run = self.receive_next()?;
             self.start = 0;
         }
-        Ok(&self.spanning)
     }
 
     /// Receives the next run, in turn.
@@ -544,6 +545,7 @@ mod tests {
             *decoded += 1;
             Ok(vec![*item; len])
         };
+        let total: usize = items.iter().map(|(_, len)| len).sum();
         thread::scope(|scope| {
             let (mut stream, handles) = spawn_ordered_decoders(
                 scope,
@@ -556,10 +558,10 @@ mod tests {
             );
             let mut taken = Vec::new();
             let mut error = None;
-            loop {
-                match stream.take(step) {
-                    Ok([]) => break,
-                    Ok(bytes) => taken.extend_from_slice(bytes),
+            while taken.len() < total {
+                match stream.take(step.min(total - taken.len())) {
+                    Ok(Some(bytes)) => taken.extend_from_slice(bytes),
+                    Ok(None) => break,
                     Err(e) => {
                         error = Some(e);
                         break;
@@ -632,7 +634,7 @@ mod tests {
             let (mut stream, handles) = spawn_ordered_decoders(
                 scope, items, 1, 0, 4, &new_state, &decode,
             );
-            assert_eq!(stream.take(64).unwrap(), [0; 64]);
+            assert_eq!(stream.take(64).unwrap(), Some(&[0; 64][..]));
             drop(stream);
             for handle in handles {
                 handle.join().unwrap();

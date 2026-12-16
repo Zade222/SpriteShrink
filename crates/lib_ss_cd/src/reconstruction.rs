@@ -58,7 +58,7 @@ pub enum ReconstructionError {
     #[error("Missing subheader data for Mode 2 sector number {0}")]
     MissingSubheader(usize),
 
-    #[error("The disc manifest doesn't hold all the data for sector {0}")]
+    #[error("Data for sector {0} is missing. The archive may be damaged.")]
     MissingSectorData(u32),
 
     #[error(
@@ -354,9 +354,10 @@ const PROGRESS_SECTORS: usize = 256;
 /// # Errors
 ///
 /// Returns an error if the manifest fails its checks
-/// (`ReconstructionError::Manifest`), either fetch callback fails, a
-/// sector can't be rebuilt, or the rebuilt disc doesn't match the
-/// manifest's `integrity_hash` (`ReconstructionError::HashMismatchError`).
+/// (`ReconstructionError::Manifest`), either fetch callback fails, the
+/// chunks or blocks hold less data than the sectors need, a sector can't be
+/// rebuilt, or the rebuilt disc doesn't match the manifest's
+/// `integrity_hash` (`ReconstructionError::HashMismatchError`).
 pub fn verify_disc_integrity<A, D, E, H, P>(
     manifest: &DiscManifest<H>,
     exception_index: &[u64],
@@ -405,12 +406,17 @@ where
     for ((i, sector_type), sector_idx) in
         tables.types.iter().enumerate().zip(0_u32..)
     {
+        let missing_data =
+            || ReconstructionError::MissingSectorData(sector_idx);
         match sector_type {
             SectorType::Audio
             | SectorType::PregapAudio
-            | SectorType::ZeroedAudio => hasher.update(audio.take(2352)?),
+            | SectorType::ZeroedAudio => {
+                hasher.update(audio.take(2352)?.ok_or_else(missing_data)?);
+            }
             _ => {
-                let user_data = data.take(sector_type.data_size() as usize)?;
+                let needed = sector_type.data_size() as usize;
+                let user_data = data.take(needed)?.ok_or_else(missing_data)?;
                 let (metadata, exception) =
                     tables.data_sector(i, *sector_type)?;
                 hasher.update(&rebuild_sector_simd(
@@ -517,16 +523,20 @@ impl FetchedStream {
     }
 
     /// Takes the next `amount` bytes, receiving batches as needed, and
-    /// lends them until the next call.
+    /// lends them until the next call. Returns `None` if the stream ends
+    /// before that many.
     ///
     /// # Errors
     ///
-    /// The fetch callback's error, `ReconstructionError::ThreadPanic` if it
-    /// panicked, or `ReconstructionError::InternalError` if the stream ends
-    /// before `amount` bytes.
-    fn take(&mut self, amount: usize) -> Result<&[u8], SpriteShrinkCDError> {
+    /// The fetch callback's error, or `ReconstructionError::ThreadPanic` if
+    /// it panicked.
+    fn take(
+        &mut self,
+        amount: usize,
+    ) -> Result<Option<&[u8]>, SpriteShrinkCDError> {
         /*The last take ended with the chunk, so this one starts at the next.
-        At the stream's end it's left empty, for the loop below to report.*/
+        At the stream's end it's left empty, and the loop below returns
+        `None`.*/
         if self.start == self.chunk.len() {
             self.chunk = self.next_chunk()?.unwrap_or_default();
             self.start = 0;
@@ -535,7 +545,7 @@ impl FetchedStream {
         let start = self.start;
         if self.chunk.len() - start >= amount {
             self.start = start + amount;
-            return Ok(self.chunk.get(start..self.start).unwrap_or_default());
+            return Ok(self.chunk.get(start..self.start));
         }
 
         self.spanning.clear();
@@ -547,15 +557,12 @@ impl FetchedStream {
             );
             self.start = end;
             if self.spanning.len() == amount {
-                return Ok(&self.spanning);
+                return Ok(Some(&self.spanning));
             }
-            self.chunk = self.next_chunk()?.ok_or_else(|| {
-                ReconstructionError::InternalError(format!(
-                    "{} stream ended prematurely. Expected {amount} bytes, got {}",
-                    self.name,
-                    self.spanning.len(),
-                ))
-            })?;
+            let Some(chunk) = self.next_chunk()? else {
+                return Ok(None);
+            };
+            self.chunk = chunk;
             self.start = 0;
         }
     }
@@ -1030,31 +1037,17 @@ where
             return Err(SpriteShrinkError::Cancelled.into());
         }
 
+        let missing_data =
+            || ReconstructionError::MissingSectorData(sector_idx);
         match sector_type {
             SectorType::Audio
             | SectorType::PregapAudio
             | SectorType::ZeroedAudio => {
-                let audio_data = audio.take(2352)?;
-
-                if audio_data.len() != 2352 {
-                    return Err(ReconstructionError::InternalError(
-                        format!("Audio stream ended prematurely. Expected 2352 bytes, got {}", audio_data.len())
-                    ).into());
-                }
-
-                batch.push_audio(audio_data);
+                batch.push_audio(audio.take(2352)?.ok_or_else(missing_data)?);
             }
             _ => {
                 let needed = sector_type.data_size() as usize;
-
-                let user_data = data.take(needed)?;
-
-                if user_data.len() != needed {
-                    return Err(ReconstructionError::InternalError(
-                        format!("Data stream ended prematurely. Expected {needed} bytes, got {}", user_data.len())
-                    ).into());
-                }
-
+                let user_data = data.take(needed)?.ok_or_else(missing_data)?;
                 let (metadata, exception) =
                     tables.data_sector(i, *sector_type)?;
                 batch.push_data(
@@ -1133,9 +1126,10 @@ fn join_workers(
 /// Returns an error if the manifest fails its checks
 /// (`ReconstructionError::Manifest`), `read_stored` fails or returns the
 /// wrong number of bytes, a chunk or audio block can't be decompressed,
-/// a sector can't be rebuilt, writing fails, the rebuilt disc doesn't match
-/// the integrity hash, or `is_cancelled` returns `true`. `writer` may hold
-/// part of the disc after an error.
+/// they hold less data than the sectors need, a sector can't be rebuilt,
+/// writing fails, the rebuilt disc doesn't match the integrity hash, or
+/// `is_cancelled` returns `true`. `writer` may hold part of the disc after
+/// an error.
 #[expect(
     clippy::too_many_arguments,
     reason = "each archive section is a separate borrow; grouping them is \
@@ -2201,7 +2195,7 @@ mod tests {
     #[test]
     fn verification_tells_missing_data_from_a_panicked_fetch() {
         let err = audio_fetch_error(|_| Ok(vec![vec![0; 100]]));
-        assert!(err.contains("Expected 2352 bytes, got 100"), "{err}");
+        assert!(err.contains("Data for sector 0 is missing"), "{err}");
 
         let err = audio_fetch_error(|_| panic!("the fetch panics"));
         assert!(err.contains("Audio fetching thread panicked"), "{err}");
