@@ -1052,10 +1052,6 @@ pub struct SubHeaderEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Track {
     pub number: u8,
-    #[expect(
-        clippy::struct_field_names,
-        reason = "mirrors `DiscTrack::track_type`, which it converts to and from"
-    )]
     pub track_type: TrackType,
     pub indices: Vec<TrackIndex>,
     /// PREGAP length in sectors; 0 when the sheet gives none.
