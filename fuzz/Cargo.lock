@@ -588,7 +588,6 @@ dependencies = [
  "libfuzzer-sys",
  "sprite_shrink",
  "sprite_shrink_cd",
- "tempfile",
 ]
 
 [[package]]
