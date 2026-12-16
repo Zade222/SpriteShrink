@@ -1,6 +1,7 @@
-//! Chunk index throughput: building the hash map an archive's chunk index
-//! is parsed into, and looking chunks up in it as extraction does. Both
-//! hash every chunk hash again, so they show what the map's hasher costs.
+//! Chunk index throughput: parsing an archive's metadata, which is all
+//! chunk index here, into a hash map, and looking chunks up in the map as
+//! extraction does. Both hash every chunk hash again, so they show what the
+//! map's hasher costs.
 //!
 //! Only the public API is used, so the same file builds against older
 //! commits and can be compared with a saved Criterion baseline:
@@ -13,7 +14,10 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use sprite_shrink::{ChunkLocation, Hashable, parse_file_chunk_index};
+use sprite_shrink::{
+    HASH_TYPE_XXH3_64, ChunkLocation, CompressionResult, Hashable,
+    build_ssmc_prefix, parse_ssmc_prefix,
+};
 
 /// About the number of chunks in three CD images at the default 2 KiB
 /// window.
@@ -32,8 +36,9 @@ impl XorShift {
 }
 
 /// `CHUNK_COUNT` chunk hashes, made the way an archive makes them, and the
-/// chunk index that stores them, encoded as an archive does.
-fn index() -> (Vec<u64>, Vec<u8>) {
+/// metadata of an archive whose chunk index stores them. It has no files
+/// and no dictionary, so nearly all of it is the chunk index.
+fn archive() -> Option<(Vec<u64>, Vec<u8>)> {
     let hashes: Vec<u64> = (0..CHUNK_COUNT)
         .map(|n| u64::from_bytes_with_seed(&n.to_le_bytes()))
         .collect();
@@ -44,23 +49,36 @@ fn index() -> (Vec<u64>, Vec<u8>) {
             (hash, ChunkLocation { offset: n * 1500, compressed_length: 1500 })
         })
         .collect();
-    (hashes, bitcode::encode(&entries))
+    let enc_chunk_index = bitcode::encode(&entries);
+    let comp = CompressionResult {
+        dictionary: Vec::new(),
+        dictionary_size: 0,
+        enc_chunk_index_size: enc_chunk_index.len() as u64,
+        enc_chunk_index,
+    };
+    let prefix =
+        build_ssmc_prefix::<u64>(&[], &[], &comp, HASH_TYPE_XXH3_64).ok()?;
+    Some((hashes, prefix))
 }
 
 fn bench_chunk_index(c: &mut Criterion) {
-    let (mut hashes, encoded) = index();
+    let Some((mut hashes, prefix)) = archive() else {
+        eprintln!("The benchmark's archive metadata doesn't build.");
+        return;
+    };
 
     let mut group = c.benchmark_group("chunk_index");
     group.throughput(Throughput::Elements(CHUNK_COUNT));
 
     group.bench_function("parse", |b| {
-        b.iter(|| parse_file_chunk_index::<u64>(black_box(&encoded)));
+        b.iter(|| parse_ssmc_prefix::<u64>(black_box(&prefix)));
     });
 
-    let Ok(map) = parse_file_chunk_index::<u64>(&encoded) else {
-        eprintln!("The benchmark's chunk index doesn't parse.");
+    let Ok(parsed) = parse_ssmc_prefix::<u64>(&prefix) else {
+        eprintln!("The benchmark's archive metadata doesn't parse.");
         return;
     };
+    let map = parsed.chunk_index;
 
     // Fisher-Yates with a fixed seed: extraction looks chunks up in file
     // order, which isn't the order they were hashed in.

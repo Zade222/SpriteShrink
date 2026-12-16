@@ -11,10 +11,10 @@ use bitcode::Decode;
 use serde::Deserialize;
 use sprite_shrink::{
     FileHeader, ParsedSSMC, SSMCFormatData, parse_file_header,
-    parse_format_data, parse_ssmc_prefix,
+    parse_ssmc_format_data, parse_ssmc_prefix,
 };
 use sprite_shrink_cd::{
-    ParsedSSMD, SSMDFormatData, decode_ssmd_format_data, parse_ssmd_prefix,
+    ParsedSSMD, SSMDFormatData, parse_ssmd_format_data, parse_ssmd_prefix,
 };
 
 use crate::{error_handling::CliError, storage_io::read_file_data};
@@ -133,7 +133,7 @@ pub fn ssmc_metadata_end(
         header.format_data_offset.into(),
         size_of::<SSMCFormatData>(),
     )?;
-    let format_data = parse_format_data(&bin_format_data)?;
+    let format_data = parse_ssmc_format_data(&bin_format_data)?;
     Ok(format_data.metadata_end(header)?)
 }
 
@@ -178,7 +178,7 @@ pub fn ssmd_metadata_end(
         header.format_data_offset.into(),
         size_of::<SSMDFormatData>(),
     )?;
-    let format_data = decode_ssmd_format_data(&bin_format_data)?;
+    let format_data = parse_ssmd_format_data(&bin_format_data)?;
     Ok(format_data.metadata_end(header)?)
 }
 

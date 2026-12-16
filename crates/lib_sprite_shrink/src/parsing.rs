@@ -268,22 +268,17 @@ pub fn parse_file_header(
     Ok(file_header)
 }
 
-/// Deserializes the file manifest from a raw byte slice.
+/// Decodes an SSMC archive's file manifests, one for each file.
 ///
-/// This function is responsible for parsing the binary representation
-/// of the file manifest, which contains metadata for every file in the
-/// archive. It uses `bitcode` to decode the byte slice into a
-/// structured `Vec<FileManifestParent>`.
-///
-/// # Arguments
-///
-/// * `manifest_data`: A byte slice holding the binary-encoded manifest.
+/// Nothing in them is checked. [`parse_ssmc_prefix`] makes the checks of
+/// [`CheckedManifest::new`], limits each chunk to [`MAX_CHUNK_LEN`] and
+/// compares each manifest with its table of contents entry.
 ///
 /// # Errors
 ///
 /// `SpriteShrinkError::Parsing` if the bytes don't decode, because they're
-/// damaged or aren't a manifest.
-pub fn parse_file_metadata<H>(
+/// damaged or aren't file manifests.
+fn parse_ssmc_manifests<H>(
     manifest_data: &[u8],
 ) -> Result<Vec<FileManifestParent<H>>, SpriteShrinkError>
 where
@@ -295,24 +290,18 @@ where
     Ok(file_manifest)
 }
 
-/// Deserializes the chunk index from a raw byte slice.
+/// Decodes an SSMC archive's chunk index, which maps each unique chunk's
+/// hash to where the chunk is stored.
 ///
-/// This function parses the binary data representing the chunk index,
-/// which maps each unique chunk hash to its `ChunkLocation`. It uses
-/// `bitcode` to decode the data into a [`ChunkMap`] for efficient lookups
-/// during file extraction.
-///
-/// Offsets are returned as stored, relative to the format data's
-/// `data_offset`. [`parse_ssmc_prefix`] returns absolute file offsets.
-///
-/// # Arguments
-///
-/// * `chunk_index_data`: A byte slice of the binary-encoded chunk index.
+/// Nothing in it is checked, and offsets are returned as stored, relative
+/// to the format data's `data_offset`. [`parse_ssmc_prefix`] limits each
+/// stored length to [`MAX_STORED_CHUNK_LEN`] and makes the offsets
+/// absolute.
 ///
 /// # Errors
 ///
 /// `SpriteShrinkError::Parsing` if the bytes don't decode.
-pub fn parse_file_chunk_index<H>(
+pub(crate) fn parse_ssmc_chunk_index<H>(
     chunk_index_data: &[u8],
 ) -> Result<ChunkMap<H, ChunkLocation>, SpriteShrinkError>
 where
@@ -411,10 +400,9 @@ fn manifest_size<H>(manifest: &FileManifestParent<H>) -> Result<u64, String> {
 ///
 /// # Errors
 ///
-/// Returns `ParsingError::TOCDecodeError` if the bytes don't decode, or
-/// `ParsingError::InvalidEntryName` for the first entry whose name can't be
-/// used as a file name.
-pub fn parse_file_toc(
+/// `SpriteShrinkError::Parsing` if the bytes don't decode, or for the first
+/// entry whose name can't be used as a file name.
+pub fn parse_ssmc_toc(
     enc_toc_data: &[u8],
 ) -> Result<Vec<SSMCTocEntry>, SpriteShrinkError> {
     let bin_toc: Vec<SSMCTocEntry> = decode(enc_toc_data)
@@ -434,7 +422,7 @@ pub fn parse_file_toc(
 ///
 /// `SpriteShrinkError::Parsing` if `format_data` isn't
 /// [`SSMCFormatData::SIZE`] bytes.
-pub fn parse_format_data(
+pub fn parse_ssmc_format_data(
     format_data: &[u8],
 ) -> Result<SSMCFormatData, SpriteShrinkError> {
     let Ok(format_bytes) = format_data.try_into() else {
@@ -499,8 +487,9 @@ where
         offset: header.format_data_offset.into(),
         length: SSMCFormatData::SIZE,
     };
-    let format_data =
-        parse_format_data(format_data_region.bytes_in(prefix, "format data")?)?;
+    let format_data = parse_ssmc_format_data(
+        format_data_region.bytes_in(prefix, "format data")?,
+    )?;
     /*The same check readers make before loading the prefix, made before
     any variable-length section is decoded.*/
     format_data.metadata_end(&header)?;
@@ -510,9 +499,9 @@ where
         length: header.enc_toc_length.into(),
     };
     let toc =
-        parse_file_toc(toc_region.bytes_in(prefix, "table of contents")?)?;
+        parse_ssmc_toc(toc_region.bytes_in(prefix, "table of contents")?)?;
 
-    let manifests = parse_file_metadata(
+    let manifests = parse_ssmc_manifests(
         format_data.enc_manifest.bytes_in(prefix, "file manifest")?,
     )?;
     /*Each table of contents entry describes the manifest at the same
@@ -559,7 +548,7 @@ where
     let dictionary =
         format_data.data_dictionary.bytes_in(prefix, "dictionary")?.to_vec();
 
-    let mut chunk_index: ChunkMap<H, ChunkLocation> = parse_file_chunk_index(
+    let mut chunk_index: ChunkMap<H, ChunkLocation> = parse_ssmc_chunk_index(
         format_data.enc_chunk_index.bytes_in(prefix, "chunk index")?,
     )?;
 
@@ -914,11 +903,11 @@ mod tests {
     }
 
     #[test]
-    fn parse_format_data_wrong_length_returns_invalid_format_data() {
+    fn parse_ssmc_format_data_wrong_length_returns_invalid_format_data() {
         let buf = [0_u8; 64];
 
         for len in [0, 55, 57] {
-            let result = parse_format_data(&buf[..len]);
+            let result = parse_ssmc_format_data(&buf[..len]);
 
             assert!(
                 matches!(
@@ -933,18 +922,18 @@ mod tests {
     }
 
     #[test]
-    fn parse_format_data_misaligned_slice_is_accepted() {
+    fn parse_ssmc_format_data_misaligned_slice_is_accepted() {
         let format_data = SSMCFormatData::build_format_data(76, 100, 2000, 300);
         let mut buf = Aligned([0_u8; 64]);
         buf.0[4..60].copy_from_slice(&format_data.to_le_bytes());
 
-        let parsed = parse_format_data(&buf.0[4..60]).unwrap();
+        let parsed = parse_ssmc_format_data(&buf.0[4..60]).unwrap();
 
         assert_eq!(parsed, format_data);
     }
 
     #[test]
-    fn parse_file_toc_encoded_toc_round_trips() {
+    fn parse_ssmc_toc_encoded_toc_round_trips() {
         let toc = vec![
             SSMCTocEntry {
                 filename: "a.gba".to_string(),
@@ -956,20 +945,20 @@ mod tests {
             },
         ];
 
-        let parsed = parse_file_toc(&encode(&toc)).unwrap();
+        let parsed = parse_ssmc_toc(&encode(&toc)).unwrap();
 
         assert_eq!(parsed, toc);
     }
 
     #[test]
-    fn parse_file_toc_truncated_input_returns_toc_decode_error() {
+    fn parse_ssmc_toc_truncated_input_returns_toc_decode_error() {
         let toc = vec![SSMCTocEntry {
             filename: "a.gba".to_string(),
             uncompressed_size: 4196,
         }];
         let bytes = encode(&toc);
 
-        let result = parse_file_toc(&bytes[..bytes.len() - 1]);
+        let result = parse_ssmc_toc(&bytes[..bytes.len() - 1]);
 
         assert!(
             matches!(
@@ -983,28 +972,28 @@ mod tests {
     }
 
     #[test]
-    fn parse_file_metadata_u64_hashes_round_trip() {
+    fn parse_ssmc_manifests_u64_hashes_round_trip() {
         let manifests = sample_manifests::<u64>([1, u64::MAX, 7]);
 
-        let parsed = parse_file_metadata::<u64>(&encode(&manifests)).unwrap();
+        let parsed = parse_ssmc_manifests::<u64>(&encode(&manifests)).unwrap();
 
         assert_manifests_eq(&parsed, &manifests);
     }
 
     #[test]
-    fn parse_file_metadata_u128_hashes_round_trip() {
+    fn parse_ssmc_manifests_u128_hashes_round_trip() {
         let manifests = sample_manifests::<u128>([1, u128::MAX, 7]);
 
-        let parsed = parse_file_metadata::<u128>(&encode(&manifests)).unwrap();
+        let parsed = parse_ssmc_manifests::<u128>(&encode(&manifests)).unwrap();
 
         assert_manifests_eq(&parsed, &manifests);
     }
 
     #[test]
-    fn parse_file_metadata_truncated_input_returns_manifest_decode_error() {
+    fn parse_ssmc_manifests_truncated_input_returns_manifest_decode_error() {
         let bytes = encode(&sample_manifests::<u64>([1, 2, 3]));
 
-        let result = parse_file_metadata::<u64>(&bytes[..bytes.len() - 1]);
+        let result = parse_ssmc_manifests::<u64>(&bytes[..bytes.len() - 1]);
 
         assert!(
             matches!(
@@ -1018,7 +1007,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_file_chunk_index_u64_and_u128_round_trip() {
+    fn parse_ssmc_chunk_index_u64_and_u128_round_trip() {
         let index_64: Vec<(u64, ChunkLocation)> = vec![
             (10, ChunkLocation { offset: 0, compressed_length: 512 }),
             (20, ChunkLocation { offset: 512, compressed_length: 33 }),
@@ -1029,9 +1018,9 @@ mod tests {
         )];
 
         let parsed_64 =
-            parse_file_chunk_index::<u64>(&encode(&index_64)).unwrap();
+            parse_ssmc_chunk_index::<u64>(&encode(&index_64)).unwrap();
         let parsed_128 =
-            parse_file_chunk_index::<u128>(&encode(&index_128)).unwrap();
+            parse_ssmc_chunk_index::<u128>(&encode(&index_128)).unwrap();
 
         assert_eq!(parsed_64.len(), 2);
         assert_eq!(parsed_64[&20].offset, 512);
@@ -1040,12 +1029,12 @@ mod tests {
     }
 
     #[test]
-    fn parse_file_chunk_index_truncated_input_returns_index_decode_error() {
+    fn parse_ssmc_chunk_index_truncated_input_returns_index_decode_error() {
         let index: Vec<(u64, ChunkLocation)> =
             vec![(10, ChunkLocation { offset: 0, compressed_length: 512 })];
         let bytes = encode(&index);
 
-        let result = parse_file_chunk_index::<u64>(&bytes[..bytes.len() - 1]);
+        let result = parse_ssmc_chunk_index::<u64>(&bytes[..bytes.len() - 1]);
 
         assert!(
             matches!(

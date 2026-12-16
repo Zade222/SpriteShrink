@@ -43,7 +43,7 @@ pub use cue_gen::{generate_cue_string, generate_split_cue_string};
 mod cue_parser;
 
 mod decode;
-pub use decode::{decode_ssmd_format_data, parse_ssmd_prefix, parse_ssmd_toc};
+pub use decode::{parse_ssmd_format_data, parse_ssmd_prefix, parse_ssmd_toc};
 
 mod manifest_check;
 

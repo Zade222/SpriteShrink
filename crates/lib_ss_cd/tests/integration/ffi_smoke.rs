@@ -39,7 +39,7 @@ use sprite_shrink_cd::{
     DiscManifest, DiscTrack, RleSectorMap, SSMDFormatData, SSMDPrefix,
     SSMDTocEntry, SectorType, SpriteShrinkCDError, TrackSession, TrackType,
     build_ssmd_prefix, chunk_discs, compress_audio_block,
-    decode_ssmd_format_data, decompress_flac_block,
+    decompress_flac_block,
     ffi::{
         SsCallbackStatus, SsStatus, SsmdArchive, SsmdCompressor, SsmdDiscInput,
         SsmdDiscReader, ssmd_archive_disc_count, ssmd_archive_free,
@@ -54,7 +54,7 @@ use sprite_shrink_cd::{
         ssmd_disc_write, ssmd_string_free,
     },
     generate_cue_string, generate_split_cue_string, parse_cue_sheet,
-    rebuild_sector_bitwise,
+    parse_ssmd_format_data, rebuild_sector_bitwise,
 };
 use sprite_shrink_test_support::assert_bytes_eq;
 use xxhash_rust::xxh3::xxh3_64;
@@ -903,7 +903,7 @@ fn opening_reads_only_the_metadata_even_with_a_gap_before_the_audio() {
         parse_file_header(&bytes[..FileHeader::HEADER_SIZE as usize]).unwrap();
     let start = header.format_data_offset as usize;
     let end = start + usize::try_from(SSMDFormatData::SIZE).unwrap();
-    let mut format_data = decode_ssmd_format_data(&bytes[start..end]).unwrap();
+    let mut format_data = parse_ssmd_format_data(&bytes[start..end]).unwrap();
     format_data.audio_data.offset += GAP as u64;
     format_data.data_offset += GAP as u64;
     bytes[start..end].copy_from_slice(&format_data.to_le_bytes());
@@ -931,7 +931,7 @@ fn a_section_reaching_into_the_audio_is_refused_before_reading_it() {
         parse_file_header(&bytes[..FileHeader::HEADER_SIZE as usize]).unwrap();
     let start = header.format_data_offset as usize;
     let end = start + usize::try_from(SSMDFormatData::SIZE).unwrap();
-    let mut format_data = decode_ssmd_format_data(&bytes[start..end]).unwrap();
+    let mut format_data = parse_ssmd_format_data(&bytes[start..end]).unwrap();
     format_data.exception_data.length =
         bytes.len() as u64 - format_data.exception_data.offset;
     bytes[start..end].copy_from_slice(&format_data.to_le_bytes());

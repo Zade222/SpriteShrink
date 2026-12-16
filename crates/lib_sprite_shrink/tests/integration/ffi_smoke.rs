@@ -35,7 +35,7 @@ use sprite_shrink::{
         ssmc_file_reader_open, ssmc_file_reader_read, ssmc_file_size,
         ssmc_file_write,
     },
-    parse_file_header, parse_format_data,
+    parse_file_header, parse_ssmc_format_data,
 };
 
 const CHUNKS: [&[u8]; 3] = [b"AAAA", b"BBB", b"CCCCC"];
@@ -154,9 +154,10 @@ fn prefix_len(archive: &[u8]) -> usize {
         parse_file_header(&archive[..FileHeader::HEADER_SIZE as usize])
             .unwrap();
     let start = header.format_data_offset as usize;
-    let format_data =
-        parse_format_data(&archive[start..start + size_of::<SSMCFormatData>()])
-            .unwrap();
+    let format_data = parse_ssmc_format_data(
+        &archive[start..start + size_of::<SSMCFormatData>()],
+    )
+    .unwrap();
     usize::try_from(format_data.metadata_prefix_end()).unwrap()
 }
 

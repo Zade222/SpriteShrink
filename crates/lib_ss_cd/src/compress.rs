@@ -2170,7 +2170,7 @@ mod tests {
         let start = usize::try_from(header.format_data_offset).unwrap();
         let format_len =
             usize::try_from(crate::lib_structs::SSMDFormatData::SIZE).unwrap();
-        let format = crate::decode::decode_ssmd_format_data(
+        let format = crate::decode::parse_ssmd_format_data(
             &archive[start..start + format_len],
         )
         .unwrap();

@@ -12,7 +12,7 @@ use sprite_shrink_cd::{
     ContentBlock, DataChunkLayout, DiscArea, DiscFile, DiscIndex, DiscManifest,
     DiscTrack, RleSectorMap, SSMDFormatData, SSMDPrefix, SSMDTocEntry,
     SectorType, SpriteShrinkCDError, SubHeaderEntry, TrackSession, TrackType,
-    build_ssmd_prefix, decode_ssmd_format_data, parse_ssmd_prefix,
+    build_ssmd_prefix, parse_ssmd_format_data, parse_ssmd_prefix,
 };
 use sprite_shrink_test_support::{UNSAFE_NAMES, stand_in_for, with_name};
 
@@ -166,7 +166,7 @@ fn read_layout(prefix: &[u8]) -> (FileHeader, SSMDFormatData) {
     let header = parse_file_header(&prefix[..36]).unwrap();
     let start = header.format_data_offset as usize;
     let format_data =
-        decode_ssmd_format_data(&prefix[start..start + 136]).unwrap();
+        parse_ssmd_format_data(&prefix[start..start + 136]).unwrap();
     (header, format_data)
 }
 

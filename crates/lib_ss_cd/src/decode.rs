@@ -49,9 +49,9 @@ pub enum DecodeError {
 ///
 /// # Errors
 ///
-/// `DecodeError::InvalidFormatData` if `format_data` isn't
-/// [`SSMDFormatData::SIZE`] bytes long.
-pub fn decode_ssmd_format_data(
+/// `SpriteShrinkCDError::Decode` if `format_data` isn't
+/// [`SSMDFormatData::SIZE`] bytes.
+pub fn parse_ssmd_format_data(
     format_data: &[u8],
 ) -> Result<SSMDFormatData, SpriteShrinkCDError> {
     let Ok(format_bytes) = format_data.try_into() else {
@@ -119,7 +119,7 @@ where
         offset: header.format_data_offset.into(),
         length: SSMDFormatData::SIZE,
     };
-    let format_data = decode_ssmd_format_data(
+    let format_data = parse_ssmd_format_data(
         format_data_region.bytes_in(prefix, "format data")?,
     )?;
     /*The same check readers make before loading the prefix, made before
@@ -347,11 +347,11 @@ mod tests {
     }
 
     #[test]
-    fn decode_ssmd_format_data_wrong_length_returns_invalid_format_data() {
+    fn parse_ssmd_format_data_wrong_length_returns_invalid_format_data() {
         let buf = [0_u8; 144];
 
         for len in [0, 135, 137] {
-            let result = decode_ssmd_format_data(&buf[..len]);
+            let result = parse_ssmd_format_data(&buf[..len]);
 
             assert!(
                 matches!(
@@ -369,12 +369,12 @@ mod tests {
     // buffer, so the decoder can't assume the slice is aligned for
     // `SSMDFormatData`.
     #[test]
-    fn decode_ssmd_format_data_misaligned_slice_is_accepted() {
+    fn parse_ssmd_format_data_misaligned_slice_is_accepted() {
         let format_data = sample_format_data();
         let mut buf = Aligned([0_u8; 144]);
         buf.0[4..140].copy_from_slice(&format_data.to_le_bytes());
 
-        let parsed = decode_ssmd_format_data(&buf.0[4..140]).unwrap();
+        let parsed = parse_ssmd_format_data(&buf.0[4..140]).unwrap();
 
         assert_eq!(parsed, format_data);
     }

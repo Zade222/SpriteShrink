@@ -1497,7 +1497,7 @@ mod tests {
     use sprite_shrink_test_support::tiled_bytes;
 
     use super::*;
-    use crate::parsing::parse_file_chunk_index;
+    use crate::parsing::parse_ssmc_chunk_index;
 
     /// A dictionary trained on 64 KiB of ROM-like data cut into 1 KiB
     /// samples, trained once and shared by every test.
@@ -2608,7 +2608,7 @@ mod tests {
         let blob: Vec<u8> =
             built.writes.iter().flat_map(|data| data.iter().copied()).collect();
         let index =
-            parse_file_chunk_index::<u64>(&result.enc_chunk_index).unwrap();
+            parse_ssmc_chunk_index::<u64>(&result.enc_chunk_index).unwrap();
         assert_eq!(index.len(), chunks.len());
 
         for (hash, chunk) in chunks {
