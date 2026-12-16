@@ -114,16 +114,18 @@ fn supported_hash_types() -> String {
 ///
 /// # Errors
 ///
-/// Returns `ParsingError::InvalidEntryName` if the name is empty, is `.` or
-/// `..`, contains `/`, `\`, `:` or a control character, ends with a dot or
-/// a space, or is a Windows device name such as `CON` or `com1.bin`.
-pub fn check_entry_name(name: &str) -> Result<(), ParsingError> {
+/// `SpriteShrinkError::Parsing` if the name is empty, is `.` or `..`,
+/// contains `/`, `\`, `:` or a control character, ends with a dot or a
+/// space, or is a Windows device name such as `CON` or `com1.bin`. Its
+/// message gives the name and the reason.
+pub fn check_entry_name(name: &str) -> Result<(), SpriteShrinkError> {
     match entry_name_problem(name) {
         None => Ok(()),
         Some(reason) => Err(ParsingError::InvalidEntryName {
             name: name.to_owned(),
             reason,
-        }),
+        }
+        .into()),
     }
 }
 
@@ -750,7 +752,12 @@ mod tests {
         for name in rejected {
             let err = check_entry_name(name).unwrap_err();
             assert!(
-                matches!(&err, ParsingError::InvalidEntryName { name: n, .. } if n == name),
+                matches!(
+                    &err,
+                    SpriteShrinkError::Parsing(
+                        ParsingError::InvalidEntryName { name: n, .. }
+                    ) if n == name
+                ),
                 "{name:?}: {err:?}"
             );
         }

@@ -7,7 +7,7 @@
 use bitcode::{Encode, encode};
 use sprite_shrink::{
     ALGORITHM_ZSTD, ChunkLocation, CompressionResult, FileHeader,
-    SpriteShrinkError, check_entry_name, chunk_layout_order,
+    check_entry_name, chunk_layout_order,
 };
 
 use crate::{
@@ -117,7 +117,7 @@ where
     H: Encode,
 {
     for entry in parts.toc {
-        check_entry_name(&entry.filename).map_err(SpriteShrinkError::from)?;
+        check_entry_name(&entry.filename)?;
     }
 
     let enc_toc = encode(parts.toc);

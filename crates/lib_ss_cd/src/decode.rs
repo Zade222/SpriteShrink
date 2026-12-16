@@ -3,7 +3,7 @@ use std::hash::Hash;
 use bitcode::{Decode, decode};
 use sprite_shrink::{
     MAX_CHUNK_LEN, ChunkLocation, ChunkMap, FileHeader, FileRegion,
-    SpriteShrinkError, check_entry_name, parse_file_header,
+    check_entry_name, parse_file_header,
 };
 use thiserror::Error;
 
@@ -238,7 +238,7 @@ pub fn parse_ssmd_toc(
 ) -> Result<Vec<SSMDTocEntry>, SpriteShrinkCDError> {
     let toc: Vec<SSMDTocEntry> = decode_section(bytes, "Table of Contents")?;
     for entry in &toc {
-        check_entry_name(&entry.filename).map_err(SpriteShrinkError::from)?;
+        check_entry_name(&entry.filename)?;
     }
     Ok(toc)
 }

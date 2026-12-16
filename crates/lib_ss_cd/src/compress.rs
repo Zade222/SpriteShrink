@@ -202,7 +202,7 @@ pub fn split_bins_problem(sheet: &CueSheet) -> Option<SplitBinsProblem> {
     seen.insert(format!("{}.cue", sheet.source_filename).to_lowercase());
     for file in &sheet.files {
         if let Err(err) = check_entry_name(&file.name) {
-            return Some(SplitBinsProblem::UnusableName(err.into()));
+            return Some(SplitBinsProblem::UnusableName(err));
         }
         if !seen.insert(file.name.to_lowercase()) {
             return Some(SplitBinsProblem::RepeatedName(file.name.clone()));
@@ -1276,8 +1276,7 @@ pub(crate) fn check_disc_names(
     let mut names = HashSet::with_capacity(discs.len());
     for disc in discs {
         let name = &disc.sheet.source_filename;
-        check_entry_name(&format!("{name}.bin"))
-            .map_err(SpriteShrinkError::from)?;
+        check_entry_name(&format!("{name}.bin"))?;
         if !names.insert(name.to_lowercase()) {
             return Err(CompressError::DuplicateDiscName(name.clone()).into());
         }
