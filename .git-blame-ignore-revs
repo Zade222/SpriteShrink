@@ -1,0 +1,10 @@
+# Commits that only change formatting, for `git blame` to skip. GitHub reads
+# this file by itself. To use it locally, run this once in your clone:
+#
+#     git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# style: format the code with rustfmt
+b05317e140d5713bb26d60ce8e856a895463171c
+
+# style: group, merge and order imports consistently
+1dfb6a0bb3d6c8266b40ce4978867ddf3b404165
