@@ -967,21 +967,19 @@ where
 
         /*The hash list is moved in, so the builder frees it when the build
         finishes.*/
-        let mut builder = ArchiveBuilder::new(
+        let comp = ArchiveBuilder::new(
             sorted_hashes,
             unique_size,
             fetch,
             |data: &[u8]| write(data).map_err(callback_error),
-        );
-        builder
-            .compression_level(options.compression_level)
-            .dictionary_size(options.dictionary_size)
-            .dictionary_training(options.dictionary_training)
-            .worker_threads(options.worker_threads);
-        let comp = builder
-            .with_progress(progress)
-            .build()
-            .map_err(|error| StoreError::restore(kept, error))?;
+        )
+        .compression_level(options.compression_level)
+        .dictionary_size(options.dictionary_size)
+        .dictionary_training(options.dictionary_training)
+        .worker_threads(options.worker_threads)
+        .progress(progress)
+        .build()
+        .map_err(|error| StoreError::restore(kept, error))?;
 
         let prefix = build_ssmc_prefix(
             &archive_toc,

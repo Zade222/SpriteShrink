@@ -76,7 +76,7 @@ impl CompressionProgress {
         Self { show: shows_progress(args), current: Arc::default() }
     }
 
-    /// The callback to pass to `ArchiveBuilder::with_progress`.
+    /// The callback to pass to `ArchiveBuilder::progress`.
     pub fn callback(&self) -> impl Fn(Progress) + Send + Sync + 'static {
         let show = self.show;
         let current = Arc::clone(&self.current);
