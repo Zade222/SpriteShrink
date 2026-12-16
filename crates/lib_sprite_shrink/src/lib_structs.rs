@@ -14,8 +14,6 @@ use std::{
 
 use bitcode::{Decode, Encode};
 use bytemuck::{Pod, Zeroable};
-use serde::{Deserialize, Serialize};
-use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 use crate::{
     MAGIC_NUMBER, SUPPORTED_VERSION,
@@ -189,7 +187,7 @@ impl std::fmt::Debug for ChunkHashState {
 /// * `offset`: The starting position of the chunk in bytes, relative
 ///   to the beginning of the archive's data section.
 /// * `compressed_length`: The size of the compressed chunk in bytes.
-#[derive(Clone, Copy, Debug, Decode, Encode, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Decode, Encode)]
 pub struct ChunkLocation {
     pub offset: u64,
     pub compressed_length: u32,
@@ -248,18 +246,7 @@ pub struct CompressionResult {
 /// * `chunk_index_length`: The total length of the chunk index.
 /// * `data_offset`: The starting offset of the compressed file data.
 #[repr(C)]
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    FromBytes,
-    Immutable,
-    IntoBytes,
-    PartialEq,
-    Pod,
-    Zeroable,
-)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod, Zeroable)]
 pub struct FileHeader {
     pub magic_num: [u8; 8],
     pub file_version: u32,
@@ -406,29 +393,14 @@ impl FileHeader {
 /// * `chunk_count`: The total number of chunks that make up the file.
 /// * `chunk_metadata`: A vector of metadata for each chunk, sorted in
 ///   the order needed for reconstruction.
-#[derive(Clone, Debug, Decode, Deserialize, Encode, Serialize)]
+#[derive(Clone, Debug, Decode, Encode)]
 pub struct FileManifestParent<H> {
     pub chunk_count: u64,
     pub chunk_metadata: Vec<SSAChunkMeta<H>>,
 }
 
 #[repr(C)]
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Decode,
-    Deserialize,
-    Encode,
-    Eq,
-    FromBytes,
-    Immutable,
-    IntoBytes,
-    PartialEq,
-    Pod,
-    Serialize,
-    Zeroable,
-)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod, Zeroable)]
 pub struct FileRegion {
     pub offset: u64,
     pub length: u64,
@@ -681,7 +653,7 @@ impl<H> Default for SerializedData<H> {
 /// * `offset`: The starting position of this chunk in bytes within the
 ///   original, uncompressed file.
 /// * `length`: The size of the chunk in bytes.
-#[derive(Clone, Copy, Debug, Decode, Deserialize, Encode, Serialize)]
+#[derive(Clone, Copy, Debug, Decode, Encode)]
 pub struct SSAChunkMeta<H> {
     pub hash: H,
     pub offset: u64,
@@ -689,18 +661,7 @@ pub struct SSAChunkMeta<H> {
 }
 
 #[repr(C)]
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    FromBytes,
-    Immutable,
-    IntoBytes,
-    PartialEq,
-    Pod,
-    Zeroable,
-)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod, Zeroable)]
 pub struct SSMCFormatData {
     pub enc_manifest: FileRegion,
     pub data_dictionary: FileRegion,
@@ -822,9 +783,7 @@ impl SSMCFormatData {
     }
 }
 
-#[derive(
-    Decode, Encode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq,
-)]
+#[derive(Decode, Encode, Debug, Clone, PartialEq, Eq)]
 pub struct SSMCTocEntry {
     pub filename: String,
     pub uncompressed_size: u64,

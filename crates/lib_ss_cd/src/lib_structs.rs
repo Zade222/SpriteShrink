@@ -9,9 +9,7 @@ use std::{
 use bitcode::{Decode, Encode};
 use bytemuck::{Pod, Zeroable};
 use dashmap::DashMap;
-use serde::{Deserialize, Serialize};
 use sprite_shrink::{ChunkLocation, ChunkMap, FileHeader, FileRegion};
-use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 use crate::{lib_error_handling::SpriteShrinkCDError, mapper::MapperError};
 
@@ -33,9 +31,7 @@ pub const MAX_DISC_FILES: usize = 99;
 /// block never produces more than this many sectors of audio.
 pub const MAX_AUDIO_BLOCK_SECTORS: u32 = 1024;
 
-#[derive(
-    Clone, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize,
-)]
+#[derive(Clone, Debug, Decode, Encode, Eq, PartialEq)]
 pub struct ContentBlock<H> {
     pub start_sector: u32,
     pub sector_count: u32,
@@ -158,9 +154,7 @@ fn write_track_markers(
     Ok(())
 }
 
-#[derive(
-    Clone, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize,
-)]
+#[derive(Clone, Debug, Decode, Encode, Eq, PartialEq)]
 pub struct DataChunkLayout<H> {
     pub hash: H,
     pub uncomp_len: u32,
@@ -191,9 +185,7 @@ pub struct ParsedSSMD<H> {
 }
 
 /// One source file of a disc, as its CUE sheet listed it.
-#[derive(
-    Clone, Deserialize, Debug, Decode, Encode, Eq, PartialEq, Serialize,
-)]
+#[derive(Clone, Debug, Decode, Encode, Eq, PartialEq)]
 pub struct DiscFile {
     /// The file name as the CUE sheet's FILE line gave it.
     pub name: String,
@@ -211,9 +203,7 @@ pub(crate) fn one_file(sector_count: u32) -> Vec<DiscFile> {
 }
 
 /// One track of a disc.
-#[derive(
-    Clone, Deserialize, Debug, Decode, Encode, Eq, PartialEq, Serialize,
-)]
+#[derive(Clone, Debug, Decode, Encode, Eq, PartialEq)]
 pub struct DiscTrack {
     pub number: u8,
     pub track_type: TrackType,
@@ -240,18 +230,7 @@ pub struct DiscTrack {
 /// them, `REM LEAD-OUT` is the time at which the lead-out starts, and the
 /// file may hold padding for the gap. So a disc with sessions is only
 /// extracted in its original layout: see [`DiscManifest::keeps_layout`].
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Decode,
-    Default,
-    Deserialize,
-    Encode,
-    Eq,
-    PartialEq,
-    Serialize,
-)]
+#[derive(Clone, Copy, Debug, Decode, Default, Encode, Eq, PartialEq)]
 pub struct TrackSession {
     /// The session's number, from 1; 0 when the sheet has no `REM SESSION`
     /// lines.
@@ -273,18 +252,7 @@ pub struct TrackSession {
 /// A GD-ROM's CUE sheet marks its areas with `REM SINGLE-DENSITY AREA`
 /// before the first track and `REM HIGH-DENSITY AREA` before the first
 /// track of the high-density area, which starts at sector 45000.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Decode,
-    Default,
-    Deserialize,
-    Encode,
-    Eq,
-    PartialEq,
-    Serialize,
-)]
+#[derive(Clone, Copy, Debug, Decode, Default, Encode, Eq, PartialEq)]
 pub enum DiscArea {
     #[default]
     SingleDensity,
@@ -292,18 +260,14 @@ pub enum DiscArea {
 }
 
 /// One INDEX of a track.
-#[derive(
-    Clone, Copy, Deserialize, Debug, Decode, Encode, Eq, PartialEq, Serialize,
-)]
+#[derive(Clone, Copy, Debug, Decode, Encode, Eq, PartialEq)]
 pub struct DiscIndex {
     pub number: u8,
     /// The index's position, in sectors from the start of its file.
     pub sector: u32,
 }
 
-#[derive(
-    Clone, Deserialize, Debug, Decode, Encode, Eq, PartialEq, Serialize,
-)]
+#[derive(Clone, Debug, Decode, Encode, Eq, PartialEq)]
 pub struct DiscManifest<H> {
     /// The disc's files, tracks and indices, as its CUE sheet gave them.
     /// Every manifest `parse_ssmd_prefix` returns lists at least one file
@@ -373,7 +337,7 @@ fn keeps_layout(
     })
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug)]
 pub struct ExceptionInfo {
     pub exception_type: ExceptionType,
     pub data_offset: u32,
@@ -475,7 +439,7 @@ impl Default for ExceptionRegistry {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ExceptionType {
     Mode1,
     Mode2Form1,
@@ -638,9 +602,7 @@ impl Display for MsfTime {
     }
 }
 
-#[derive(
-    Clone, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize,
-)]
+#[derive(Clone, Debug, Decode, Encode, Eq, PartialEq)]
 pub struct RleSectorMap {
     pub runs: Vec<(u32, SectorType)>,
 }
@@ -680,9 +642,7 @@ impl fmt::Debug for SectorMapResult {
     }
 }
 
-#[derive(
-    Clone, Copy, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize,
-)]
+#[derive(Clone, Copy, Debug, Decode, Encode, Eq, PartialEq)]
 pub enum SectorType {
     Audio,
     Mode1,
@@ -820,18 +780,7 @@ pub struct SSMDSectionLengths {
 }
 
 #[repr(C)]
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    FromBytes,
-    Immutable,
-    IntoBytes,
-    PartialEq,
-    Pod,
-    Zeroable,
-)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod, Zeroable)]
 pub struct SSMDFormatData {
     pub enc_disc_manifest: FileRegion,
     pub data_dictionary: FileRegion,
@@ -1031,18 +980,14 @@ pub struct SSMDIndices<H> {
 /// use 0 to 254, so an archive holds at most 255 of them.
 pub const NO_COLLECTION: u8 = u8::MAX;
 
-#[derive(
-    Decode, Encode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq,
-)]
+#[derive(Decode, Encode, Debug, Clone, PartialEq, Eq)]
 pub struct SSMDTocEntry {
     pub filename: String,
     pub collection_id: u8,
     pub uncompressed_size: u64,
 }
 
-#[derive(
-    Clone, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize,
-)]
+#[derive(Clone, Debug, Decode, Encode, Eq, PartialEq)]
 pub struct SubHeaderEntry {
     pub start_lba: u32,
     pub count: u32,
@@ -1068,9 +1013,7 @@ pub struct TrackIndex {
     pub position: MsfTime,
 }
 
-#[derive(
-    Clone, Copy, Debug, Decode, Deserialize, Encode, Eq, PartialEq, Serialize,
-)]
+#[derive(Clone, Copy, Debug, Decode, Encode, Eq, PartialEq)]
 pub enum TrackType {
     Audio,
     Mode1_2352,
