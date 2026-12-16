@@ -63,6 +63,14 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # Cargo reports these itself, so Clippy's `-D warnings` doesn't cover
+      # them. Don't add `--all-targets`: Cargo then skips the check.
+      - name: Unused dependencies
+        if: ${{ !cancelled() }}
+        run: cargo check --workspace
+        env:
+          CARGO_BUILD_WARNINGS: deny
+
       # The test steps run even if Clippy or an earlier test step failed, so
       # one run reports all the results.
       - name: Test (debug)

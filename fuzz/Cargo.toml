@@ -15,7 +15,6 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 sprite_shrink = { path = "../crates/lib_sprite_shrink" }
 sprite_shrink_cd = { path = "../crates/lib_ss_cd" }
-tempfile = { version = "~3.27", default-features = false }
 
 [[bin]]
 name = "ssmc_prefix"

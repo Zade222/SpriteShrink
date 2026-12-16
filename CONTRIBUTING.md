@@ -165,6 +165,8 @@ cargo test -p sprite_shrink --test integration format_layout::
 
 **Lints:** CI fails on any Clippy warning, so run `cargo clippy --workspace --all-targets -- -D warnings` before submitting a pull request. `clippy.toml` allows `unwrap`, `expect`, indexing, `panic!` and `dbg!` in test code. Clippy only treats `#[test]` functions and `#[cfg(test)]` modules as test code, so declare each integration test module in `main.rs` with `#[cfg(test)]` to cover its helper functions too. For any other exception, use `#[expect(lint, reason = "...")]` rather than `#[allow]`.
 
+**Unused dependencies:** CI also fails if a crate lists a dependency it doesn't use. Check with `CARGO_BUILD_WARNINGS=deny cargo check --workspace`, without `--all-targets`, which turns the check off. It doesn't cover dev-dependencies, build dependencies or the `fuzz/` crate.
+
 **Baseline archives:** `crates/cli_application/tests/fixtures/baseline/` holds archives the CLI wrote from fixed generated input. The `baseline_archives` tests recompress that input and require identical bytes. If a change is meant to alter the archive bytes, regenerate the fixtures with `SPRITE_SHRINK_BLESS=1 cargo test -p sprite_shrink_application --test integration baseline_archives::` and commit them with the change.
 
 **Benchmarks:** if a change touches sector reconstruction or the ECC code, compare its performance before and after:
