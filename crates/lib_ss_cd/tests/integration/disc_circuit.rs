@@ -20,10 +20,11 @@ use sprite_shrink_cd::{
     ContentBlock, CueSheet, DataChunkLayout, DiscManifest, DiscReconstructor,
     ExceptionRegistry, ExceptionTable, FileSizeProvider, SSMDIndices,
     SectorDataProvider, SectorMap, SectorRegionStream, SectorType,
-    SubheaderRegistry, SubheaderTable, UserDataStream, analyze_and_map_disc,
-    analyze_cue_sheets, compress_audio_block, disc_files, generate_cue_string,
-    generate_split_cue_string, rebuild_sector_simd, resolve_file_sector_counts,
-    rle_encode_map, verify_disc_integrity, write_disc,
+    SpriteShrinkCDError, SubheaderRegistry, SubheaderTable, UserDataStream,
+    analyze_and_map_disc, analyze_cue_sheets, compress_audio_block, disc_files,
+    ffi::SsStatus, generate_cue_string, generate_split_cue_string,
+    rebuild_sector_simd, resolve_file_sector_counts, rle_encode_map,
+    verify_disc_integrity, write_disc,
 };
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -344,7 +345,10 @@ fn archive_files(bins: Vec<(&str, Vec<u8>)>, cue: &str) -> Archived {
 
 // Extraction
 
-fn verify(disc: &Archived) {
+fn try_verify(
+    disc: &Archived,
+    progress: impl FnMut(u64),
+) -> Result<(), SpriteShrinkCDError> {
     let fetcher = |store: HashMap<u64, Vec<u8>>| {
         move |hashes: &[u64]| {
             Ok::<_, Infallible>(
@@ -352,8 +356,6 @@ fn verify(disc: &Archived) {
             )
         }
     };
-    let mut reported = 0;
-
     verify_disc_integrity(
         &disc.manifest,
         &disc.indices.exception_index,
@@ -361,9 +363,13 @@ fn verify(disc: &Archived) {
         &disc.subheader_table,
         fetcher(disc.data_chunks.clone()),
         fetcher(disc.audio_blocks.clone()),
-        |bytes| reported += bytes,
+        progress,
     )
-    .unwrap();
+}
+
+fn verify(disc: &Archived) {
+    let mut reported = 0;
+    try_verify(disc, |bytes| reported += bytes).unwrap();
     assert_eq!(reported, disc.bin.len() as u64, "verification progress");
 }
 
@@ -606,7 +612,8 @@ fn a_sector_read_rejects_an_audio_block_longer_than_its_record() {
     );
 }
 
-/// A manifest that doesn't cover every sector fails on the uncovered ones,
+/// A manifest that doesn't cover every sector is reported as damaged by
+/// every way of reading the disc. Sector reads fail on the uncovered ones,
 /// rather than returning sectors rebuilt around zeros. The data cut drops
 /// whole chunks, at least 3000 bytes, so at least the last 2048-byte
 /// sector is uncovered. (Shortening a chunk's recorded length instead
@@ -625,10 +632,19 @@ fn sectors_the_manifest_does_not_cover_are_not_made_up() {
     short_audio.manifest.audio_block_map.pop().unwrap();
 
     for disc in [short_data, short_audio] {
-        let errors = failed_sector_reads(&disc);
+        let mut errors = failed_sector_reads(&disc);
         assert!(!errors.is_empty(), "no sector read failed");
+
+        let err = try_verify(&disc, |_| {}).unwrap_err();
+        errors.push(err.to_string());
+        assert_eq!(SsStatus::from(err), SsStatus::DamagedData);
+
+        let written = write_disc_or_hang(disc, std::io::sink(), || false)
+            .expect("write_disc hung after a stream ended early");
+        errors.push(written.unwrap_err().1);
+
         for e in &errors {
-            assert!(e.contains("doesn't hold all the data for sector"), "{e}");
+            assert!(e.contains("Data for sector"), "{e}");
         }
     }
 }
@@ -682,22 +698,7 @@ fn a_wrong_integrity_hash_fails_verification_and_write_disc() {
     let mut disc = archive(full_disc(), FULL_DISC_CUE);
     disc.manifest.integrity_hash ^= 1;
 
-    let fetcher = |store: HashMap<u64, Vec<u8>>| {
-        move |hashes: &[u64]| {
-            Ok::<_, Infallible>(
-                hashes.iter().map(|hash| store[hash].clone()).collect(),
-            )
-        }
-    };
-    let verified = verify_disc_integrity(
-        &disc.manifest,
-        &disc.indices.exception_index,
-        &disc.exception_blob,
-        &disc.subheader_table,
-        fetcher(disc.data_chunks.clone()),
-        fetcher(disc.audio_blocks.clone()),
-        |_| {},
-    );
+    let verified = try_verify(&disc, |_| {});
     assert!(verified.is_err_and(|err| err.is_integrity_mismatch()));
 
     let mut writer = BufWriter::new(Vec::new());
