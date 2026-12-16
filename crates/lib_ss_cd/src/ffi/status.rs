@@ -230,10 +230,7 @@ mod tests {
                 SsStatus::InvalidArchive,
             ),
             (
-                check_entry_name("../disc.bin")
-                    .map_err(SpriteShrinkError::from)
-                    .unwrap_err()
-                    .into(),
+                check_entry_name("../disc.bin").unwrap_err().into(),
                 SsStatus::InvalidName,
             ),
             (

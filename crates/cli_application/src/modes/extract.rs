@@ -23,7 +23,7 @@ use tracing::{debug, info};
 use sprite_shrink::{
     SSMC_UID, CheckedManifest, ChunkLocation, FileHeader, FileManifestParent,
     HashType, Hashable, IsCancelled, ParsedSSMC, SSAChunkMeta, SSMCTocEntry,
-    SpriteShrinkError, check_entry_name, decompress_chunks_with,
+    check_entry_name, decompress_chunks_with,
 };
 use sprite_shrink_cd::{
     SSMD_UID, DiscManifest, ParsedSSMD, SSMDTocEntry, generate_cue_string,
@@ -189,7 +189,7 @@ fn check_plan(
     let mut seen: HashMap<String, (&EntryPlan, &str)> = HashMap::new();
     for plan in plans {
         for name in &plan.names {
-            check_entry_name(name).map_err(SpriteShrinkError::from)?;
+            check_entry_name(name)?;
             if let Some((other, other_name)) =
                 seen.insert(name.to_lowercase(), (plan, name))
             {
@@ -619,7 +619,7 @@ where
 
         /*The prefix parser has checked every name already. Check again
         here, where a bad name would write outside out_dir.*/
-        check_entry_name(&entry.filename).map_err(SpriteShrinkError::from)?;
+        check_entry_name(&entry.filename)?;
         let final_output_path = out_dir.join(&entry.filename);
         //Again for each file, as the free space can change during the run.
         check_free_space(out_dir, plan.size)?;
@@ -745,11 +745,11 @@ where
         /*The prefix parser has checked every disc name already, and
         disc_parts each original file name. Check again here, where a bad
         name would write outside out_dir.*/
-        check_entry_name(&entry.filename).map_err(SpriteShrinkError::from)?;
+        check_entry_name(&entry.filename)?;
         let parts = parts
             .into_iter()
             .map(|(name, len)| {
-                check_entry_name(&name).map_err(SpriteShrinkError::from)?;
+                check_entry_name(&name)?;
                 Ok((out_dir.join(name), len))
             })
             .collect::<Result<Vec<_>, CliError>>()?;
