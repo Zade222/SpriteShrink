@@ -68,11 +68,10 @@ pub use lib_structs::{
     MAX_AUDIO_BLOCK_SECTORS, MAX_DISC_FILES, MAX_DISC_SECTORS, NO_COLLECTION,
     SSMD_UID, ContentBlock, CueAnalysisResult, CueFile, CueSheet,
     DataChunkLayout, DiscArea, DiscFile, DiscIndex, DiscManifest, DiscTrack,
-    ExceptionInfo, ExceptionRegistry, ExceptionTable, ExceptionType, MsfTime,
-    ParsedSSMD, RleSectorMap, SSMDFormatData, SSMDIndices, SSMDSectionLengths,
-    SSMDTocEntry, SectorMap, SectorMapResult, SectorType, SubHeaderEntry,
-    SubheaderRegistry, SubheaderTable, Track, TrackIndex, TrackSession,
-    TrackType,
+    ExceptionRegistry, ExceptionTable, MsfTime, ParsedSSMD, RleSectorMap,
+    SSMDFormatData, SSMDIndices, SSMDSectionLengths, SSMDTocEntry, SectorMap,
+    SectorMapResult, SectorType, SubHeaderEntry, SubheaderRegistry,
+    SubheaderTable, Track, TrackIndex, TrackSession, TrackType,
 };
 
 mod mapper;

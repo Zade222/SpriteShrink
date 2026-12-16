@@ -337,12 +337,6 @@ fn keeps_layout(
     })
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct ExceptionInfo {
-    pub exception_type: ExceptionType,
-    pub data_offset: u32,
-}
-
 pub struct ExceptionRegistry {
     map: DashMap<Vec<u8>, u32>,
     next_id: AtomicU32,
@@ -437,14 +431,6 @@ impl Default for ExceptionRegistry {
     fn default() -> Self {
         Self { map: DashMap::new(), next_id: AtomicU32::new(0) }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ExceptionType {
-    Mode1,
-    Mode2Form1,
-    Mode2Form2,
-    None,
 }
 
 pub struct SubheaderRegistry {
@@ -609,6 +595,7 @@ pub struct RleSectorMap {
 
 pub struct SectorAnalysis {
     pub sector_type: SectorType,
+    /// The bytes to keep for an exception; `None` for every other type.
     pub exception_data: Option<Vec<u8>>,
 }
 

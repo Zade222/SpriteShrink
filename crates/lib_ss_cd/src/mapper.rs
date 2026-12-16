@@ -7,8 +7,8 @@ use crate::{
     lib_error_handling::SpriteShrinkCDError,
     lib_structs::{
         CueFile, CueSheet, DiscFile, DiscIndex, DiscTrack, ExceptionRegistry,
-        ExceptionType, MsfTime, RleSectorMap, SectorMap, SectorMapResult,
-        SectorType, SubHeaderEntry, SubheaderRegistry, Track, TrackType,
+        MsfTime, RleSectorMap, SectorMap, SectorMapResult, SectorType,
+        SubHeaderEntry, SubheaderRegistry, Track, TrackType,
     },
 };
 
@@ -142,23 +142,8 @@ pub fn analyze_and_map_disc(
             }
 
             if let Some(data) = analysis_result.exception_data {
-                let excep_type = match analysis_result.sector_type {
-                    SectorType::Mode1Exception
-                    | SectorType::PregapMode1Exception => ExceptionType::Mode1,
-                    SectorType::Mode2Form1Exception
-                    | SectorType::PregapMode2Exception => {
-                        ExceptionType::Mode2Form1
-                    }
-                    SectorType::Mode2Form2Exception => {
-                        ExceptionType::Mode2Form2
-                    }
-                    _ => ExceptionType::None,
-                };
-
-                if excep_type != ExceptionType::None {
-                    let id = exception_registry.get_or_register(data);
-                    excep_index.push((i, id));
-                }
+                let id = exception_registry.get_or_register(data);
+                excep_index.push((i, id));
             }
         }
     }

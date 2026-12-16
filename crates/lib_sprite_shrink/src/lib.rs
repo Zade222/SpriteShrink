@@ -28,10 +28,9 @@ pub use lib_error_handling::{IsCancelled, SpriteShrinkError};
 mod lib_structs;
 pub use lib_structs::{
     ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, SSMC_UID,
-    ChunkHashState, ChunkHasher, ChunkLocation, ChunkMap, ChunkSet,
-    CompressionResult, FileHeader, FileManifestParent, FileRegion, HashType,
-    ParsedSSMC, Progress, SSAChunkMeta, SSMCFormatData, SSMCTocEntry,
-    SeekMetadata,
+    ChunkHashState, ChunkHasher, ChunkLocation, ChunkMap, CompressionResult,
+    FileHeader, FileManifestParent, FileRegion, HashType, ParsedSSMC, Progress,
+    SSAChunkMeta, SSMCFormatData, SSMCTocEntry, SeekMetadata,
 };
 
 mod parsing;
