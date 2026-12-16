@@ -7,7 +7,7 @@
 //! compression and extraction operations.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     hash::{BuildHasher, Hasher},
     mem,
 };
@@ -92,11 +92,7 @@ impl TryFrom<u8> for HashType {
 /// A map keyed by chunk hash, using [`ChunkHasher`].
 pub type ChunkMap<K, V> = HashMap<K, V, ChunkHasher>;
 
-/// A set of chunk hashes, using [`ChunkHasher`].
-pub type ChunkSet<K> = HashSet<K, ChunkHasher>;
-
-/// The hasher for maps and sets keyed by chunk hash ([`ChunkMap`],
-/// [`ChunkSet`]).
+/// The hasher for maps keyed by chunk hash, such as [`ChunkMap`].
 ///
 /// Chunk hashes are already xxh3 output, so the standard library's `SipHash`
 /// does far more work than they need. This uses foldhash, which mixes a
