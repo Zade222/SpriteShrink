@@ -9,7 +9,6 @@
 use std::{
     collections::HashSet,
     error::Error,
-    fmt::Display,
     io::{self, BufReader, Read},
     num::NonZeroUsize,
     sync::{
@@ -786,7 +785,7 @@ where
 
 impl<H, R, C, E> ChunkedFiles<H, R, C>
 where
-    H: Hashable + Display + Ord + Encode,
+    H: Hashable + Ord + Encode,
     R: Fn(usize, u64, &mut [u8]) -> Result<(), E> + Send + Sync + 'static,
     C: Fn() -> bool + Send + Sync + 'static,
     E: Error + IsCancelled + Send + Sync + 'static,

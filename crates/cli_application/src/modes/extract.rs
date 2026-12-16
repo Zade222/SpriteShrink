@@ -11,14 +11,12 @@ use std::{
     collections::HashMap,
     fmt::Display,
     fs::{create_dir_all, symlink_metadata},
-    hash::Hash,
     io::Write,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
 use bitcode::Decode;
-use serde::{Deserialize, Serialize};
 use tracing::{debug, info};
 use sprite_shrink::{
     SSMC_UID, CheckedManifest, ChunkLocation, FileHeader, FileManifestParent,
@@ -368,14 +366,7 @@ fn dispatch_extraction<H>(
     running: &AtomicBool,
 ) -> Result<(), CliError>
 where
-    H: Hashable
-        + Display
-        + Eq
-        + Hash
-        + Ord
-        + Serialize
-        + for<'de> Deserialize<'de>
-        + for<'de> Decode<'de>,
+    H: Hashable + Display + for<'de> Decode<'de>,
 {
     match header.format_id {
         SSMC_UID => {
@@ -454,7 +445,7 @@ pub(super) fn decode_ssmc_file<H>(
     mut write: impl FnMut(&[u8]) -> Result<(), CliError>,
 ) -> Result<(), CliError>
 where
-    H: Hashable + Display + Eq + Hash,
+    H: Hashable + Display,
 {
     /*The library passes on a callback's error as its message only. Keep
     the error itself, so the user sees it as it was raised (an I/O error
@@ -524,9 +515,7 @@ where
 ///
 /// # Type Parameters
 ///
-/// * `H`: A type parameter that must implement `Hashable`, `Ord`, `Display`,
-///   `Serialize`, `Deserialize<'de>`, `Eq`, and `Hash`. This generic parameter
-///   represents the hash type used within the archive (e.g., `u64` or `u128`).
+/// * `H`: The hash type used within the archive (`u64` or `u128`).
 ///
 /// # Arguments
 ///
@@ -579,14 +568,7 @@ fn extract_ssmc_data<H>(
     running: &AtomicBool,
 ) -> Result<(), CliError>
 where
-    H: Hashable
-        + Display
-        + Eq
-        + Hash
-        + Ord
-        + Serialize
-        + for<'de> Deserialize<'de>
-        + for<'de> Decode<'de>,
+    H: Hashable + Display,
 {
     let ParsedSSMC { toc, manifests: file_manifest, .. } = prefix;
 
@@ -688,14 +670,7 @@ fn extract_ssmd_data<H>(
     running: &AtomicBool,
 ) -> Result<(), CliError>
 where
-    H: Hashable
-        + Display
-        + Eq
-        + Hash
-        + Ord
-        + Serialize
-        + for<'de> Deserialize<'de>
-        + for<'de> Decode<'de>,
+    H: Hashable + Display,
 {
     let ParsedSSMD {
         toc,

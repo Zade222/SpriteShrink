@@ -7,7 +7,6 @@
 
 use std::{
     collections::HashMap,
-    fmt::{Debug, Display},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -70,7 +69,7 @@ pub(super) fn compress_optical_mode<H>(
     running: Arc<AtomicBool>,
 ) -> Result<(), CliError>
 where
-    H: Hashable + Debug + Display + Encode + Ord,
+    H: Hashable + Encode + Ord,
 {
     debug!("Running optical bin/cue compression mode.");
 

@@ -5,10 +5,9 @@
 //! this covers the code that produces real archives, without touching the
 //! filesystem.
 
-use std::{fmt::Display, sync::Arc};
+use std::sync::Arc;
 
 use bitcode::{Decode, Encode};
-use serde::Deserialize;
 use sprite_shrink::{
     HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_CHUNK_LEN, ChunkOptions,
     ChunkStorage, CompressOptions, DictionaryTraining, FileHeader, Hashable,
@@ -28,25 +27,9 @@ const WORKER_COUNT: usize = 2;
 
 /// The bounds every hash type in these tests meets: what chunking,
 /// serializing, compressing and parsing each require.
-trait TestHash:
-    Hashable
-    + Display
-    + Ord
-    + Encode
-    + for<'de> Decode<'de>
-    + for<'de> Deserialize<'de>
-{
-}
+trait TestHash: Hashable + Ord + Encode + for<'de> Decode<'de> {}
 
-impl<H> TestHash for H where
-    H: Hashable
-        + Display
-        + Ord
-        + Encode
-        + for<'de> Decode<'de>
-        + for<'de> Deserialize<'de>
-{
-}
+impl<H> TestHash for H where H: Hashable + Ord + Encode + for<'de> Decode<'de> {}
 
 /// A file to archive: its name and contents.
 #[derive(Clone, Debug)]

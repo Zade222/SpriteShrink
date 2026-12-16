@@ -6,7 +6,6 @@
 use std::{
     ffi::c_void,
     fmt::Debug,
-    hash::Hash,
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -188,8 +187,7 @@ pub(crate) fn dictionary_capacity(
 
 pub trait Hashable:
     //Specifies what capabilities H must have.
-    Copy + Clone + Debug + Eq + std::hash::Hash + serde::Serialize + Send + Sync +
-        'static
+    Copy + Clone + Debug + Eq + std::hash::Hash + Send + Sync + 'static
 {
     /// Create a new hash from a byte slice using the library's seed.
     fn from_bytes_with_seed(bytes: &[u8]) -> Self;
@@ -587,7 +585,7 @@ impl<H> SizeEstimator<H> {
 
 impl<H> SizeEstimator<H>
 where
-    H: Copy + Debug + Eq + Encode + Hash + Send + Sync + 'static,
+    H: Copy + Encode,
 {
     /// Estimates the compressed size of the chunks, in their order, with a
     /// dictionary of up to `dictionary_size` bytes.
@@ -695,7 +693,7 @@ fn test_compression<E, F, H>(
 where
     E: std::error::Error + IsCancelled + Send + Sync + 'static,
     F: Fn(&[H]) -> Result<Vec<Vec<u8>>, E> + Send + Sync + 'static,
-    H: Copy + Debug + Eq + Encode + Hash + Send + Sync + 'static,
+    H: Copy + Encode,
 {
     //No samples: the size is under MIN_DICTIONARY_SIZE, or there's no data.
     let dictionary = if samples.is_empty() {

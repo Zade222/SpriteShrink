@@ -13,7 +13,6 @@
 
 use std::{
     ffi::{CStr, CString, c_char, c_void},
-    fmt::Display,
     marker::PhantomData,
     ptr,
     sync::{
@@ -1408,7 +1407,7 @@ impl<'a> Compressor<'a> {
 /// settings the compressor tests use.
 fn rust_disc_archive<H>(host: &Host, hash_type: u8) -> Vec<u8>
 where
-    H: Hashable + Ord + Display + Encode,
+    H: Hashable + Ord + Encode,
 {
     let files: Arc<Vec<Vec<Vec<u8>>>> =
         Arc::new(host.discs.iter().map(|disc| disc.files.clone()).collect());

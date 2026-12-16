@@ -7,7 +7,6 @@
 //! and supported version, to ensure file integrity and compatibility.
 
 use bitcode::{Decode, decode};
-use serde::Deserialize;
 use thiserror::Error;
 
 use crate::{
@@ -282,7 +281,7 @@ fn parse_ssmc_manifests<H>(
     manifest_data: &[u8],
 ) -> Result<Vec<FileManifestParent<H>>, SpriteShrinkError>
 where
-    for<'de> H: serde::Deserialize<'de> + Decode<'de>,
+    for<'de> H: Decode<'de>,
 {
     let file_manifest = decode(manifest_data)
         .map_err(|e| ParsingError::ManifestDecodeError(e.to_string()))?;
@@ -305,7 +304,7 @@ pub(crate) fn parse_ssmc_chunk_index<H>(
     chunk_index_data: &[u8],
 ) -> Result<ChunkMap<H, ChunkLocation>, SpriteShrinkError>
 where
-    for<'de> H: Eq + std::hash::Hash + Deserialize<'de> + Decode<'de>,
+    for<'de> H: Eq + std::hash::Hash + Decode<'de>,
 {
     let bin_chunk_index: Vec<(H, ChunkLocation)> = decode(chunk_index_data)
         .map_err(|e| ParsingError::IndexDecodeError(e.to_string()))?;
@@ -467,7 +466,7 @@ pub fn parse_ssmc_prefix<H>(
     prefix: &[u8],
 ) -> Result<ParsedSSMC<H>, SpriteShrinkError>
 where
-    for<'de> H: Eq + std::hash::Hash + Deserialize<'de> + Decode<'de>,
+    for<'de> H: Eq + std::hash::Hash + Decode<'de>,
 {
     /*Every section read below must also be listed in
     SSMCFormatData::metadata_end, or readers load too little to open the archive.*/

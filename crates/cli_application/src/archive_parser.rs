@@ -8,7 +8,6 @@
 use std::{hash::Hash, path::Path};
 
 use bitcode::Decode;
-use serde::Deserialize;
 use sprite_shrink::{
     FileHeader, ParsedSSMC, SSMCFormatData, parse_file_header,
     parse_ssmc_format_data, parse_ssmc_prefix,
@@ -106,7 +105,7 @@ pub fn get_ssmc_prefix<H>(
     header: &FileHeader,
 ) -> Result<ParsedSSMC<H>, CliError>
 where
-    for<'de> H: Eq + Hash + Deserialize<'de> + Decode<'de>,
+    for<'de> H: Eq + Hash + Decode<'de>,
 {
     let end = ssmc_metadata_end(file_path, header)?;
     let prefix = read_archive_prefix(file_path, end)?;

@@ -150,7 +150,7 @@ fn build_ssmc_prefix_header_describes_the_archive() {
 fn assert_sections_at_recorded_offsets<H>(hashes: [H; 3], hash_type: u8)
 where
     H: Copy + Encode + Eq + std::hash::Hash + std::fmt::Debug,
-    for<'de> H: serde::Deserialize<'de> + bitcode::Decode<'de>,
+    for<'de> H: bitcode::Decode<'de>,
 {
     let toc = sample_toc();
     let manifests = sample_manifests(hashes);
@@ -315,7 +315,7 @@ fn assert_parse_error(prefix: &[u8], context: &str) {
 fn assert_parse_round_trips<H>(hashes: [H; 3], hash_type: u8)
 where
     H: Copy + Encode + Eq + std::hash::Hash + std::fmt::Debug,
-    for<'de> H: serde::Deserialize<'de> + bitcode::Decode<'de>,
+    for<'de> H: bitcode::Decode<'de>,
 {
     let toc = sample_toc();
     let manifests = sample_manifests(hashes);

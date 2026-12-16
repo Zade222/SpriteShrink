@@ -8,7 +8,6 @@
 
 use std::{
     collections::HashSet,
-    fmt::{Debug, Display},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -19,7 +18,6 @@ use std::{
 };
 
 use bitcode::Encode;
-use serde::Serialize;
 use sprite_shrink::{
     ChunkOptions, ChunkStorage, CompressOptions, DictionaryTraining, HashType,
     Hashable, InputFile, SpriteShrinkError, chunk_files,
@@ -75,13 +73,7 @@ pub fn default_compression<H>(
     running: Arc<AtomicBool>,
 ) -> Result<(), CliError>
 where
-    H: Hashable
-        + Debug
-        + Display
-        + Encode
-        + Ord
-        + Serialize
-        + for<'de> serde::Deserialize<'de>,
+    H: Hashable + Encode + Ord,
 {
     debug!("Running default compression mode.");
 
