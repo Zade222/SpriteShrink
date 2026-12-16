@@ -9,7 +9,7 @@
 use std::mem::offset_of;
 
 use sprite_shrink_cd::{
-    SSMD_UID, SSMDFormatData, SSMDSectionLengths, decode_ssmd_format_data,
+    SSMD_UID, SSMDFormatData, SSMDSectionLengths, parse_ssmd_format_data,
 };
 
 /// Format data from `sample_format_data()`, as the little-endian `u64`
@@ -102,8 +102,8 @@ fn ssmd_format_data_serializes_to_golden_bytes() {
 }
 
 #[test]
-fn decode_ssmd_format_data_reads_golden_bytes() {
-    let format_data = decode_ssmd_format_data(&golden_bytes()).unwrap();
+fn parse_ssmd_format_data_reads_golden_bytes() {
+    let format_data = parse_ssmd_format_data(&golden_bytes()).unwrap();
 
     assert_eq!(format_data, sample_format_data());
 }

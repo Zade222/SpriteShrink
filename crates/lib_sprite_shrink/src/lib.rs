@@ -37,9 +37,8 @@ pub use lib_structs::{
 mod parsing;
 pub use parsing::{
     MAGIC_NUMBER, OLDEST_SUPPORTED_VERSION, SS_SEED, SUPPORTED_VERSION,
-    CheckedManifest, check_entry_name, parse_file_chunk_index,
-    parse_file_header, parse_file_metadata, parse_file_toc, parse_format_data,
-    parse_ssmc_prefix,
+    CheckedManifest, check_entry_name, parse_file_header,
+    parse_ssmc_format_data, parse_ssmc_prefix, parse_ssmc_toc,
 };
 
 mod processing;

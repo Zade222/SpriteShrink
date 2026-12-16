@@ -14,7 +14,7 @@ use sprite_shrink::{
 
 use crate::{
     cue_gen::{generate_cue_string, generate_split_cue_string},
-    decode::{decode_ssmd_format_data, parse_ssmd_prefix},
+    decode::{parse_ssmd_format_data, parse_ssmd_prefix},
     ffi::status::FfiError,
     lib_structs::{SSMD_UID, DiscManifest, ParsedSSMD, SSMDFormatData},
 };
@@ -439,7 +439,7 @@ fn read_prefix(
     if header.format_id != SSMD_UID {
         return Err(SsStatus::InvalidArchive);
     }
-    let format_data = decode_ssmd_format_data(&read(
+    let format_data = parse_ssmd_format_data(&read(
         header.format_data_offset.into(),
         SSMDFormatData::SIZE,
     )?)?;

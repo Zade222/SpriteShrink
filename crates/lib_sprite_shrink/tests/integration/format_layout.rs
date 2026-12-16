@@ -10,7 +10,7 @@ use std::mem::offset_of;
 use sprite_shrink::{
     ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAGIC_NUMBER,
     SS_SEED, SSMC_UID, SUPPORTED_VERSION, FileHeader, FileRegion, HashType,
-    SSMCFormatData, parse_file_header, parse_format_data,
+    SSMCFormatData, parse_file_header, parse_ssmc_format_data,
 };
 
 /// Header from `build_file_header(3, 98, 1, SSMC_UID, 40)`, written out by
@@ -175,7 +175,7 @@ fn ssmc_format_data_round_trips_through_bytes() {
         .collect();
     assert_eq!(format_data.to_le_bytes().as_slice(), expected.as_slice());
 
-    let parsed = parse_format_data(&format_data.to_le_bytes()).unwrap();
+    let parsed = parse_ssmc_format_data(&format_data.to_le_bytes()).unwrap();
 
     assert_eq!(parsed, format_data);
 }

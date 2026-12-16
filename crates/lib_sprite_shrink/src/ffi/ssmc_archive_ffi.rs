@@ -13,7 +13,7 @@ use crate::{
         ParsedSSMC, SSMCFormatData,
     },
     parsing::{
-        CheckedManifest, parse_file_header, parse_format_data,
+        CheckedManifest, parse_file_header, parse_ssmc_format_data,
         parse_ssmc_prefix,
     },
 };
@@ -401,7 +401,7 @@ fn read_prefix(
     if header.format_id != SSMC_UID {
         return Err(SsStatus::InvalidArchive);
     }
-    let format_data: SSMCFormatData = parse_format_data(&read(
+    let format_data: SSMCFormatData = parse_ssmc_format_data(&read(
         header.format_data_offset.into(),
         SSMCFormatData::SIZE,
     )?)?;

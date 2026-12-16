@@ -6,14 +6,13 @@
 //! whose sections don't match them is unreadable even if every section is
 //! encoded correctly.
 
-use bitcode::{Encode, encode};
+use bitcode::{Encode, decode, encode};
 use sprite_shrink::{
     ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_CHUNK_LEN,
     SSMC_UID, CheckedManifest, ChunkLocation, CompressionResult, FileHeader,
     FileManifestParent, SSAChunkMeta, SSMCFormatData, SSMCTocEntry,
-    SpriteShrinkError, build_ssmc_prefix, parse_file_chunk_index,
-    parse_file_header, parse_file_metadata, parse_file_toc, parse_format_data,
-    parse_ssmc_prefix,
+    SpriteShrinkError, build_ssmc_prefix, parse_file_header,
+    parse_ssmc_format_data, parse_ssmc_prefix, parse_ssmc_toc,
 };
 use sprite_shrink_test_support::{UNSAFE_NAMES, stand_in_for, with_name};
 
@@ -92,7 +91,8 @@ fn empty_comp() -> CompressionResult {
 fn read_layout(prefix: &[u8]) -> (FileHeader, SSMCFormatData) {
     let header = parse_file_header(&prefix[..36]).unwrap();
     let start = header.format_data_offset as usize;
-    let format_data = parse_format_data(&prefix[start..start + 56]).unwrap();
+    let format_data =
+        parse_ssmc_format_data(&prefix[start..start + 56]).unwrap();
     (header, format_data)
 }
 
@@ -165,12 +165,12 @@ where
         header.enc_toc_length.into(),
     );
     assert_eq!(toc_bytes, encode(&toc));
-    assert_eq!(parse_file_toc(toc_bytes).unwrap(), toc);
+    assert_eq!(parse_ssmc_toc(toc_bytes).unwrap(), toc);
 
     let region = format_data.enc_manifest;
     let manifest_bytes = section(&prefix, region.offset, region.length);
     assert_eq!(manifest_bytes, encode(&manifests));
-    let parsed = parse_file_metadata::<H>(manifest_bytes).unwrap();
+    let parsed: Vec<FileManifestParent<H>> = decode(manifest_bytes).unwrap();
     assert_eq!(parsed.len(), manifests.len());
     assert_eq!(parsed[1].chunk_metadata[1].hash, hashes[2]);
 
@@ -180,9 +180,10 @@ where
     let region = format_data.enc_chunk_index;
     let index_bytes = section(&prefix, region.offset, region.length);
     assert_eq!(index_bytes, comp.enc_chunk_index);
-    let index = parse_file_chunk_index::<H>(index_bytes).unwrap();
+    let index: Vec<(H, ChunkLocation)> = decode(index_bytes).unwrap();
     assert_eq!(index.len(), 3);
-    assert_eq!(index[&hashes[2]].offset, 940);
+    assert_eq!(index[2].0, hashes[2]);
+    assert_eq!(index[2].1.offset, 940);
 }
 
 #[test]

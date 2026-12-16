@@ -13,7 +13,8 @@ use sprite_shrink::{
     HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_CHUNK_LEN, ChunkOptions,
     ChunkStorage, CompressOptions, DictionaryTraining, FileHeader, Hashable,
     InputFile, ParsedSSMC, SSMCFormatData, SpriteShrinkError, chunk_files,
-    decompress_chunk, parse_file_header, parse_format_data, parse_ssmc_prefix,
+    decompress_chunk, parse_file_header, parse_ssmc_format_data,
+    parse_ssmc_prefix,
 };
 use proptest::{prelude::*, sample::Index};
 use sprite_shrink_test_support::{XorShift, assert_bytes_eq, tiled_bytes};
@@ -130,7 +131,7 @@ impl<H: TestHash> Reader<H> {
 
         let format_start = usize::try_from(header.format_data_offset).unwrap();
         let format_len = usize::try_from(SSMCFormatData::SIZE).unwrap();
-        let format_data = parse_format_data(
+        let format_data = parse_ssmc_format_data(
             &archive[format_start..format_start + format_len],
         )
         .unwrap();
