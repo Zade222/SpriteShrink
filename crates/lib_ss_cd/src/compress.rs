@@ -1613,7 +1613,7 @@ where
 
 impl<H, R, C, E> ChunkedDiscs<H, R, C>
 where
-    H: Hashable + std::fmt::Display + Ord + Encode,
+    H: Hashable + Ord + Encode,
     R: Fn(usize, usize, u64, &mut [u8]) -> Result<(), E>
         + Send
         + Sync

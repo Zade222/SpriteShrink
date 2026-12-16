@@ -3,7 +3,6 @@
 
 use std::{
     ffi::{CStr, CString, c_void},
-    fmt::Display,
     hash::Hash,
     marker::PhantomData,
     mem::offset_of,
@@ -491,7 +490,7 @@ fn rust_compressed_archive<H>(
     hash_type: u8,
 ) -> Vec<u8>
 where
-    H: Hashable + Ord + Display + Encode,
+    H: Hashable + Ord + Encode,
 {
     let data: Arc<Vec<Vec<u8>>> =
         Arc::new(files.iter().map(|(_, data)| data.clone()).collect());

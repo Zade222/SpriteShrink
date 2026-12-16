@@ -9,8 +9,7 @@
 use std::{
     borrow::Cow,
     collections::VecDeque,
-    fmt::{Debug, Display},
-    hash::Hash,
+    fmt::Debug,
     io::{self, Read},
     marker::PhantomData,
     thread,
@@ -18,7 +17,6 @@ use std::{
 
 use bitcode::{Encode, encode};
 use thiserror::Error;
-use serde::Serialize;
 
 use crate::{
     IsCancelled, SpriteShrinkError,
@@ -978,18 +976,8 @@ where
 
 impl<'a, E, H, R, W> ArchiveBuilder<'a, E, H, R, W>
 where
-    E: std::error::Error + IsCancelled + Send + Sync + 'static,
-    H: Copy
-        + Debug
-        + Encode
-        + Eq
-        + Hash
-        + Serialize
-        + Send
-        + Sync
-        + 'static
-        + Display
-        + Ord,
+    E: std::error::Error + IsCancelled,
+    H: Copy + Encode,
     R: Fn(&[H]) -> Result<Vec<Vec<u8>>, E>,
     W: FnMut(&[u8]) -> Result<(), E>,
 {

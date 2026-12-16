@@ -6,14 +6,12 @@
 
 use std::{
     fmt::Display,
-    hash::Hash,
     io::{self, BufWriter},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
 
 use bitcode::Decode;
-use serde::{Deserialize, Serialize};
 use tracing::debug;
 use sprite_shrink::{
     SSMC_UID, FileHeader, HashType, Hashable, IsCancelled, ParsedSSMC,
@@ -85,14 +83,7 @@ fn dispatch_verify<H>(
     running: &AtomicBool,
 ) -> Result<(usize, u64), CliError>
 where
-    H: Hashable
-        + Display
-        + Eq
-        + Hash
-        + Ord
-        + Serialize
-        + for<'de> Deserialize<'de>
-        + for<'de> Decode<'de>,
+    H: Hashable + Display + for<'de> Decode<'de>,
 {
     match header.format_id {
         SSMC_UID => {
@@ -125,7 +116,7 @@ fn verify_ssmc<H>(
     running: &AtomicBool,
 ) -> Result<(usize, u64), CliError>
 where
-    H: Hashable + Display + Eq + Hash,
+    H: Hashable + Display,
 {
     let count = prefix.toc.len();
     let mut total = 0_u64;
@@ -177,7 +168,7 @@ fn verify_ssmd<H>(
     running: &AtomicBool,
 ) -> Result<(usize, u64), CliError>
 where
-    H: Hashable + Display + Eq + Hash,
+    H: Hashable + Display,
 {
     let count = prefix.toc.len();
     let mut total = 0_u64;
