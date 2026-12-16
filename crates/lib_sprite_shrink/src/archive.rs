@@ -92,6 +92,7 @@ pub enum ArchiveError {
     Cancelled,
 }
 
+#[must_use = "an `ArchiveBuilder` does nothing until `build` is called"]
 pub struct ArchiveBuilder<'a, E, H, R, W>
 where
     H: Clone,
@@ -1006,14 +1007,12 @@ where
     /// * `write_comp_data`: Receives each compressed chunk, in
     ///   `sorted_hashes` order.
     pub fn new(
-        //ser_file_manifest: Vec<FileManifestParent<H>>,
         sorted_hashes: impl Into<Cow<'a, [H]>>,
         total_size: u64,
         get_chunk_data: R,
         write_comp_data: W,
     ) -> Self {
         Self {
-            //ser_file_manifest,
             sorted_hashes: sorted_hashes.into(),
             total_size,
             get_chunk_data,
@@ -1028,21 +1027,10 @@ where
         }
     }
 
-    //The following 5 functions set optional parameters.
-    /*
-    /// Sets the numerical compression code.
-    ///
-    /// The default value is `98` for zstd.
-
-    pub fn compression_algorithm(&mut self, algorithm: u16) -> &mut Self {
-        self.compression_algorithm = algorithm;
-        self
-    }*/
-
     /// Sets the compression level.
     ///
     /// The default value is `19` for zstd.
-    pub fn compression_level(&mut self, level: i32) -> &mut Self {
+    pub fn compression_level(mut self, level: i32) -> Self {
         self.compression_level = level;
         self
     }
@@ -1054,7 +1042,7 @@ where
     /// archive is built without a dictionary and no samples are read.
     ///
     /// The default value is `16384` (16 KiB).
-    pub fn dictionary_size(&mut self, size: u64) -> &mut Self {
+    pub fn dictionary_size(mut self, size: u64) -> Self {
         self.dictionary_size = size;
         self
     }
@@ -1062,7 +1050,7 @@ where
     /// Sets the number of threads that compress chunks.
     ///
     /// The default value is `0`, which uses the available parallelism.
-    pub fn worker_threads(&mut self, threads: usize) -> &mut Self {
+    pub fn worker_threads(mut self, threads: usize) -> Self {
         self.worker_threads = threads;
         self
     }
@@ -1071,17 +1059,13 @@ where
     /// with which zstd trainer.
     ///
     /// The default is [`DictionaryTraining::Fast`].
-    pub fn dictionary_training(
-        &mut self,
-        training: DictionaryTraining,
-    ) -> &mut Self {
+    pub fn dictionary_training(mut self, training: DictionaryTraining) -> Self {
         self.dictionary_training = training;
         self
     }
 
     /// Sets a callback function for progress reporting.
-    #[must_use]
-    pub fn with_progress<F>(mut self, callback: F) -> Self
+    pub fn progress<F>(mut self, callback: F) -> Self
     where
         F: Fn(Progress) + Sync + Send + 'static,
     {
@@ -2562,26 +2546,23 @@ mod tests {
         // The progress callback must be 'static, so it can't borrow.
         let progress = Arc::new(Mutex::new(Vec::new()));
 
-        let mut builder = {
-            let progress = Arc::clone(&progress);
-            ArchiveBuilder::new(
-                hashes,
-                total_size,
-                read,
-                |data: &[u8]| -> Result<(), SpriteShrinkError> {
-                    writes.push(data.to_vec());
-                    Ok(())
-                },
-            )
-            .with_progress(move |report| {
-                progress.lock().unwrap().push(format!("{report:?}"));
-            })
-        };
-        builder
-            .compression_level(19)
-            .worker_threads(4)
-            .dictionary_training(training);
-        let result = builder.build();
+        let reports = Arc::clone(&progress);
+        let result = ArchiveBuilder::new(
+            hashes,
+            total_size,
+            read,
+            |data: &[u8]| -> Result<(), SpriteShrinkError> {
+                writes.push(data.to_vec());
+                Ok(())
+            },
+        )
+        .compression_level(19)
+        .worker_threads(4)
+        .dictionary_training(training)
+        .progress(move |report| {
+            reports.lock().unwrap().push(format!("{report:?}"));
+        })
+        .build();
 
         let progress = std::mem::take(&mut *progress.lock().unwrap());
         Built { result, writes, progress }
@@ -2669,7 +2650,7 @@ mod tests {
             }
         };
         let mut writes = Vec::new();
-        let mut builder = ArchiveBuilder::new(
+        let result = ArchiveBuilder::new(
             &hashes,
             total_size,
             read,
@@ -2677,10 +2658,11 @@ mod tests {
                 writes.push(data.to_vec());
                 Ok(())
             },
-        );
-        builder.dictionary_size(0).worker_threads(4);
-        let built =
-            Built { result: builder.build(), writes, progress: Vec::new() };
+        )
+        .dictionary_size(0)
+        .worker_threads(4)
+        .build();
+        let built = Built { result, writes, progress: Vec::new() };
 
         assert_round_trips(&built, &chunks);
         assert_eq!(built.result.unwrap().dictionary_size, 0);

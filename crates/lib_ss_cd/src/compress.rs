@@ -1879,7 +1879,6 @@ where
         let data_size = estimator.total_data_size();
         /*Frees the trials' sample before compressing.*/
         let data_order = estimator.into_hashes();
-        let progress = Arc::new(progress);
         /*The compressors take one error type for reading and writing.*/
         let mut write_out = |bytes: &[u8]| {
             write(bytes).map_err(|error| {
@@ -1930,20 +1929,17 @@ where
         let fetch = Self::compressor_fetcher(shared, Kind::Data, &kept);
         /*The hash list is moved in, so the builder frees it when the build
         finishes.*/
-        let mut builder =
-            ArchiveBuilder::new(data_order, data_size, fetch, &mut write_out);
-        builder
-            .compression_level(options.compression_level)
-            .dictionary_size(options.dictionary_size)
-            .dictionary_training(options.dictionary_training)
-            .worker_threads(options.worker_threads);
-        let data_progress = Arc::clone(&progress);
-        let comp = builder
-            .with_progress(move |report| {
-                data_progress(SsmdProgress::Data(report));
-            })
-            .build()
-            .map_err(|error| StoreError::restore(kept, error.into()))?;
+        let comp =
+            ArchiveBuilder::new(data_order, data_size, fetch, &mut write_out)
+                .compression_level(options.compression_level)
+                .dictionary_size(options.dictionary_size)
+                .dictionary_training(options.dictionary_training)
+                .worker_threads(options.worker_threads)
+                .progress(move |report| {
+                    progress(SsmdProgress::Data(report));
+                })
+                .build()
+                .map_err(|error| StoreError::restore(kept, error.into()))?;
 
         for entry in &mut toc {
             entry.filename.push_str(".bin");
