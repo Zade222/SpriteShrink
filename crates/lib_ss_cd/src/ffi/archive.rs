@@ -20,7 +20,8 @@ use crate::{
 };
 
 /// Reads `length` bytes of the archive, starting `offset` bytes from its
-/// start, into `buffer`.
+/// start, into `buffer`. One call can cover several chunks stored close
+/// together, and the bytes between them.
 ///
 /// It must fill all `length` bytes and return `SS_CALLBACK_STATUS_OK`,
 /// or return another value to fail the operation:
