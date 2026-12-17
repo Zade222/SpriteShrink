@@ -25,9 +25,9 @@ use crate::{
     },
     manifest_check::{ManifestError, check_manifest},
     util::{
-        AUDIO_READ_AHEAD, AUDIO_RUN_ITEMS, DATA_READ_AHEAD, DATA_RUN_ITEMS,
-        OrderedPool, OrderedStream, read_by_hash, spawn_data_fetcher,
-        spawn_ordered_decoders, spawn_ordered_pool,
+        AUDIO_STREAM, DATA_STREAM, OrderedPool, OrderedStream, StoredItem,
+        UtilError, read_run, spawn_data_fetcher, spawn_ordered_decoders,
+        spawn_ordered_pool,
     },
 };
 
@@ -1098,14 +1098,61 @@ fn join_workers(
     Ok(())
 }
 
+/// The disc's data chunks, in the order it uses them.
+///
+/// # Errors
+///
+/// Returns `UtilError::MissingHash` if the archive doesn't hold one.
+fn data_items<H: Hashable + Display>(
+    manifest: &DiscManifest<H>,
+    indices: &SSMDIndices<H>,
+) -> Result<Vec<StoredItem>, UtilError> {
+    manifest
+        .data_stream_layout
+        .iter()
+        .map(|data| {
+            StoredItem::new(
+                &indices.chunk_index,
+                &data.hash,
+                data.uncomp_len as usize,
+            )
+        })
+        .collect()
+}
+
+/// The disc's audio blocks, in the order it uses them.
+///
+/// # Errors
+///
+/// Returns `UtilError::MissingHash` if the archive doesn't hold one.
+fn audio_items<H: Hashable + Display>(
+    manifest: &DiscManifest<H>,
+    indices: &SSMDIndices<H>,
+) -> Result<Vec<StoredItem>, UtilError> {
+    manifest
+        .audio_block_map
+        .iter()
+        .map(|block| {
+            StoredItem::new(
+                &indices.audio_block_index,
+                &block.content_hash,
+                audio_block_len(block.sector_count),
+            )
+        })
+        .collect()
+}
+
 /// Rebuilds the disc `manifest` describes from the archive and writes its
 /// raw image to `writer`, checking it against the manifest's integrity hash.
 ///
 /// `read_stored` returns the `compressed_length` bytes stored at a
-/// location in the archive, such as an entry of `indices`. The host does
-/// the reading, and should check the location against the archive's
-/// length before allocating, since the location comes from the archive.
-/// It's called from several worker threads at once.
+/// location in the archive. A location can be an entry of `indices`, or
+/// cover several entries stored close together and the bytes between them,
+/// which are read in one call. The host does the reading, and should check
+/// the location against the archive's length before allocating, since the
+/// location comes from the archive. It's called from several worker threads
+/// at once. Data chunks are read one call at a time, nearly in the order
+/// they're stored; audio blocks are read in parallel.
 ///
 /// `worker_count` is how many threads to use, or 0 for one per core. The
 /// calling thread rebuilds and writes the sectors; data chunks and audio
@@ -1124,12 +1171,14 @@ fn join_workers(
 /// # Errors
 ///
 /// Returns an error if the manifest fails its checks
-/// (`ReconstructionError::Manifest`), `read_stored` fails or returns the
-/// wrong number of bytes, a chunk or audio block can't be decompressed,
-/// they hold less data than the sectors need, a sector can't be rebuilt,
-/// writing fails, the rebuilt disc doesn't match the integrity hash, or
-/// `is_cancelled` returns `true`. `writer` may hold part of the disc after
-/// an error.
+/// (`ReconstructionError::Manifest`), `indices` doesn't list a chunk or
+/// audio block the disc uses, `read_stored` fails or returns the wrong
+/// number of bytes, a chunk or audio block can't be decompressed, they hold
+/// less data than the sectors need, a sector can't be rebuilt, writing
+/// fails, the rebuilt disc doesn't match the integrity hash, or
+/// `is_cancelled` returns `true`. The first two are found before anything is
+/// read or written; after any other error, `writer` may hold part of the
+/// disc.
 #[expect(
     clippy::too_many_arguments,
     reason = "each archive section is a separate borrow; grouping them is \
@@ -1157,18 +1206,6 @@ where
 {
     check_manifest(manifest).map_err(ReconstructionError::from)?;
 
-    let chunks: Vec<(H, usize)> = manifest
-        .data_stream_layout
-        .iter()
-        .map(|data| (data.hash, data.uncomp_len as usize))
-        .collect();
-
-    let audio_blocks: Vec<(H, usize)> = manifest
-        .audio_block_map
-        .iter()
-        .map(|block| (block.content_hash, audio_block_len(block.sector_count)))
-        .collect();
-
     let tables = SectorTables::new(
         manifest,
         &indices.exception_index,
@@ -1186,6 +1223,10 @@ where
     .saturating_sub(1)
     .max(1);
 
+    let data_items = data_items(manifest, indices)?;
+    let audio_items = audio_items(manifest, indices)?;
+    let read = |run: &[StoredItem]| read_run(run, &read_stored);
+
     let external =
         |e: SpriteShrinkError| SpriteShrinkCDError::External(Box::new(e));
 
@@ -1193,18 +1234,14 @@ where
     dictionary takes longer than decoding a 2 KiB chunk.*/
     let new_decompressor =
         || ChunkDecompressor::new(dictionary).map_err(external);
-    let decode_chunk = |decompressor: &mut ChunkDecompressor,
-                        hash: &H,
-                        len: usize| {
-        let stored = read_by_hash(&indices.chunk_index, hash, &read_stored)?;
-        decompressor.decompress(&stored, len).map_err(external)
-    };
+    let decode_chunk =
+        |decompressor: &mut ChunkDecompressor, stored: &[u8], len: usize| {
+            decompressor.decompress(stored, len).map_err(external)
+        };
 
     let no_state = || Ok(());
-    let decode_block = |_state: &mut (), hash: &H, len: usize| {
-        let stored =
-            read_by_hash(&indices.audio_block_index, hash, &read_stored)?;
-        decompress_flac_block(&stored, len)
+    let decode_block = |_state: &mut (), stored: &[u8], len: usize| {
+        decompress_flac_block(stored, len)
     };
 
     let rebuild = |batch| rebuild_batch(batch);
@@ -1219,21 +1256,21 @@ where
         to send or receive stop before `scope` joins them.*/
         let (mut data_stream, data_workers) = spawn_ordered_decoders(
             scope,
-            chunks,
-            DATA_RUN_ITEMS,
-            DATA_READ_AHEAD,
+            data_items,
+            DATA_STREAM,
             decoders,
             &new_decompressor,
+            &read,
             &decode_chunk,
         );
 
         let (mut audio_stream, audio_workers) = spawn_ordered_decoders(
             scope,
-            audio_blocks,
-            AUDIO_RUN_ITEMS,
-            AUDIO_READ_AHEAD,
+            audio_items,
+            AUDIO_STREAM,
             decoders,
             &no_state,
+            &read,
             &decode_block,
         );
 

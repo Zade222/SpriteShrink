@@ -91,7 +91,9 @@ impl From<SpriteShrinkCDError> for SsStatus {
             SpriteShrinkCDError::Util(e) => match e {
                 UtilError::MissingHash(_)
                 | UtilError::WrongReadLength { .. } => SsStatus::DamagedData,
-                UtilError::WorkerStopped => SsStatus::InternalError,
+                UtilError::MissingStoredBytes | UtilError::WorkerStopped => {
+                    SsStatus::InternalError
+                }
             },
             SpriteShrinkCDError::Compress(e) => e.into(),
             SpriteShrinkCDError::Parse(_) => SsStatus::InvalidCueSheet,

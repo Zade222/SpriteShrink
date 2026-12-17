@@ -578,8 +578,8 @@ fn a_block_shorter_than_its_record_is_not_read_back() {
     }
 }
 
-/// The C layer reports a missing hash as damaged data, as it does for
-/// `write_disc`, so a sector read must give the same error.
+/// The C layer reports a missing hash as damaged data, so a sector read and
+/// `write_disc` must both give that error.
 #[test]
 fn a_hash_missing_from_the_index_is_a_missing_hash() {
     let mut disc = archive(full_disc(), FULL_DISC_CUE);
@@ -595,6 +595,12 @@ fn a_hash_missing_from_the_index_is_a_missing_hash() {
     for e in &errors {
         assert!(e.contains("Hash not found"), "{e}");
     }
+
+    let (cancelled, err) = write_disc_or_hang(disc, io::sink(), || false)
+        .expect("write_disc hung after a hash was missing")
+        .unwrap_err();
+    assert!(!cancelled, "{err}");
+    assert!(err.contains("Hash not found"), "{err}");
 }
 
 /// A sector read stops decoding an audio block at its recorded length.

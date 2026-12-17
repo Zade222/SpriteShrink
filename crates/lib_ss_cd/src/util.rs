@@ -1,6 +1,7 @@
 use std::{
     error::Error as StdError,
     fmt::Display,
+    ops::Range,
     thread,
     thread::{Scope, ScopedJoinHandle},
 };
@@ -20,6 +21,9 @@ pub enum UtilError {
         returned {actual} bytes."
     )]
     WrongReadLength { offset: u64, expected: u32, actual: usize },
+
+    #[error("A chunk's stored bytes are missing from the batch read for it.")]
+    MissingStoredBytes,
 
     #[error("A worker thread stopped before sending its result.")]
     WorkerStopped,
@@ -42,10 +46,22 @@ where
     R: Fn(ChunkLocation) -> Result<Vec<u8>, E>,
     E: StdError + Send + Sync + 'static,
 {
-    let location = index
+    read_stored_at(read_stored, find_location(index, hash)?)
+}
+
+/// Where `index` says the chunk or audio block under `hash` is stored.
+///
+/// # Errors
+///
+/// Returns `UtilError::MissingHash` if `index` doesn't list `hash`.
+fn find_location<H: Hashable + Display>(
+    index: &ChunkMap<H, ChunkLocation>,
+    hash: &H,
+) -> Result<ChunkLocation, UtilError> {
+    index
         .get(hash)
-        .ok_or_else(|| UtilError::MissingHash(hash.to_string()))?;
-    read_stored_at(read_stored, *location)
+        .copied()
+        .ok_or_else(|| UtilError::MissingHash(hash.to_string()))
 }
 
 /// Calls the host's `read_stored` for the bytes at `location` and checks
@@ -77,6 +93,139 @@ where
     Ok(data)
 }
 
+/// A data chunk or audio block for `spawn_ordered_decoders` to read and
+/// decode.
+#[derive(Clone, Copy, Debug)]
+pub struct StoredItem {
+    location: ChunkLocation,
+    decoded_len: usize,
+}
+
+impl StoredItem {
+    /// The item `index` lists under `hash`, which decodes to `decoded_len`
+    /// bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns `UtilError::MissingHash` if `index` doesn't list `hash`.
+    pub fn new<H: Hashable + Display>(
+        index: &ChunkMap<H, ChunkLocation>,
+        hash: &H,
+        decoded_len: usize,
+    ) -> Result<Self, UtilError> {
+        let location = find_location(index, hash)?;
+        Ok(Self { location, decoded_len })
+    }
+
+    /// What the item counts for in a run. A chunk is stored in fewer bytes
+    /// than it decodes to, give or take a frame header, but a damaged index
+    /// can record any length.
+    fn size(&self) -> usize {
+        self.decoded_len.max(self.location.compressed_length as usize)
+    }
+}
+
+/// The most bytes a read that covers several items asks for. A run is
+/// usually stored in far less, but a damaged index can record any length.
+const MERGED_READ_LIMIT: u32 = 1024 * 1024;
+
+/// The widest gap between two items that one read still covers.
+///
+/// A disc that shares most of its chunks with others in the archive skips
+/// the chunks only they use. Many of those gaps are just under 16 KiB, and
+/// slow storage reads through one sooner than it starts another read.
+const MERGED_GAP_LIMIT: u32 = 16 * 1024;
+
+/// The stored bytes of a run's items, as `read_run` read them.
+#[derive(Debug)]
+pub struct StoredRun {
+    reads: Vec<Vec<u8>>,
+    /// For each item, in the run's order: the read that covers it, and its
+    /// bytes there.
+    places: Vec<(usize, Range<usize>)>,
+}
+
+impl StoredRun {
+    /// The stored bytes of the run's item at `position`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `UtilError::MissingStoredBytes` if the run wasn't read with
+    /// that item.
+    fn item(&self, position: usize) -> Result<&[u8], UtilError> {
+        self.places
+            .get(position)
+            .and_then(|(read, range)| self.reads.get(*read)?.get(range.clone()))
+            .ok_or(UtilError::MissingStoredBytes)
+    }
+}
+
+/// Reads the stored bytes of a run's items, in the order they're stored.
+/// Items stored close together are read together, and an item the run
+/// repeats is read once, so a run usually takes one or two reads.
+///
+/// # Errors
+///
+/// Returns an error from [`read_stored_at`].
+pub fn read_run<R, E>(
+    run: &[StoredItem],
+    read_stored: &R,
+) -> Result<StoredRun, SpriteShrinkCDError>
+where
+    R: Fn(ChunkLocation) -> Result<Vec<u8>, E>,
+    E: StdError + Send + Sync + 'static,
+{
+    let mut wanted: Vec<(ChunkLocation, usize)> = run
+        .iter()
+        .enumerate()
+        .map(|(position, item)| (item.location, position))
+        .collect();
+    wanted.sort_unstable_by_key(|(location, _)| {
+        (location.offset, location.compressed_length)
+    });
+
+    let mut locations: Vec<ChunkLocation> = Vec::new();
+    let mut places = vec![(0, 0..0); run.len()];
+    for (location, position) in wanted {
+        let range = locations
+            .last_mut()
+            .and_then(|read| cover(read, location))
+            .unwrap_or_else(|| {
+                locations.push(location);
+                0..location.compressed_length as usize
+            });
+        *places.get_mut(position).ok_or(UtilError::MissingStoredBytes)? =
+            (locations.len() - 1, range);
+    }
+
+    let reads = locations
+        .into_iter()
+        .map(|location| read_stored_at(read_stored, location))
+        .collect::<Result<_, _>>()?;
+    Ok(StoredRun { reads, places })
+}
+
+/// Makes `read` cover `item` too and returns where `item` is in it. `item`
+/// must not start before `read`. One inside `read` is covered already; one
+/// that starts within `MERGED_GAP_LIMIT` of its end extends it, up to
+/// `MERGED_READ_LIMIT`. Returns `None`, with `read` unchanged, for any
+/// other.
+fn cover(
+    read: &mut ChunkLocation,
+    item: ChunkLocation,
+) -> Option<Range<usize>> {
+    let start = u32::try_from(item.offset.checked_sub(read.offset)?).ok()?;
+    let end = start.checked_add(item.compressed_length)?;
+    if end > read.compressed_length {
+        let gap = start.saturating_sub(read.compressed_length);
+        if gap > MERGED_GAP_LIMIT || end > MERGED_READ_LIMIT {
+            return None;
+        }
+        read.compressed_length = end;
+    }
+    Some(start as usize..end as usize)
+}
+
 /// A fetch batch ends at this many chunks or blocks: enough to keep the
 /// overhead of calling `get_data` low, and a limit that holds whatever
 /// lengths a manifest records.
@@ -103,7 +252,13 @@ where
     E: std::error::Error + Send + Sync + 'static,
 {
     thread::spawn(move || {
-        for batch in split_runs(items, FETCH_BATCH_ITEMS, FETCH_BATCH_BYTES) {
+        let batches = split_runs(
+            items,
+            FETCH_BATCH_ITEMS,
+            FETCH_BATCH_BYTES,
+            |(_, len)| *len,
+        );
+        for batch in batches {
             let hashes: Vec<H> =
                 batch.into_iter().map(|(hash, _)| hash).collect();
             match get_data(&hashes) {
@@ -130,38 +285,62 @@ where
     })
 }
 
-/// A run of data chunks ends at this many chunks. A chunk decodes in about
-/// 2 µs, about what handing it to another thread costs, so workers get
-/// chunks in runs.
-pub const DATA_RUN_ITEMS: usize = 64;
+/// How a stream's items are shared out among its workers and read.
+#[derive(Clone, Copy, Debug)]
+pub struct StreamPlan {
+    /// A run ends at this many items.
+    max_run_items: usize,
+    /// How far ahead of the reader the workers decode, in decoded bytes,
+    /// shared among them.
+    read_ahead: usize,
+    /// Whether the workers take turns reading, so that the stream's reads
+    /// are made one at a time, in run order. Otherwise each worker reads
+    /// its runs as it gets to them.
+    read_in_turn: bool,
+}
 
-/// A run of audio blocks is one block: decoding a block takes far longer
-/// than handing it over, and single blocks spread the work most evenly.
-pub const AUDIO_RUN_ITEMS: usize = 1;
+/// The plan for data chunks.
+///
+/// A chunk decodes in about 2 µs, about what handing it to another thread
+/// costs, so workers get chunks in runs. zstd decodes much faster than the
+/// sector loop rebuilds sectors, so a few runs refill quickly; decoding
+/// further ahead only keeps more cores busy, which lowers the clock and the
+/// cache hits of the sector loop.
+///
+/// A disc's chunks are stored nearly in the order it uses them, but they're
+/// small: read by many workers at once, they reach the storage out of
+/// order, and an SD card takes far longer to return them. Taking turns
+/// keeps them in order whatever the number of workers. It costs little on
+/// fast storage, where a run is read much faster than it's decoded.
+pub const DATA_STREAM: StreamPlan = StreamPlan {
+    max_run_items: 64,
+    read_ahead: 2 * 1024 * 1024,
+    read_in_turn: true,
+};
 
-/// A run also ends once its decoded length reaches this many bytes, so
+/// The plan for audio blocks.
+///
+/// Decoding a block takes far longer than handing it over, and single
+/// blocks spread the work most evenly. FLAC decodes slower than the sector
+/// loop consumes audio, so blocks decoded while the loop is in a data
+/// region are time saved when it reaches the audio.
+///
+/// Blocks are large enough to read that their order matters little, and
+/// taking turns would hold back the decoders on fast storage.
+pub const AUDIO_STREAM: StreamPlan = StreamPlan {
+    max_run_items: 1,
+    read_ahead: 16 * 1024 * 1024,
+    read_in_turn: false,
+};
+
+/// A run also ends once its items' sizes add up to this many bytes, so
 /// large chunks still spread across the workers.
 const RUN_BYTE_TARGET: usize = 128 * 1024;
 
-/// How far ahead of the reader the data chunk decoders work, in decoded
-/// bytes, shared among them. zstd decodes much faster than the sector loop
-/// rebuilds sectors, so a few runs refill quickly; decoding further ahead
-/// only keeps more cores busy, which lowers the clock and the cache hits
-/// of the sector loop.
-pub const DATA_READ_AHEAD: usize = 2 * 1024 * 1024;
-
-/// How far ahead the audio block decoders work. FLAC decodes slower than
-/// the sector loop consumes audio, so blocks decoded while the loop is in
-/// a data region are time saved when it reaches the audio.
-pub const AUDIO_READ_AHEAD: usize = 16 * 1024 * 1024;
-
-/// The most decoded bytes the workers of one stream may hold, whatever
-/// the read-ahead: the worker count is lowered so that two runs per worker
+/// The most bytes the workers of one stream may hold, whatever the
+/// read-ahead: the worker count is lowered so that two runs per worker
 /// (one decoding, one waiting) fit, which only matters for large chunks.
 const IN_FLIGHT_BYTE_BUDGET: usize = 64 * 1024 * 1024;
-
-/// The items for one worker's turn: each item and its decoded length.
-type Run<T> = Vec<(T, usize)>;
 
 /// What a worker sends back for a run: its items' decoded bytes, one
 /// after another, or the error that stopped it. One buffer per run, so
@@ -169,19 +348,20 @@ type Run<T> = Vec<(T, usize)>;
 type RunResult = Result<Vec<u8>, SpriteShrinkCDError>;
 
 /// Splits `items` into runs of at most `max_items` items, ending a run
-/// early once its decoded length reaches `byte_target`. Every run holds at
-/// least one item.
+/// early once its items' sizes, as `size` gives them, reach `byte_target`.
+/// Every run holds at least one item.
 fn split_runs<T>(
-    items: Vec<(T, usize)>,
+    items: Vec<T>,
     max_items: usize,
     byte_target: usize,
-) -> Vec<Run<T>> {
+    size: impl Fn(&T) -> usize,
+) -> Vec<Vec<T>> {
     let mut runs = Vec::new();
     let mut run = Vec::new();
     let mut run_bytes = 0usize;
-    for (item, len) in items {
-        run_bytes = run_bytes.saturating_add(len);
-        run.push((item, len));
+    for item in items {
+        run_bytes = run_bytes.saturating_add(size(&item));
+        run.push(item);
         if run.len() >= max_items || run_bytes >= byte_target {
             runs.push(std::mem::take(&mut run));
             run_bytes = 0;
@@ -193,12 +373,12 @@ fn split_runs<T>(
     runs
 }
 
-/// The decoded length of the longest run in `runs`.
-fn largest_run<T>(runs: &[Run<T>]) -> usize {
+/// The size of the largest run in `runs`.
+fn largest_run(runs: &[Vec<StoredItem>]) -> usize {
     runs.iter()
         .map(|run| {
             run.iter()
-                .fold(0usize, |total, (_, len)| total.saturating_add(*len))
+                .fold(0usize, |total, item| total.saturating_add(item.size()))
         })
         .max()
         .unwrap_or(0)
@@ -207,7 +387,7 @@ fn largest_run<T>(runs: &[Run<T>]) -> usize {
 /// How many workers to start for `runs`: `requested` (at least 1), no
 /// more than there are runs, and few enough that two runs per worker fit
 /// in `IN_FLIGHT_BYTE_BUDGET`.
-fn worker_count_for<T>(runs: &[Run<T>], requested: usize) -> usize {
+fn worker_count_for(runs: &[Vec<StoredItem>], requested: usize) -> usize {
     let affordable =
         IN_FLIGHT_BYTE_BUDGET / largest_run(runs).saturating_mul(2).max(1);
     requested.min(affordable).min(runs.len()).max(1)
@@ -215,8 +395,8 @@ fn worker_count_for<T>(runs: &[Run<T>], requested: usize) -> usize {
 
 /// How many runs each of `workers` workers' channels holds: each worker's
 /// share of `read_ahead`, in runs, less the one it's decoding. At least 1.
-fn channel_depth_for<T>(
-    runs: &[Run<T>],
+fn channel_depth_for(
+    runs: &[Vec<StoredItem>],
     workers: usize,
     read_ahead: usize,
 ) -> usize {
@@ -224,42 +404,93 @@ fn channel_depth_for<T>(
     (per_worker / largest_run(runs).max(1)).saturating_sub(1).max(1)
 }
 
-/// Decodes `items` on several worker threads, and returns the stream the
-/// caller reads the decoded bytes from, in item order, with the workers'
-/// handles.
+/// A worker's place in the ring that passes the turn to read round a
+/// stream's workers. There's one turn, so one worker reads at a time.
+struct Turns {
+    mine: flume::Receiver<()>,
+    next: flume::Sender<()>,
+}
+
+impl Turns {
+    /// The places of `workers` workers, in order. The first has the turn.
+    fn ring(workers: usize) -> Vec<Self> {
+        let (mut senders, receivers): (Vec<_>, Vec<_>) =
+            (0..workers).map(|_| flume::bounded(1)).unzip();
+        if let Some(first) = senders.first() {
+            //The channel is empty and its receiver is in `receivers`.
+            let _sent = first.send(());
+            //Each worker passes the turn to the one after it.
+            senders.rotate_left(1);
+        }
+        receivers
+            .into_iter()
+            .zip(senders)
+            .map(|(mine, next)| Self { mine, next })
+            .collect()
+    }
+
+    /// Waits for the turn. Returns false if it won't come, because the
+    /// worker before this one has stopped.
+    fn wait(&self) -> bool {
+        self.mine.recv().is_ok()
+    }
+
+    /// Passes the turn on.
+    fn pass(&self) {
+        /*This fails only if the next worker has stopped: it has no runs
+        left, or the reader has stopped. Nobody needs the turn then.*/
+        let _unneeded = self.next.send(());
+    }
+}
+
+/// Reads and decodes `items` on several worker threads, and returns the
+/// stream the caller reads the decoded bytes from, in item order, with the
+/// workers' handles.
 ///
-/// `items` holds each item and its decoded length, in the order the bytes
-/// are needed. They're split into runs (see `split_runs`); run `r` goes to
-/// worker `r % workers`, and each worker sends its runs back on its own
-/// channel, sized by `channel_depth_for`. Reading the channels in turn
-/// returns the runs in order without a reorder buffer.
+/// `items` are in the order their bytes are needed. They're split into
+/// runs (see `split_runs`); run `r` goes to worker `r % workers`, and each
+/// worker sends its runs back on its own channel, sized by
+/// `channel_depth_for`. Reading the channels in turn returns the runs in
+/// order without a reorder buffer.
+///
+/// A worker reads a whole run with `read`, then decodes each item from its
+/// stored bytes with `decode`, which also gets the item's decoded length.
+/// If `plan` has the workers take turns reading, a worker passes the turn
+/// on as soon as it has read its run, so decoding still overlaps. Run
+/// `r + 1` belongs to the next worker, so the turns follow the run order.
 ///
 /// Each worker makes its state with `new_state` once, when it decodes its
 /// first item, and passes it to every `decode` call. An error, from
-/// either, replaces its whole run and reaches the reader at that run's
-/// turn: the bytes before it are those of the earlier runs, in order.
+/// any of the three, replaces its whole run and reaches the reader at that
+/// run's turn: the bytes before it are those of the earlier runs, in order.
+/// After a failed read, workers that take turns read nothing more.
 /// Dropping the stream closes the channels, so a worker waiting to send
 /// stops; join the handles after that.
-pub fn spawn_ordered_decoders<'scope, 'env, T, S, N, D>(
+pub fn spawn_ordered_decoders<'scope, 'env, S, N, R, D>(
     scope: &'scope Scope<'scope, 'env>,
-    items: Vec<(T, usize)>,
-    max_run_items: usize,
-    read_ahead: usize,
+    items: Vec<StoredItem>,
+    plan: StreamPlan,
     worker_count: usize,
     new_state: &'env N,
+    read: &'env R,
     decode: &'env D,
 ) -> (OrderedStream, Vec<ScopedJoinHandle<'scope, ()>>)
 where
-    T: Send + 'scope,
     N: Fn() -> Result<S, SpriteShrinkCDError> + Sync,
-    D: Fn(&mut S, &T, usize) -> Result<Vec<u8>, SpriteShrinkCDError> + Sync,
+    R: Fn(&[StoredItem]) -> Result<StoredRun, SpriteShrinkCDError> + Sync,
+    D: Fn(&mut S, &[u8], usize) -> Result<Vec<u8>, SpriteShrinkCDError> + Sync,
 {
-    let runs = split_runs(items, max_run_items, RUN_BYTE_TARGET);
+    let runs = split_runs(
+        items,
+        plan.max_run_items,
+        RUN_BYTE_TARGET,
+        StoredItem::size,
+    );
     let run_count = runs.len();
     let workers = worker_count_for(&runs, worker_count);
-    let depth = channel_depth_for(&runs, workers, read_ahead);
+    let depth = channel_depth_for(&runs, workers, plan.read_ahead);
 
-    let mut assigned: Vec<Vec<Run<T>>> =
+    let mut assigned: Vec<Vec<Vec<StoredItem>>> =
         (0..workers).map(|_| Vec::new()).collect();
     for (run, slot) in runs.into_iter().zip((0..workers).cycle()) {
         if let Some(worker_runs) = assigned.get_mut(slot) {
@@ -269,27 +500,42 @@ where
 
     let mut receivers = Vec::with_capacity(workers);
     let mut handles = Vec::with_capacity(workers);
-    for worker_runs in assigned {
+    for (worker_runs, turns) in assigned.into_iter().zip(Turns::ring(workers)) {
         let (tx, rx) = flume::bounded::<RunResult>(depth);
         receivers.push(rx);
         handles.push(scope.spawn(move || {
             let mut state = None;
             for run in worker_runs {
-                let result = (|| -> RunResult {
+                if plan.read_in_turn && !turns.wait() {
+                    break;
+                }
+                //Once the reader has stopped, don't read for nothing.
+                if tx.is_disconnected() {
+                    break;
+                }
+                let stored = read(&run);
+                if plan.read_in_turn && stored.is_ok() {
+                    turns.pass();
+                }
+
+                let result = stored.and_then(|stored| {
                     let state = match &mut state {
                         Some(state) => state,
                         None => state.insert(new_state()?),
                     };
-                    let run_bytes =
-                        run.iter().fold(0usize, |total, (_, len)| {
-                            total.saturating_add(*len)
-                        });
+                    let run_bytes = run.iter().fold(0usize, |total, item| {
+                        total.saturating_add(item.decoded_len)
+                    });
                     let mut decoded = Vec::with_capacity(run_bytes);
-                    for (item, len) in &run {
-                        decoded.extend_from_slice(&decode(state, item, *len)?);
+                    for (position, item) in run.iter().enumerate() {
+                        decoded.extend_from_slice(&decode(
+                            state,
+                            stored.item(position)?,
+                            item.decoded_len,
+                        )?);
                     }
                     Ok(decoded)
-                })();
+                });
                 let failed = result.is_err();
                 /*A failed send means the reader has stopped, and after an
                 error there's nothing more to do.*/
@@ -494,7 +740,14 @@ impl<I, O> OrderedPool<I, O> {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
+    use std::{
+        cell::RefCell,
+        io,
+        sync::{
+            Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
 
     use super::*;
 
@@ -524,37 +777,133 @@ mod tests {
         assert!(err.to_string().contains("host read failed"), "{err}");
     }
 
-    /// Decodes `items` with `workers` workers in runs of `run_items` and
-    /// takes the stream `step` bytes at a time until it ends or fails.
-    /// Each item decodes to its value repeated `len` times; item 13 fails.
-    /// Odd items take longer, so workers finish out of turn.
+    #[test]
+    fn a_run_is_read_in_stored_order_with_neighbours_merged() {
+        const HALF: u32 = MERGED_READ_LIMIT / 2 + 1;
+        const GAP: u64 = MERGED_GAP_LIMIT as u64;
+        let index: ChunkMap<u64, ChunkLocation> = [
+            (1, 10, 3),
+            (2, 13, 4),
+            // The widest gap that's read through, then one byte more.
+            (3, 17 + GAP, 5),
+            (4, 23 + 2 * GAP, HALF),
+            // A neighbour too long to read together.
+            (5, 23 + 2 * GAP + u64::from(HALF), HALF),
+        ]
+        .into_iter()
+        .map(|(hash, offset, compressed_length)| {
+            (hash, ChunkLocation { offset, compressed_length })
+        })
+        .collect();
+        // Each stored byte is the low byte of its offset.
+        let stored = |location: ChunkLocation| -> Vec<u8> {
+            (location.offset..)
+                .take(location.compressed_length as usize)
+                .map(|offset| offset.to_le_bytes()[0])
+                .collect()
+        };
+        let reads = RefCell::new(Vec::new());
+        let read_stored = |location: ChunkLocation| {
+            reads
+                .borrow_mut()
+                .push((location.offset, location.compressed_length));
+            Ok::<_, io::Error>(stored(location))
+        };
+
+        let order = [5, 2, 3, 1, 4, 2];
+        let run: Vec<StoredItem> = order
+            .iter()
+            .map(|hash| StoredItem::new(&index, hash, 1).unwrap())
+            .collect();
+        let read = read_run(&run, &read_stored).unwrap();
+        for (position, hash) in order.iter().enumerate() {
+            assert!(
+                read.item(position).unwrap() == stored(index[hash]),
+                "wrong bytes for item {hash}"
+            );
+        }
+        read.item(order.len()).unwrap_err();
+        let last = 23 + 2 * GAP;
+        assert_eq!(
+            reads.take(),
+            [
+                (10, 12 + MERGED_GAP_LIMIT),
+                (last, HALF),
+                (last + u64::from(HALF), HALF)
+            ]
+        );
+    }
+
+    /// What `take_all` got from a stream: the bytes before it ended or
+    /// failed, the error, and the first item of each run read, in the order
+    /// the reads were made.
+    struct Taken {
+        bytes: Vec<u8>,
+        error: Option<SpriteShrinkCDError>,
+        reads: Vec<u8>,
+    }
+
+    /// An item whose offset is `value`, for a test's `read` to go by.
+    fn item(value: u8, decoded_len: usize) -> StoredItem {
+        let location =
+            ChunkLocation { offset: value.into(), compressed_length: 1 };
+        StoredItem { location, decoded_len }
+    }
+
+    /// The value of an item `item` made.
+    fn value(item: &StoredItem) -> u8 {
+        item.location.offset.to_le_bytes()[0]
+    }
+
+    /// Decodes `items`, each a value and its length, with `workers` workers
+    /// and takes the stream `step` bytes at a time until it ends or fails.
+    /// Each item is stored as one byte, its value, and decodes to that
+    /// repeated. Reading item 13 fails, or decoding it without `bad_read`.
+    /// Odd items take longer to decode, and so do runs that start with one
+    /// to read, so workers finish out of turn.
     fn take_all(
-        items: Vec<(u8, usize)>,
-        run_items: usize,
+        items: &[(u8, usize)],
+        plan: StreamPlan,
         workers: usize,
         step: usize,
-    ) -> (Vec<u8>, Option<SpriteShrinkCDError>) {
-        let new_state = || Ok(0_usize);
-        let decode = |decoded: &mut usize, item: &u8, len: usize| {
-            if *item == 13 {
-                return Err(UtilError::MissingHash("13".to_string()).into());
-            }
+        bad_read: bool,
+    ) -> Taken {
+        let pause = |item: u8| {
             if item % 2 == 1 {
                 thread::sleep(std::time::Duration::from_micros(200));
             }
-            *decoded += 1;
-            Ok(vec![*item; len])
+        };
+        let failed = || UtilError::MissingHash("13".to_string());
+        let reads = Mutex::new(Vec::new());
+        let reading = AtomicBool::new(false);
+        let read = |run: &[StoredItem]| {
+            let overlaps = reading.swap(true, Ordering::SeqCst);
+            assert!(!(plan.read_in_turn && overlaps), "two reads at once");
+            reads.lock().unwrap().push(value(&run[0]));
+            pause(value(&run[0]));
+            reading.store(false, Ordering::SeqCst);
+            if bad_read && run.iter().any(|item| value(item) == 13) {
+                return Err(failed().into());
+            }
+            Ok(StoredRun {
+                reads: vec![run.iter().map(value).collect()],
+                places: (0..run.len()).map(|at| (0, at..at + 1)).collect(),
+            })
+        };
+        let new_state = || Ok(());
+        let decode = |(): &mut (), stored: &[u8], len: usize| {
+            if stored == [13] {
+                return Err(failed().into());
+            }
+            pause(stored[0]);
+            Ok(vec![stored[0]; len])
         };
         let total: usize = items.iter().map(|(_, len)| len).sum();
-        thread::scope(|scope| {
+        let items =
+            items.iter().map(|&(value, len)| item(value, len)).collect();
+        let (bytes, error) = thread::scope(|scope| {
             let (mut stream, handles) = spawn_ordered_decoders(
-                scope,
-                items,
-                run_items,
-                AUDIO_READ_AHEAD,
-                workers,
-                &new_state,
-                &decode,
+                scope, items, plan, workers, &new_state, &read, &decode,
             );
             let mut taken = Vec::new();
             let mut error = None;
@@ -573,7 +922,14 @@ mod tests {
                 handle.join().unwrap();
             }
             (taken, error)
-        })
+        });
+        Taken { bytes, error, reads: reads.into_inner().unwrap() }
+    }
+
+    /// Runs of `max_run_items`, read in turn or not.
+    fn plans(max_run_items: usize) -> [StreamPlan; 2] {
+        [DATA_STREAM, AUDIO_STREAM]
+            .map(|plan| StreamPlan { max_run_items, ..plan })
     }
 
     #[test]
@@ -588,13 +944,19 @@ mod tests {
         for (run_items, workers, step) in
             [(1, 1, 2352), (1, 4, 2048), (64, 4, 2352), (3, 7, 1)]
         {
-            let (taken, error) =
-                take_all(items.clone(), run_items, workers, step);
-            assert!(error.is_none(), "{error:?}");
-            assert!(
-                taken == expected,
-                "runs of {run_items}, {workers} workers"
-            );
+            let case = format!("runs of {run_items}, {workers} workers");
+            let run_starts: Vec<u8> =
+                items.iter().step_by(run_items).map(|item| item.0).collect();
+            for plan in plans(run_items) {
+                let mut taken = take_all(&items, plan, workers, step, false);
+                assert!(taken.error.is_none(), "{case}: {:?}", taken.error);
+                assert!(taken.bytes == expected, "{case}");
+                // Workers that take turns read the runs in order.
+                if !plan.read_in_turn {
+                    taken.reads.sort_unstable();
+                }
+                assert_eq!(taken.reads, run_starts, "{case}");
+            }
         }
     }
 
@@ -606,40 +968,62 @@ mod tests {
         let before: Vec<u8> =
             (0..12).flat_map(|item| vec![item; 100]).collect();
 
-        let (taken, error) = take_all(items, 2, 4, 64);
+        for (plan, bad_read) in
+            plans(2).into_iter().flat_map(|plan| [(plan, false), (plan, true)])
+        {
+            let Taken { bytes, error, reads } =
+                take_all(&items, plan, 4, 64, bad_read);
 
-        assert!(before.starts_with(&taken), "{} bytes taken", taken.len());
-        assert!(taken.len() > before.len() - 64, "{} bytes taken", taken.len());
-        assert!(
-            matches!(
-                error,
-                Some(SpriteShrinkCDError::Util(UtilError::MissingHash(_)))
-            ),
-            "{error:?}"
-        );
+            assert!(before.starts_with(&bytes), "{} bytes taken", bytes.len());
+            assert!(
+                bytes.len() > before.len() - 64,
+                "{} bytes taken",
+                bytes.len()
+            );
+            assert!(
+                matches!(
+                    error,
+                    Some(SpriteShrinkCDError::Util(UtilError::MissingHash(_)))
+                ),
+                "{error:?}"
+            );
+            // The turn stops at a failed read.
+            if plan.read_in_turn && bad_read {
+                assert_eq!(reads, [0, 2, 4, 6, 8, 10, 12]);
+            }
+        }
     }
 
     #[test]
     fn dropping_the_stream_early_stops_the_workers() {
         // No read-ahead, so each channel holds one run, and each worker has
-        // more runs than that: all of them are waiting to send when the
-        // stream is dropped, and the joins would hang if a closed channel
-        // didn't stop them.
+        // more runs than that: all of them are waiting to send, or for
+        // their turn to read, when the stream is dropped. The joins would
+        // hang if a closed channel didn't stop them.
         let new_state = || Ok(());
-        let decode = |(): &mut (), item: &u8, len: usize| Ok(vec![*item; len]);
-        let items: Vec<(u8, usize)> =
-            (0..=255).map(|item| (item, 64)).collect();
+        let read = |run: &[StoredItem]| {
+            Ok(StoredRun {
+                reads: vec![vec![value(&run[0])]],
+                places: vec![(0, 0..1)],
+            })
+        };
+        let decode =
+            |(): &mut (), stored: &[u8], len: usize| Ok(vec![stored[0]; len]);
 
-        thread::scope(|scope| {
-            let (mut stream, handles) = spawn_ordered_decoders(
-                scope, items, 1, 0, 4, &new_state, &decode,
-            );
-            assert_eq!(stream.take(64).unwrap(), Some(&[0; 64][..]));
-            drop(stream);
-            for handle in handles {
-                handle.join().unwrap();
-            }
-        });
+        for plan in plans(1) {
+            let plan = StreamPlan { read_ahead: 0, ..plan };
+            let items = (0..=255).map(|value| item(value, 64)).collect();
+            thread::scope(|scope| {
+                let (mut stream, handles) = spawn_ordered_decoders(
+                    scope, items, plan, 4, &new_state, &read, &decode,
+                );
+                assert_eq!(stream.take(64).unwrap(), Some(&[0; 64][..]));
+                drop(stream);
+                for handle in handles {
+                    handle.join().unwrap();
+                }
+            });
+        }
     }
 
     #[test]
@@ -687,18 +1071,29 @@ mod tests {
 
     #[test]
     fn runs_end_at_their_item_or_byte_limit_and_cap_the_workers() {
-        let small: Vec<((), usize)> = vec![((), 2048); 200];
-        let runs = split_runs(small, DATA_RUN_ITEMS, RUN_BYTE_TARGET);
-        let lengths: Vec<usize> = runs.iter().map(Vec::len).collect();
+        let runs =
+            |count: usize, compressed_length: u32, decoded_len: usize| {
+                let location = ChunkLocation { offset: 0, compressed_length };
+                split_runs(
+                    vec![StoredItem { location, decoded_len }; count],
+                    DATA_STREAM.max_run_items,
+                    RUN_BYTE_TARGET,
+                    StoredItem::size,
+                )
+            };
+
+        let small = runs(200, 1500, 2048);
+        let lengths: Vec<usize> = small.iter().map(Vec::len).collect();
         // 64 chunks of 2 KiB reach the 128 KiB target together.
         assert_eq!(lengths, [64, 64, 64, 8]);
-        assert_eq!(worker_count_for(&runs, 23), 4);
+        assert_eq!(worker_count_for(&small, 23), 4);
 
-        // 16 MiB items: one per run, and two runs per worker in 64 MiB.
-        let large: Vec<((), usize)> = vec![((), 16 << 20); 10];
-        let runs = split_runs(large, DATA_RUN_ITEMS, RUN_BYTE_TARGET);
-        assert_eq!(runs.len(), 10);
-        assert_eq!(worker_count_for(&runs, 23), 2);
-        assert_eq!(worker_count_for::<()>(&[], 23), 1);
+        // 16 MiB items: one per run, and two runs per worker in 64 MiB. A
+        // damaged index can give small chunks a stored length like that.
+        for large in [runs(10, 1500, 16 << 20), runs(10, 16 << 20, 2048)] {
+            assert_eq!(large.len(), 10);
+            assert_eq!(worker_count_for(&large, 23), 2);
+        }
+        assert_eq!(worker_count_for(&[], 23), 1);
     }
 }
