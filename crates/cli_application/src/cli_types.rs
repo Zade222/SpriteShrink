@@ -3,8 +3,10 @@
 //! This module holds the application's identifiers, which locate its
 //! configuration and log folders, and its saved settings.
 
+use std::fmt;
+
 use clap::ValueEnum;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use sprite_shrink::DictionaryTraining;
 
 /// Defines cross-platform identifiers for the application.
@@ -64,6 +66,85 @@ impl From<TrainingLevel> for DictionaryTraining {
     }
 }
 
+/// The priority compression, extraction and verification run at:
+/// `priority` in the config file. The names mean the same on every system;
+/// `utils::lower_priority` says what each one sets.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Priority {
+    /// The priority the program was started with.
+    Normal,
+    /// Lower than other programs.
+    #[default]
+    Low,
+    /// The lowest the system has.
+    Lowest,
+    /// A Linux nice value, from 0 to 19.
+    Nice(u8),
+}
+
+impl Serialize for Priority {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Normal => serializer.serialize_str("normal"),
+            Self::Low => serializer.serialize_str("low"),
+            Self::Lowest => serializer.serialize_str("lowest"),
+            Self::Nice(nice) => serializer.serialize_u8(*nice),
+        }
+    }
+}
+
+/// Builds a [`Priority`] from the config file's value, which is a name or a
+/// number. Serde calls the `visit_` method for the type of value it finds.
+///
+/// Written by hand because a derived untagged enum reports a bad value as
+/// "did not match any variant", without saying what the choices are.
+struct PriorityVisitor;
+
+impl de::Visitor<'_> for PriorityVisitor {
+    type Value = Priority;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str(
+            "\"normal\", \"low\", \"lowest\" or a nice value from 0 to 19",
+        )
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Priority, E> {
+        match v {
+            "normal" => Ok(Priority::Normal),
+            "low" => Ok(Priority::Low),
+            "lowest" => Ok(Priority::Lowest),
+            _ => Err(E::invalid_value(de::Unexpected::Str(v), &self)),
+        }
+    }
+
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Priority, E> {
+        let Ok(nice) = u64::try_from(v) else {
+            return Err(E::invalid_value(de::Unexpected::Signed(v), &self));
+        };
+        self.visit_u64(nice)
+    }
+
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Priority, E> {
+        u8::try_from(v)
+            .ok()
+            .filter(|nice| *nice <= 19)
+            .map(Priority::Nice)
+            .ok_or_else(|| E::invalid_value(de::Unexpected::Unsigned(v), &self))
+    }
+}
+
+impl<'de> Deserialize<'de> for Priority {
+    fn deserialize<D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(PriorityVisitor)
+    }
+}
+
 /// The application's user-configurable settings.
 ///
 /// This struct is automatically serialized to and deserialized from a TOML
@@ -86,6 +167,7 @@ pub struct SpriteShrinkConfig {
     pub autotune_timeout: u64,
     pub dictionary_training: TrainingLevel,
     pub threads: usize,
+    pub priority: Priority,
     pub low_memory: bool,
     pub json_output: bool,
     pub log_retention_days: u16,
@@ -105,10 +187,48 @@ impl Default for SpriteShrinkConfig {
             autotune_timeout: 15,
             dictionary_training: TrainingLevel::Fast,
             threads: 0,
+            priority: Priority::Low,
             low_memory: false,
             log_retention_days: 7,
             quiet_output: false,
             log_level: "error".to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::{Priority, SpriteShrinkConfig};
+
+    #[test]
+    fn a_priority_is_a_name_or_a_nice_value() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("config.toml");
+        let load = |value: &str| {
+            fs::write(&path, format!("priority = {value}\n")).unwrap();
+            confy::load_path::<SpriteShrinkConfig>(&path)
+                .map(|config| config.priority)
+        };
+
+        for (value, priority) in [
+            ("\"normal\"", Priority::Normal),
+            ("\"low\"", Priority::Low),
+            ("\"lowest\"", Priority::Lowest),
+            ("0", Priority::Nice(0)),
+            ("19", Priority::Nice(19)),
+        ] {
+            assert_eq!(load(value).unwrap(), priority);
+        }
+        for value in ["\"high\"", "20", "-1", "true"] {
+            let Err(confy::ConfyError::BadTomlData(error)) = load(value) else {
+                panic!("{value} was accepted");
+            };
+            let message = error.message();
+            assert!(message.contains("a nice value from 0 to 19"), "{message}");
         }
     }
 }

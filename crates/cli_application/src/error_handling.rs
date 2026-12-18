@@ -158,9 +158,6 @@ pub enum CliError {
     #[error("Range parse error {0}")]
     RangeParse(#[from] RangeError),
 
-    #[error("Failed to set thread priority: {0}")]
-    ThreadPriority(#[from] thread_priority::Error),
-
     #[error("Hash bit length error {0}")]
     InvalidHashBitLength(String),
 

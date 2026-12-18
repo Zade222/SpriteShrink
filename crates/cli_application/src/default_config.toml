@@ -40,6 +40,16 @@ dictionary_training = "fast"
 # 0 means use all available cores.
 threads = 0
 
+# The priority to compress, extract and verify at. Other programs get the CPU
+# first when it's busy. SpriteShrink never raises its own priority.
+# - "normal" keeps the priority SpriteShrink was started with
+# - "low" is nice 7 on Linux and "below normal" on Windows
+# - "lowest" is nice 19 on Linux and "idle" on Windows (Task Manager's "Low")
+# - a number from 0 to 19 is a nice value, on Linux only
+# It has no effect on macOS yet.
+# Default = "low"
+priority = "low"
+
 # Enable (true) or disable (false) low memory mode. Keeps chunks out of
 # memory even if the application determines there is enough memory: they
 # are read again from the input files, which must not change until

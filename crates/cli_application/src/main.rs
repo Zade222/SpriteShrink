@@ -41,7 +41,7 @@ use error_handling::{
 mod progress;
 mod storage_io;
 use crate::{
-    cli_types::SpriteShrinkConfig,
+    cli_types::{Priority, SpriteShrinkConfig},
     modes::compress_modes::run_optical_compression,
     storage_io::{
         LoadedConfig, cleanup_old_logs, config_path, disc_title,
@@ -50,6 +50,7 @@ use crate::{
     },
 };
 mod utils;
+use utils::lower_priority;
 
 #[cfg(feature = "dhat-heap")]
 use dhat::Profiler;
@@ -74,6 +75,7 @@ const EXIT_CANCELLED: u8 = 130;
 ///
 /// * `args`: A reference to the `Args` struct, which contains all the
 ///   user-provided settings and flags that dictate the application's behavior.
+/// * `priority`: The priority to compress, extract and verify at.
 /// * `running`: An `Arc<AtomicBool>` that is used as a cancellation token.
 ///   Long-running operations, like compression, will monitor this flag to
 ///   allow for a graceful shutdown if the user issues a termination signal
@@ -97,11 +99,20 @@ const EXIT_CANCELLED: u8 = 130;
 ///   path for extraction).a
 /// - Any error propagated from the underlying `run_compression`,
 ///   `run_extraction`, or `run_info` functions.
-fn run(args: &Args, running: Arc<AtomicBool>) -> Result<(), CliError> {
+fn run(
+    args: &Args,
+    priority: Priority,
+    running: Arc<AtomicBool>,
+) -> Result<(), CliError> {
     let (mut file_paths, dir_paths) = organize_paths(&args.input);
 
     if !dir_paths.is_empty() {
         file_paths.extend(files_from_dirs(&dir_paths)?);
+    }
+
+    //Listing takes no time worth lowering the priority for.
+    if !(args.list || args.metadata) {
+        lower_priority(priority);
     }
 
     if args.verify {
@@ -466,7 +477,7 @@ fn main() -> Result<ExitCode, CliError> {
     }
 
     //Begin application logic.
-    Ok(finish(run(&final_args, running)))
+    Ok(finish(run(&final_args, file_cfg.priority, running)))
 }
 
 #[cfg(test)]
