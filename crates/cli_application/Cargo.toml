@@ -37,10 +37,16 @@ serde_json = { version = "~1.0", default-features = false, features = ["std"] }
 sysinfo = { version = "~0.37", default-features = false, features = ["system"]}
 tempfile = { version = "~3.27", default-features = false }
 thiserror = { version = "~2.0", default-features = false }
-thread-priority = { version = "~2.1", default-features = false }
 tracing = { version = "~0.1", default-features = false }
 tracing-appender = { version = "~0.2", default-features = false }
 tracing-subscriber = { version = "~0.3", default-features = false, features = ["fmt", "json"] }
+
+# How each system's priority is lowered.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "~1.1", default-features = false, features = ["process", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "~0.61", default-features = false, features = ["Win32_System_Threading"] }
 
 [features]
 dhat-heap = ["dhat"]

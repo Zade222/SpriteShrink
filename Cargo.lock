@@ -1103,12 +1103,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustversion"
-version = "1.0.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
-
-[[package]]
 name = "ryu"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1261,6 +1255,7 @@ dependencies = [
  "human_bytes",
  "indicatif",
  "range-parser",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -1270,10 +1265,10 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "thiserror 2.0.12",
- "thread-priority",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "windows-sys 0.61.0",
 ]
 
 [[package]]
@@ -1387,20 +1382,6 @@ name = "thousands"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bf63baf9f5039dadc247375c29eb13706706cfde997d0330d05aa63a77d8820"
-
-[[package]]
-name = "thread-priority"
-version = "2.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "98bb0223d20b98ed7205d68ee55e3fe9f1970c17359f5ecd62e128051b5278cb"
-dependencies = [
- "bitflags",
- "cfg-if",
- "libc",
- "log",
- "rustversion",
- "windows",
-]
 
 [[package]]
 name = "thread_local"

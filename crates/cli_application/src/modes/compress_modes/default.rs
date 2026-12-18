@@ -30,7 +30,6 @@ use crate::{
     error_handling::CliError,
     progress::{CompressionProgress, byte_bar, shows_progress},
     storage_io::{InputFiles, entry_name, warn_about_leftover_temps},
-    utils::set_priority,
 };
 
 /// The window size without `--window` or auto-tune, in bytes.
@@ -79,8 +78,6 @@ where
 
     //Before this run makes a temp file of its own.
     warn_about_leftover_temps([final_output_path]);
-
-    set_priority()?;
 
     let (paths, inputs) = unique_inputs(file_paths)?;
     let input_data_size: u64 = inputs.iter().map(|input| input.size).sum();
