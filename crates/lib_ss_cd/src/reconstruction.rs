@@ -1152,11 +1152,12 @@ fn audio_items<H: Hashable + Display>(
 /// the location against the archive's length before allocating, since the
 /// location comes from the archive. It's called from several worker threads
 /// at once. Data chunks are read one call at a time, nearly in the order
-/// they're stored; audio blocks are read in parallel.
+/// they're stored, and so are audio blocks, but a call for each can overlap.
 ///
 /// `worker_count` is how many threads to use, or 0 for one per core. The
 /// calling thread rebuilds and writes the sectors; data chunks and audio
 /// blocks are each decoded by `worker_count - 1` threads (at least one).
+/// On a disc with audio, one more thread reads the audio blocks.
 /// A disc keeps its data and audio in separate regions, so the two rarely
 /// need the CPU at once, and a worker with nothing to decode waits.
 ///
