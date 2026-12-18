@@ -410,17 +410,16 @@ mod tests {
     /// level it implies, and the fallback.
     fn levels() -> Vec<(&'static str, Level)> {
         let best = Level::new();
-        let mut levels = vec![("best", best), ("fallback", Level::fallback())];
+        let levels = vec![("best", best), ("fallback", Level::fallback())];
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        levels.extend(
-            [
+        let levels = {
+            let lower = [
                 best.as_sse2().map(|simd| ("sse2", simd.level())),
                 best.as_sse4_2().map(|simd| ("sse4.2", simd.level())),
                 best.as_avx2().map(|simd| ("avx2", simd.level())),
-            ]
-            .into_iter()
-            .flatten(),
-        );
+            ];
+            levels.into_iter().chain(lower.into_iter().flatten()).collect()
+        };
         levels
     }
 
