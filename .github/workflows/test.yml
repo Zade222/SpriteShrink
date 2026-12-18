@@ -41,8 +41,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Same platforms as release.yml.
-        os: [ubuntu-latest, windows-latest]
+        # The platforms release.yml builds for, and macOS, which has no
+        # release build. The macOS runner is also the only Arm one, so it
+        # alone tests the ECC code's NEON version.
+        os: [ubuntu-latest, windows-latest, macos-latest]
 
     runs-on: ${{ matrix.os }}
 

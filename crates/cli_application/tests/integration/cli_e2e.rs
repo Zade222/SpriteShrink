@@ -431,10 +431,11 @@ fn a_damaged_archive_fails_verification() {
     }
 }
 
-/// Runs the CLI with its config, cache and data folders inside `home`, so it
-/// reads and writes its config file there. Only Linux finds them through
-/// these variables.
-#[cfg(target_os = "linux")]
+/// Runs the CLI with its config folder inside `home`, so it reads and writes
+/// its config file there. Windows ignores `XDG_CONFIG_HOME`, so the tests
+/// that use this would read the account's own config there. The cache and
+/// data folders are inside `home` too, but only on Linux.
+#[cfg(unix)]
 fn output_with_config_in(home: &Path, args: &[&str]) -> std::process::Output {
     cli_command()
         .env("XDG_CONFIG_HOME", home.join("config"))
@@ -475,9 +476,10 @@ fn a_log_folder_that_cant_be_created_is_warned_about() {
 
 /*A config folder that couldn't be created stopped the run with the error's
 Debug form. The file it would have written holds only the defaults, so
-they're used, with a warning. Linux only, as above.*/
+they're used, with a warning. Not on Windows, which ignores
+XDG_CONFIG_HOME.*/
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn a_config_folder_that_cant_be_created_falls_back_to_the_defaults() {
     let tmp = TempDir::new().unwrap();
     let not_a_folder = tmp.path().join("config");
@@ -497,7 +499,7 @@ fn a_config_folder_that_cant_be_created_falls_back_to_the_defaults() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn json_output_in_the_config_lists_as_json() {
     let tmp = TempDir::new().unwrap();
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -650,9 +652,8 @@ fn rejected_arguments_exit_with_failure() {
 
 /*The report used to name a lowercase file the config isn't in, so on a
 case-sensitive file system it couldn't show the line, and it never showed
-the parser's reason. Linux only: Windows ignores XDG_CONFIG_HOME, so the
-test would read the account's own config.*/
-#[cfg(target_os = "linux")]
+the parser's reason.*/
+#[cfg(unix)]
 #[test]
 fn a_config_value_of_the_wrong_type_is_shown_with_its_line_and_reason() {
     let tmp = TempDir::new().unwrap();
@@ -685,8 +686,8 @@ fn a_config_value_of_the_wrong_type_is_shown_with_its_line_and_reason() {
 }
 
 /*The warning for an unknown key went through the logger, whose console
-output is stdout, ahead of the JSON. Linux only, as above.*/
-#[cfg(target_os = "linux")]
+output is stdout, ahead of the JSON.*/
+#[cfg(unix)]
 #[test]
 fn an_unknown_config_key_is_warned_about_on_stderr() {
     let tmp = TempDir::new().unwrap();
