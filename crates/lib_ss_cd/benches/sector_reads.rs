@@ -24,10 +24,7 @@
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
-    env,
-    fmt::Display,
-    fs,
-    hash::Hash,
+    env, fs,
     hint::black_box,
     io,
     path::Path,
@@ -190,7 +187,7 @@ struct Disc<H> {
     subheader_table: Vec<[u8; 8]>,
 }
 
-impl<H: Hashable + Display + Copy + Eq> Disc<H> {
+impl<H: Hashable> Disc<H> {
     /// Opens a reader of the disc, reading stored data from `stored`.
     fn reader(
         &self,
@@ -346,7 +343,7 @@ fn generated_disc() -> Disc<u64> {
 /// stored data, which the chunk indexes point into.
 fn archived_disc<H>(bytes: Vec<u8>, disc: usize) -> Disc<H>
 where
-    for<'de> H: Eq + Hash + bitcode::Decode<'de>,
+    H: Hashable,
 {
     let mut parsed =
         parse_ssmd_prefix::<H>(&bytes).expect("the archive parses");
@@ -401,7 +398,7 @@ fn is_data(sector_type: SectorType) -> bool {
 
 fn bench_disc<H>(c: &mut Criterion, disc: &Disc<H>)
 where
-    H: Hashable + Display + Copy + Eq,
+    H: Hashable,
 {
     let before = LIVE_BYTES.load(Ordering::Relaxed);
     let mut reader = disc.reader();

@@ -2,7 +2,6 @@
 
 use std::{
     ffi::c_void,
-    fmt::Display,
     io::{self, BufWriter, Write},
     ptr,
 };
@@ -233,7 +232,7 @@ pub unsafe extern "C" fn ssmd_disc_write(
     }
 }
 
-fn write_with<H: Hashable + Display>(
+fn write_with<H: Hashable>(
     parsed: &ParsedSSMD<H>,
     source: &Source,
     disc: usize,

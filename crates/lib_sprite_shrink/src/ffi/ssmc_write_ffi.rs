@@ -1,7 +1,7 @@
 //! Writing a file out of an SSMC archive through the host's write
 //! callback.
 
-use std::{cell::Cell, ffi::c_void, hash::Hash};
+use std::{cell::Cell, ffi::c_void};
 
 use crate::{
     archive::{ArchiveError, decompress_chunks_with},
@@ -104,7 +104,7 @@ fn write_with<H>(
     worker_count: usize,
 ) -> Result<(), SsStatus>
 where
-    H: Hashable + Hash,
+    H: Hashable,
 {
     let manifest =
         parsed.manifests.get(file).ok_or(SsStatus::FileOutOfRange)?;

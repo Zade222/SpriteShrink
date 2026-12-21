@@ -9,14 +9,12 @@
 use std::{
     cell::Cell,
     collections::HashMap,
-    fmt::Display,
     fs::{create_dir_all, symlink_metadata},
     io::Write,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use bitcode::Decode;
 use tracing::{debug, info};
 use sprite_shrink::{
     SSMC_UID, CheckedManifest, ChunkLocation, FileHeader, FileManifestParent,
@@ -366,7 +364,7 @@ fn dispatch_extraction<H>(
     running: &AtomicBool,
 ) -> Result<(), CliError>
 where
-    H: Hashable + Display + for<'de> Decode<'de>,
+    H: Hashable,
 {
     match header.format_id {
         SSMC_UID => {
@@ -445,7 +443,7 @@ pub(super) fn decode_ssmc_file<H>(
     mut write: impl FnMut(&[u8]) -> Result<(), CliError>,
 ) -> Result<(), CliError>
 where
-    H: Hashable + Display,
+    H: Hashable,
 {
     /*The library passes on a callback's error as its message only. Keep
     the error itself, so the user sees it as it was raised (an I/O error
@@ -568,7 +566,7 @@ fn extract_ssmc_data<H>(
     running: &AtomicBool,
 ) -> Result<(), CliError>
 where
-    H: Hashable + Display,
+    H: Hashable,
 {
     let ParsedSSMC { toc, manifests: file_manifest, .. } = prefix;
 
@@ -670,7 +668,7 @@ fn extract_ssmd_data<H>(
     running: &AtomicBool,
 ) -> Result<(), CliError>
 where
-    H: Hashable + Display,
+    H: Hashable,
 {
     let ParsedSSMD {
         toc,

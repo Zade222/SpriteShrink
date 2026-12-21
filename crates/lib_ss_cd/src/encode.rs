@@ -4,9 +4,9 @@
 //! `parse_ssmd_prefix` reads back, in the order the specification lays
 //! them out.
 
-use bitcode::{Encode, encode};
+use bitcode::encode;
 use sprite_shrink::{
-    ALGORITHM_ZSTD, ChunkLocation, CompressionResult, FileHeader,
+    ALGORITHM_ZSTD, ChunkLocation, CompressionResult, FileHeader, Hashable,
     check_entry_name, chunk_layout_order,
 };
 
@@ -35,11 +35,6 @@ use crate::{
 /// * `exception_blob`: The stored data of every exception sector.
 /// * `audio_blob_size`: The total size of the compressed audio blocks,
 ///   which the host writes after the prefix and before the data chunks.
-/// * `hash_type`: The hash used for the chunk hashes:
-///   [`HASH_TYPE_XXH3_64`] or [`HASH_TYPE_XXH3_128`].
-///
-/// [`HASH_TYPE_XXH3_64`]: sprite_shrink::HASH_TYPE_XXH3_64
-/// [`HASH_TYPE_XXH3_128`]: sprite_shrink::HASH_TYPE_XXH3_128
 #[derive(Debug)]
 pub struct SSMDPrefix<'a, H> {
     pub toc: &'a [SSMDTocEntry],
@@ -50,7 +45,6 @@ pub struct SSMDPrefix<'a, H> {
     pub subheader_table: &'a [[u8; 8]],
     pub exception_blob: &'a [u8],
     pub audio_blob_size: u64,
-    pub hash_type: u8,
 }
 
 /// The bytes of an SSMD prefix other than the dictionary, chunk index and
@@ -76,7 +70,7 @@ fn metadata_len(
 /// The bytes [`build_ssmd_prefix`] gives these parts, which is all of the
 /// prefix but the dictionary, chunk index and audio index, without
 /// building it.
-pub(crate) fn ssmd_metadata_len<H: Encode>(
+pub(crate) fn ssmd_metadata_len<H: Hashable>(
     toc: &[SSMDTocEntry],
     disc_manifests: &[DiscManifest<H>],
     exception_index: &[u64],
@@ -114,7 +108,7 @@ pub fn build_ssmd_prefix<H>(
     parts: &SSMDPrefix<H>,
 ) -> Result<Vec<u8>, SpriteShrinkCDError>
 where
-    H: Encode,
+    H: Hashable,
 {
     for entry in parts.toc {
         check_entry_name(&entry.filename)?;
@@ -133,7 +127,7 @@ where
     let file_header = FileHeader::build_file_header(
         parts.toc.len(),
         ALGORITHM_ZSTD,
-        parts.hash_type,
+        H::HASH_TYPE.id(),
         SSMD_UID,
         enc_toc.len(),
     )?;

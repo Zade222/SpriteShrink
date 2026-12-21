@@ -18,7 +18,6 @@ use std::{
     thread,
 };
 
-use bitcode::Encode;
 use dashmap::{DashMap, mapref::entry::Entry};
 use fastcdc::v2020::{Normalization, StreamCDC};
 use xxhash_rust::xxh3::Xxh3;
@@ -96,19 +95,12 @@ pub struct ChunkOptions {
 ///   the unique data, and with which zstd trainer.
 /// * `worker_threads`: Threads compressing chunks. `0` uses the available
 ///   parallelism.
-/// * `hash_type`: The archive header's hash type, [`HASH_TYPE_XXH3_64`] or
-///   [`HASH_TYPE_XXH3_128`], matching the hash type the files were chunked
-///   with.
-///
-/// [`HASH_TYPE_XXH3_64`]: crate::HASH_TYPE_XXH3_64
-/// [`HASH_TYPE_XXH3_128`]: crate::HASH_TYPE_XXH3_128
 #[derive(Clone, Copy, Debug)]
 pub struct CompressOptions {
     pub compression_level: i32,
     pub dictionary_size: u64,
     pub dictionary_training: DictionaryTraining,
     pub worker_threads: usize,
-    pub hash_type: u8,
 }
 
 /// The most bytes read in one call when chunks that lie end to end in an
@@ -707,7 +699,7 @@ pub fn chunk_files<H, R, C, E, P>(
     progress: P,
 ) -> Result<ChunkedFiles<H, R, C>, SpriteShrinkError>
 where
-    H: Hashable + Ord,
+    H: Hashable,
     R: Fn(usize, u64, &mut [u8]) -> Result<(), E> + Send + Sync + 'static,
     C: Fn() -> bool + Send + Sync + 'static,
     E: Error + IsCancelled + Send + Sync + 'static,
@@ -785,7 +777,7 @@ where
 
 impl<H, R, C, E> ChunkedFiles<H, R, C>
 where
-    H: Hashable + Ord + Encode,
+    H: Hashable,
     R: Fn(usize, u64, &mut [u8]) -> Result<(), E> + Send + Sync + 'static,
     C: Fn() -> bool + Send + Sync + 'static,
     E: Error + IsCancelled + Send + Sync + 'static,
@@ -980,12 +972,8 @@ where
         .build()
         .map_err(|error| StoreError::restore(kept, error))?;
 
-        let prefix = build_ssmc_prefix(
-            &archive_toc,
-            &ser_file_manifest,
-            &comp,
-            options.hash_type,
-        )?;
+        let prefix =
+            build_ssmc_prefix(&archive_toc, &ser_file_manifest, &comp)?;
         Ok(CompressedArchive { prefix, dictionary_size: comp.dictionary_size })
     }
 }
@@ -1082,7 +1070,6 @@ mod tests {
             dictionary_size: 1024,
             dictionary_training: DictionaryTraining::Fast,
             worker_threads: 1,
-            hash_type: crate::HASH_TYPE_XXH3_64,
         };
         let write = |_: &[u8]| Ok::<_, SpriteShrinkError>(());
         assert_input_changed(
@@ -1135,7 +1122,6 @@ mod tests {
             dictionary_size: 4096,
             dictionary_training: DictionaryTraining::Fast,
             worker_threads: 2,
-            hash_type: crate::HASH_TYPE_XXH3_64,
         };
         let write = |chunk: &[u8]| {
             written += chunk.len() as u64;
@@ -1187,7 +1173,7 @@ mod tests {
     }
 
     /// `data` chunked by `chunk_files` as one file, read back from source.
-    fn manifest_of<H: Hashable + Ord>(
+    fn manifest_of<H: Hashable>(
         data: Vec<u8>,
         window_size: u64,
     ) -> FileManifestParent<H> {

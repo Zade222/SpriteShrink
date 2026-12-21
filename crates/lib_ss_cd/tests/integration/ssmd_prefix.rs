@@ -2,10 +2,10 @@
 //! header and format data inside the prefix say it is, and that
 //! `parse_ssmd_prefix` reads it back.
 
-use bitcode::{Encode, encode};
+use bitcode::encode;
 use sprite_shrink::{
     ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_CHUNK_LEN,
-    ChunkLocation, CompressionResult, FileHeader, parse_file_header,
+    ChunkLocation, CompressionResult, FileHeader, Hashable, parse_file_header,
 };
 use sprite_shrink_cd::{
     MAX_AUDIO_BLOCK_SECTORS, MAX_DISC_FILES, MAX_DISC_SECTORS, SSMD_UID,
@@ -30,7 +30,7 @@ struct Inputs<H> {
 }
 
 impl<H> Inputs<H> {
-    fn parts(&self, hash_type: u8) -> SSMDPrefix<'_, H> {
+    fn parts(&self) -> SSMDPrefix<'_, H> {
         SSMDPrefix {
             toc: &self.toc,
             disc_manifests: &self.disc_manifests,
@@ -40,7 +40,6 @@ impl<H> Inputs<H> {
             subheader_table: &self.subheader_table,
             exception_blob: &self.exception_blob,
             audio_blob_size: self.audio_blob_size,
-            hash_type,
         }
     }
 }
@@ -106,7 +105,7 @@ fn manifest<H: Copy>(data_hash: H, audio_hash: H) -> DiscManifest<H> {
 
 /// Two mixed-mode discs, so the audio index is not empty and the audio
 /// blob sits between the metadata and the data chunks.
-fn inputs_with_audio<H: Copy + Encode>(hashes: [H; 3]) -> Inputs<H> {
+fn inputs_with_audio<H: Hashable>(hashes: [H; 3]) -> Inputs<H> {
     let chunk_index = vec![
         (hashes[0], ChunkLocation { offset: 0, compressed_length: 40 }),
         (hashes[1], ChunkLocation { offset: 40, compressed_length: 60 }),
@@ -152,7 +151,7 @@ fn inputs_with_audio<H: Copy + Encode>(hashes: [H; 3]) -> Inputs<H> {
 }
 
 /// The same discs without audio: no audio index and no audio blob.
-fn inputs_without_audio<H: Copy + Encode>(hashes: [H; 3]) -> Inputs<H> {
+fn inputs_without_audio<H: Hashable>(hashes: [H; 3]) -> Inputs<H> {
     Inputs {
         audio_block_index: Vec::new(),
         audio_blob_size: 0,
@@ -180,8 +179,7 @@ fn build_ssmd_prefix_length_equals_metadata_prefix_end() {
     for inputs in
         [inputs_with_audio([1_u64, 2, 3]), inputs_without_audio([1_u64, 2, 3])]
     {
-        let prefix =
-            build_ssmd_prefix(&inputs.parts(HASH_TYPE_XXH3_64)).unwrap();
+        let prefix = build_ssmd_prefix(&inputs.parts()).unwrap();
         let (header, format_data) = read_layout(&prefix);
 
         assert_eq!(prefix.len() as u64, format_data.metadata_prefix_end());
@@ -201,7 +199,7 @@ fn build_ssmd_prefix_length_equals_metadata_prefix_end() {
 fn build_ssmd_prefix_with_audio_ends_before_data_offset() {
     let inputs = inputs_with_audio([1_u64, 2, 3]);
 
-    let prefix = build_ssmd_prefix(&inputs.parts(HASH_TYPE_XXH3_64)).unwrap();
+    let prefix = build_ssmd_prefix(&inputs.parts()).unwrap();
     let (_, format_data) = read_layout(&prefix);
 
     assert_eq!(format_data.audio_data.length, 3000);
@@ -212,7 +210,7 @@ fn build_ssmd_prefix_with_audio_ends_before_data_offset() {
 fn build_ssmd_prefix_header_describes_the_archive() {
     let inputs = inputs_with_audio([1_u64, 2, 3]);
 
-    let prefix = build_ssmd_prefix(&inputs.parts(HASH_TYPE_XXH3_64)).unwrap();
+    let prefix = build_ssmd_prefix(&inputs.parts()).unwrap();
     let (header, _) = read_layout(&prefix);
 
     assert_eq!(header.file_count, 2);
@@ -227,7 +225,7 @@ fn build_ssmd_prefix_header_describes_the_archive() {
 fn build_ssmd_prefix_empty_audio_index_is_omitted() {
     let inputs = inputs_without_audio([1_u64, 2, 3]);
 
-    let prefix = build_ssmd_prefix(&inputs.parts(HASH_TYPE_XXH3_64)).unwrap();
+    let prefix = build_ssmd_prefix(&inputs.parts()).unwrap();
     let (_, format_data) = read_layout(&prefix);
 
     assert_eq!(format_data.enc_audio_index.length, 0);
@@ -238,15 +236,16 @@ fn build_ssmd_prefix_empty_audio_index_is_omitted() {
 }
 
 /// Every section's bytes sit at the offset the header or format data
-/// records for it.
-fn assert_sections_at_recorded_offsets<H: Copy + Encode>(
+/// records for it. The header records `hash_type`.
+fn assert_sections_at_recorded_offsets<H: Hashable>(
     hashes: [H; 3],
     hash_type: u8,
 ) {
     let inputs = inputs_with_audio(hashes);
 
-    let prefix = build_ssmd_prefix(&inputs.parts(hash_type)).unwrap();
+    let prefix = build_ssmd_prefix(&inputs.parts()).unwrap();
     let (header, fd) = read_layout(&prefix);
+    assert_eq!(header.hash_type, hash_type);
 
     let sections = [
         (
@@ -362,16 +361,15 @@ fn assert_parse_error(prefix: &[u8], context: &str) {
 
 fn sample_prefix() -> Vec<u8> {
     let inputs = inputs_with_audio([1_u64, 2, 3]);
-    build_ssmd_prefix(&inputs.parts(HASH_TYPE_XXH3_64)).unwrap()
+    build_ssmd_prefix(&inputs.parts()).unwrap()
 }
 
-fn assert_parse_round_trips<H>(hashes: [H; 3], hash_type: u8)
+fn assert_parse_round_trips<H>(hashes: [H; 3])
 where
-    H: Copy + Encode + Eq + std::hash::Hash + std::fmt::Debug,
-    for<'de> H: bitcode::Decode<'de>,
+    H: Hashable,
 {
     let inputs = inputs_with_audio(hashes);
-    let prefix = build_ssmd_prefix(&inputs.parts(hash_type)).unwrap();
+    let prefix = build_ssmd_prefix(&inputs.parts()).unwrap();
     let (header, fd) = read_layout(&prefix);
 
     let parsed = parse_ssmd_prefix::<H>(&prefix).unwrap();
@@ -404,18 +402,18 @@ where
 
 #[test]
 fn parse_ssmd_prefix_u64_round_trips_build_ssmd_prefix() {
-    assert_parse_round_trips([1_u64, u64::MAX, 7], HASH_TYPE_XXH3_64);
+    assert_parse_round_trips([1_u64, u64::MAX, 7]);
 }
 
 #[test]
 fn parse_ssmd_prefix_u128_round_trips_build_ssmd_prefix() {
-    assert_parse_round_trips([1_u128, u128::MAX, 7], HASH_TYPE_XXH3_128);
+    assert_parse_round_trips([1_u128, u128::MAX, 7]);
 }
 
 #[test]
 fn parse_ssmd_prefix_without_audio_has_empty_audio_index() {
     let inputs = inputs_without_audio([1_u64, 2, 3]);
-    let prefix = build_ssmd_prefix(&inputs.parts(HASH_TYPE_XXH3_64)).unwrap();
+    let prefix = build_ssmd_prefix(&inputs.parts()).unwrap();
 
     let parsed = parse_ssmd_prefix::<u64>(&prefix).unwrap();
 
@@ -431,11 +429,11 @@ fn a_disc_past_the_sector_cap_is_rejected_before_its_maps_are_built() {
     // The second disc, so the error must name it.
     inputs.disc_manifests[1].rle_sector_map.runs =
         vec![(cap, SectorType::Mode2Form1)];
-    let prefix = build_ssmd_prefix(&inputs.parts(HASH_TYPE_XXH3_64)).unwrap();
+    let prefix = build_ssmd_prefix(&inputs.parts()).unwrap();
     parse_ssmd_prefix::<u64>(&prefix).unwrap();
 
     inputs.disc_manifests[1].rle_sector_map.runs.push((1, SectorType::Audio));
-    let prefix = build_ssmd_prefix(&inputs.parts(HASH_TYPE_XXH3_64)).unwrap();
+    let prefix = build_ssmd_prefix(&inputs.parts()).unwrap();
     let Err(e) = parse_ssmd_prefix::<u64>(&prefix) else {
         panic!("a disc of {} sectors was accepted", MAX_DISC_SECTORS + 1);
     };
@@ -461,7 +459,7 @@ fn parse_with_disc_2(
 fn prefix_with_disc_2(edit: impl FnOnce(&mut DiscManifest<u64>)) -> Vec<u8> {
     let mut inputs = inputs_with_audio([1_u64, 2, 3]);
     edit(&mut inputs.disc_manifests[1]);
-    build_ssmd_prefix(&inputs.parts(HASH_TYPE_XXH3_64)).unwrap()
+    build_ssmd_prefix(&inputs.parts()).unwrap()
 }
 
 #[test]
@@ -618,20 +616,6 @@ fn parse_ssmd_prefix_other_format_id_returns_error() {
 }
 
 #[test]
-fn build_ssmd_prefix_unknown_hash_type_returns_error() {
-    let inputs = inputs_with_audio([1_u64, 2, 3]);
-
-    for hash_type in [0, 3, u8::MAX] {
-        let err = build_ssmd_prefix(&inputs.parts(hash_type)).unwrap_err();
-        assert!(
-            err.to_string()
-                .contains(&format!("Unsupported hash type {hash_type} ")),
-            "hash type {hash_type}: {err}"
-        );
-    }
-}
-
-#[test]
 fn parse_ssmd_prefix_unknown_hash_type_returns_error() {
     for hash_type in [0, 3, u8::MAX] {
         let unknown = with_header(&sample_prefix(), |header| {
@@ -645,6 +629,19 @@ fn parse_ssmd_prefix_unknown_hash_type_returns_error() {
             "hash type {hash_type}: {err}"
         );
     }
+}
+
+/*Read as `u128`, an archive of `u64` hashes used to fail as if it were
+damaged.*/
+#[test]
+fn parse_ssmd_prefix_other_hash_type_returns_error() {
+    let err = parse_ssmd_prefix::<u128>(&sample_prefix()).unwrap_err();
+    assert!(
+        err.to_string().contains(
+            "The archive's hashes are xxh3_64, but it was read as xxh3_128."
+        ),
+        "{err}"
+    );
 }
 
 #[test]
@@ -662,8 +659,7 @@ fn parse_ssmd_prefix_rejects_names_that_leave_the_folder() {
     for name in UNSAFE_NAMES {
         let mut inputs = inputs_with_audio([1_u64, 2, 3]);
         inputs.toc[1].filename = stand_in_for(name);
-        let prefix =
-            build_ssmd_prefix(&inputs.parts(HASH_TYPE_XXH3_64)).unwrap();
+        let prefix = build_ssmd_prefix(&inputs.parts()).unwrap();
 
         let err =
             parse_ssmd_prefix::<u64>(&with_name(&prefix, name)).unwrap_err();
@@ -681,8 +677,7 @@ fn build_ssmd_prefix_rejects_names_readers_would_refuse() {
         let mut inputs = inputs_with_audio([1_u64, 2, 3]);
         inputs.toc[1].filename = name.to_string();
 
-        let err =
-            build_ssmd_prefix(&inputs.parts(HASH_TYPE_XXH3_64)).unwrap_err();
+        let err = build_ssmd_prefix(&inputs.parts()).unwrap_err();
 
         assert!(
             err.to_string().contains(&format!("Entry name {name:?} can't")),

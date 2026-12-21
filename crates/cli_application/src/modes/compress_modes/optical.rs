@@ -16,10 +16,9 @@ use std::{
     },
 };
 
-use bitcode::Encode;
 use indicatif::ProgressBar;
 use sprite_shrink::{
-    ChunkOptions, ChunkStorage, CompressOptions, HashType, Hashable, Progress,
+    ChunkOptions, ChunkStorage, CompressOptions, Hashable, Progress,
     SpriteShrinkError,
 };
 use sprite_shrink_cd::{
@@ -64,11 +63,10 @@ pub(super) fn compress_optical_mode<H>(
     file_paths: Vec<PathBuf>,
     final_output_path: &Path,
     args: &Args,
-    hash_type: HashType,
     running: Arc<AtomicBool>,
 ) -> Result<(), CliError>
 where
-    H: Hashable + Encode + Ord,
+    H: Hashable,
 {
     debug!("Running optical bin/cue compression mode.");
 
@@ -168,7 +166,6 @@ where
             dictionary_size,
             dictionary_training: args.dictionary_training.into(),
             worker_threads: threads,
-            hash_type: hash_type.id(),
         },
         /*An I/O error, not CliError's, which shows only "I/O Error": the
         compressor passes a write error on as text, and this keeps the

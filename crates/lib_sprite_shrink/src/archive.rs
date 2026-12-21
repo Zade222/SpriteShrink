@@ -15,7 +15,7 @@ use std::{
     thread,
 };
 
-use bitcode::{Encode, encode};
+use bitcode::encode;
 use thiserror::Error;
 
 use crate::{
@@ -977,7 +977,7 @@ where
 impl<'a, E, H, R, W> ArchiveBuilder<'a, E, H, R, W>
 where
     E: std::error::Error + IsCancelled,
-    H: Copy + Encode,
+    H: Hashable,
     R: Fn(&[H]) -> Result<Vec<Vec<u8>>, E>,
     W: FnMut(&[u8]) -> Result<(), E>,
 {

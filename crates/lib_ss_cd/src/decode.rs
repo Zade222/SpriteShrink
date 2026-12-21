@@ -1,8 +1,6 @@
-use std::hash::Hash;
-
 use bitcode::{Decode, decode};
 use sprite_shrink::{
-    MAX_CHUNK_LEN, ChunkLocation, ChunkMap, FileHeader, FileRegion,
+    MAX_CHUNK_LEN, ChunkLocation, ChunkMap, FileHeader, FileRegion, Hashable,
     check_entry_name, parse_file_header,
 };
 use thiserror::Error;
@@ -85,9 +83,9 @@ pub fn parse_ssmd_format_data(
 /// # Errors
 ///
 /// Returns an error if the header is invalid or isn't for an SSMD
-/// archive, a section lies outside `prefix` or ends past
-/// the start of the stored data, a section fails to decode, a
-/// disc's name fails `check_entry_name`,
+/// archive, the archive's hashes aren't `H`, a section lies outside
+/// `prefix` or ends past the start of the stored data, a section fails to
+/// decode, a disc's name fails `check_entry_name`,
 /// a disc's manifest fails `check_manifest` (`DecodeError::Manifest`: too
 /// many sectors or files, an audio block empty, too long or past the end
 /// of the disc, or subheader runs empty, out of order, overlapping or past
@@ -98,7 +96,7 @@ pub fn parse_ssmd_prefix<H>(
     prefix: &[u8],
 ) -> Result<ParsedSSMD<H>, SpriteShrinkCDError>
 where
-    for<'de> H: Eq + Decode<'de> + Hash,
+    H: Hashable,
 {
     /*Every section read below must also be listed in
     SSMDFormatData::metadata_end, or readers load too little to open the
@@ -114,6 +112,7 @@ where
         ))
         .into());
     }
+    header.check_hash_type::<H>()?;
 
     let format_data_region = FileRegion {
         offset: header.format_data_offset.into(),
@@ -263,7 +262,7 @@ fn decode_location_index<H>(
     data: &str,
 ) -> Result<ChunkMap<H, ChunkLocation>, DecodeError>
 where
-    for<'de> H: Eq + Decode<'de> + Hash,
+    H: Hashable,
 {
     if bytes.is_empty() {
         return Ok(ChunkMap::default());

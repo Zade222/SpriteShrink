@@ -24,7 +24,6 @@ use std::{
     thread,
 };
 
-use bitcode::Encode;
 use dashmap::{DashMap, mapref::entry::Entry};
 use fastcdc::v2020::{Normalization, StreamCDC};
 use sprite_shrink::{
@@ -1503,7 +1502,7 @@ where
         progress: P,
     ) -> Result<ChunkedDiscs<H, R, C>, SpriteShrinkCDError>
     where
-        H: Hashable + Ord,
+        H: Hashable,
         P: Fn(u64) + Sync,
     {
         let sizes = disc_chunker_sizes(options.window_size)?;
@@ -1591,7 +1590,7 @@ pub fn chunk_discs<H, R, C, E, P>(
     progress: P,
 ) -> Result<ChunkedDiscs<H, R, C>, SpriteShrinkCDError>
 where
-    H: Hashable + Ord,
+    H: Hashable,
     R: Fn(usize, usize, u64, &mut [u8]) -> Result<(), E>
         + Send
         + Sync
@@ -1613,7 +1612,7 @@ where
 
 impl<H, R, C, E> ChunkedDiscs<H, R, C>
 where
-    H: Hashable + Ord + Encode,
+    H: Hashable,
     R: Fn(usize, usize, u64, &mut [u8]) -> Result<(), E>
         + Send
         + Sync
@@ -1953,7 +1952,6 @@ where
             subheader_table: &subheader_table,
             exception_blob: &exception_blob,
             audio_blob_size,
-            hash_type: options.hash_type,
         })?;
         Ok(CompressedArchive { prefix, dictionary_size: comp.dictionary_size })
     }
@@ -1961,7 +1959,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use sprite_shrink::{HASH_TYPE_XXH3_64, DictionaryTraining};
+    use sprite_shrink::DictionaryTraining;
 
     use super::*;
     use crate::reconstruction::rebuild_sector_bitwise;
@@ -2100,7 +2098,6 @@ mod tests {
             dictionary_size: 4096,
             dictionary_training: DictionaryTraining::Fast,
             worker_threads: 2,
-            hash_type: HASH_TYPE_XXH3_64,
         }
     }
 
@@ -2194,7 +2191,6 @@ mod tests {
             dictionary_size: 4096,
             dictionary_training: DictionaryTraining::Fast,
             worker_threads: 2,
-            hash_type: HASH_TYPE_XXH3_64,
         };
         let write = |_: &[u8]| Ok::<(), SpriteShrinkCDError>(());
         // The audio is compressed first, by FLAC, and the data after it.

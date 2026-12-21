@@ -15,8 +15,8 @@ use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use sprite_shrink::{
-    HASH_TYPE_XXH3_64, ChunkLocation, CompressionResult, Hashable,
-    build_ssmc_prefix, parse_ssmc_prefix,
+    ChunkLocation, CompressionResult, Hashable, build_ssmc_prefix,
+    parse_ssmc_prefix,
 };
 
 /// About the number of chunks in three CD images at the default 2 KiB
@@ -56,8 +56,7 @@ fn archive() -> Option<(Vec<u64>, Vec<u8>)> {
         enc_chunk_index_size: enc_chunk_index.len() as u64,
         enc_chunk_index,
     };
-    let prefix =
-        build_ssmc_prefix::<u64>(&[], &[], &comp, HASH_TYPE_XXH3_64).ok()?;
+    let prefix = build_ssmc_prefix::<u64>(&[], &[], &comp).ok()?;
     Some((hashes, prefix))
 }
 

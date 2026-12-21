@@ -17,10 +17,9 @@ use std::{
     },
 };
 
-use bitcode::Encode;
 use sprite_shrink::{
-    ChunkOptions, ChunkStorage, CompressOptions, DictionaryTraining, HashType,
-    Hashable, InputFile, SpriteShrinkError, chunk_files,
+    ChunkOptions, ChunkStorage, CompressOptions, DictionaryTraining, Hashable,
+    InputFile, SpriteShrinkError, chunk_files,
 };
 use tracing::debug;
 
@@ -55,7 +54,6 @@ const DEFAULT_DICTIONARY_SIZE: u64 = 16 * 1024;
 /// * `file_paths`: The files to archive.
 /// * `final_output_path`: Where to write the archive.
 /// * `args`: The user's settings.
-/// * `hash_type`: The hash type `H` is, recorded in the archive header.
 /// * `running`: Cleared to cancel the run.
 ///
 /// # Errors
@@ -68,11 +66,10 @@ pub fn default_compression<H>(
     file_paths: Vec<PathBuf>,
     final_output_path: &Path,
     args: &Args,
-    hash_type: HashType,
     running: Arc<AtomicBool>,
 ) -> Result<(), CliError>
 where
-    H: Hashable + Encode + Ord,
+    H: Hashable,
 {
     debug!("Running default compression mode.");
 
@@ -172,7 +169,6 @@ where
             dictionary_size,
             dictionary_training: training,
             worker_threads: threads,
-            hash_type: hash_type.id(),
         },
         /*An I/O error, not CliError's, which shows only "I/O Error": the
         compressor passes a write error on as text, and this keeps the

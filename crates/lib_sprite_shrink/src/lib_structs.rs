@@ -19,6 +19,7 @@ use crate::{
     MAGIC_NUMBER, SUPPORTED_VERSION,
     lib_error_handling::SpriteShrinkError,
     parsing::{CheckedManifest, ParsingError},
+    processing::Hashable,
     serialization::SerializationError,
 };
 
@@ -242,7 +243,7 @@ pub struct CompressionResult {
 /// * `chunk_index_length`: The total length of the chunk index.
 /// * `data_offset`: The starting offset of the compressed file data.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FileHeader {
     pub magic_num: [u8; 8],
     pub file_version: u32,
@@ -265,6 +266,25 @@ pub struct FileHeader {
     pub enc_toc_offset: u32,
     pub enc_toc_length: u32,
     pub format_data_offset: u32,
+}
+
+/// [`FileHeader`] as it's stored: the same fields, every integer
+/// little-endian. A type of its own, so the public one doesn't implement
+/// `bytemuck`'s traits, which would let a caller skip the byte order.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct StoredHeader {
+    magic_num: [u8; 8],
+    file_version: u32,
+    file_count: u32,
+    algorithm: u16,
+    hash_type: u8,
+    _pad1: u8,
+    format_id: u16,
+    _pad2: [u8; 2],
+    enc_toc_offset: u32,
+    enc_toc_length: u32,
+    format_data_offset: u32,
 }
 
 impl FileHeader {
@@ -328,13 +348,33 @@ impl FileHeader {
         })
     }
 
+    /// Checks that the archive's chunk hashes are `H`.
+    ///
+    /// # Errors
+    ///
+    /// `SpriteShrinkError::Parsing` if they're of another type, or one this
+    /// library doesn't know.
+    pub fn check_hash_type<H: Hashable>(
+        &self,
+    ) -> Result<(), SpriteShrinkError> {
+        let archive = HashType::try_from(self.hash_type)?;
+        if archive != H::HASH_TYPE {
+            return Err(ParsingError::HashTypeMismatch {
+                archive,
+                asked: H::HASH_TYPE,
+            }
+            .into());
+        }
+        Ok(())
+    }
+
     /// Returns the header as it's stored in an archive: the fields in
     /// declaration order, with every multi-byte integer little-endian
     /// whatever the host's byte order. The padding bytes are always written
     /// as zero.
     #[must_use]
     pub fn to_le_bytes(&self) -> [u8; size_of::<Self>()] {
-        bytemuck::cast(FileHeader {
+        bytemuck::cast(StoredHeader {
             magic_num: self.magic_num,
             file_version: self.file_version.to_le(),
             file_count: self.file_count.to_le(),
@@ -358,7 +398,7 @@ impl FileHeader {
     /// [`parse_file_header`]: crate::parse_file_header
     #[must_use]
     pub fn from_le_bytes(bytes: &[u8; size_of::<Self>()]) -> Self {
-        let raw: FileHeader = bytemuck::cast(*bytes);
+        let raw: StoredHeader = bytemuck::cast(*bytes);
         FileHeader {
             magic_num: raw.magic_num,
             file_version: u32::from_le(raw.file_version),
@@ -396,30 +436,27 @@ pub struct FileManifestParent<H> {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FileRegion {
     pub offset: u64,
     pub length: u64,
 }
 
 impl FileRegion {
-    /// Converts both fields from native to little-endian byte order, like
-    /// `u64::to_le`. Used by the format data structs' `to_le_bytes`.
+    /// The offset, then the length, as format data stores them: both
+    /// little-endian.
     #[must_use]
-    pub fn to_le(region: Self) -> Self {
-        FileRegion {
-            offset: region.offset.to_le(),
-            length: region.length.to_le(),
-        }
+    pub fn to_le_bytes(self) -> [u8; size_of::<Self>()] {
+        bytemuck::cast([self.offset.to_le_bytes(), self.length.to_le_bytes()])
     }
 
-    /// Converts both fields from little-endian to native byte order, like
-    /// `u64::from_le`. Used by the format data structs' `from_le_bytes`.
+    /// Reads a region written by [`FileRegion::to_le_bytes`].
     #[must_use]
-    pub fn from_le(region: Self) -> Self {
-        FileRegion {
-            offset: u64::from_le(region.offset),
-            length: u64::from_le(region.length),
+    pub fn from_le_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
+        let [offset, length]: [[u8; 8]; 2] = bytemuck::cast(bytes);
+        Self {
+            offset: u64::from_le_bytes(offset),
+            length: u64::from_le_bytes(length),
         }
     }
 
@@ -657,12 +694,23 @@ pub struct SSAChunkMeta<H> {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SSMCFormatData {
     pub enc_manifest: FileRegion,
     pub data_dictionary: FileRegion,
     pub enc_chunk_index: FileRegion,
     pub data_offset: u64,
+}
+
+/// [`SSMCFormatData`] as it's stored, for the reason `StoredHeader` gives.
+/// Each region is its offset, then its length.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct StoredFormatData {
+    enc_manifest: [u8; size_of::<FileRegion>()],
+    data_dictionary: [u8; size_of::<FileRegion>()],
+    enc_chunk_index: [u8; size_of::<FileRegion>()],
+    data_offset: [u8; 8],
 }
 
 impl SSMCFormatData {
@@ -757,11 +805,11 @@ impl SSMCFormatData {
     /// integer little-endian whatever the host's byte order.
     #[must_use]
     pub fn to_le_bytes(&self) -> [u8; size_of::<Self>()] {
-        bytemuck::cast(SSMCFormatData {
-            enc_manifest: FileRegion::to_le(self.enc_manifest),
-            data_dictionary: FileRegion::to_le(self.data_dictionary),
-            enc_chunk_index: FileRegion::to_le(self.enc_chunk_index),
-            data_offset: self.data_offset.to_le(),
+        bytemuck::cast(StoredFormatData {
+            enc_manifest: self.enc_manifest.to_le_bytes(),
+            data_dictionary: self.data_dictionary.to_le_bytes(),
+            enc_chunk_index: self.enc_chunk_index.to_le_bytes(),
+            data_offset: self.data_offset.to_le_bytes(),
         })
     }
 
@@ -769,12 +817,12 @@ impl SSMCFormatData {
     /// bytes are copied, so `bytes` needs no particular alignment.
     #[must_use]
     pub fn from_le_bytes(bytes: &[u8; size_of::<Self>()]) -> Self {
-        let raw: SSMCFormatData = bytemuck::cast(*bytes);
+        let raw: StoredFormatData = bytemuck::cast(*bytes);
         SSMCFormatData {
-            enc_manifest: FileRegion::from_le(raw.enc_manifest),
-            data_dictionary: FileRegion::from_le(raw.data_dictionary),
-            enc_chunk_index: FileRegion::from_le(raw.enc_chunk_index),
-            data_offset: u64::from_le(raw.data_offset),
+            enc_manifest: FileRegion::from_le_bytes(raw.enc_manifest),
+            data_dictionary: FileRegion::from_le_bytes(raw.data_dictionary),
+            enc_chunk_index: FileRegion::from_le_bytes(raw.enc_chunk_index),
+            data_offset: u64::from_le_bytes(raw.data_offset),
         }
     }
 }

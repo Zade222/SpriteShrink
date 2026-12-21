@@ -42,8 +42,8 @@ use criterion::{
     BenchmarkId, Criterion, Throughput, criterion_group, criterion_main,
 };
 use sprite_shrink::{
-    HASH_TYPE_XXH3_64, ChunkOptions, ChunkStorage, CompressOptions,
-    DictionaryTraining, InputFile, SpriteShrinkError, chunk_files,
+    ChunkOptions, ChunkStorage, CompressOptions, DictionaryTraining, InputFile,
+    SpriteShrinkError, chunk_files,
     ffi::{
         SsCallbackStatus, SsStatus, SsmcArchive, SsmcFileReader,
         ssmc_archive_free, ssmc_archive_open_memory, ssmc_archive_open_reader,
@@ -187,7 +187,6 @@ fn build_archive(files: &[(String, Vec<u8>)]) -> Vec<u8> {
         dictionary_size: 16 * 1024,
         dictionary_training: DictionaryTraining::Fast,
         worker_threads: 0,
-        hash_type: HASH_TYPE_XXH3_64,
     };
     let write = |bytes: &[u8]| {
         stored.extend_from_slice(bytes);

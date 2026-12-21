@@ -1244,7 +1244,6 @@ dependencies = [
 name = "sprite_shrink_application"
 version = "0.9.9-beta2"
 dependencies = [
- "bitcode",
  "bytesize",
  "clap",
  "confy",

@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-use sprite_shrink::{MIN_DICTIONARY_SIZE, ChunkStorage, HashType};
+use sprite_shrink::{MIN_DICTIONARY_SIZE, ChunkStorage};
 use tempfile::tempfile_in;
 use tracing::{debug, info};
 
@@ -146,20 +146,12 @@ pub fn run_default_compression(
     running: Arc<AtomicBool>,
 ) -> Result<(), CliError> {
     match hash_bit_length {
-        64 => default_compression::<u64>(
-            file_paths,
-            archive_path,
-            args,
-            HashType::Xxh3_64,
-            running,
-        ),
-        128 => default_compression::<u128>(
-            file_paths,
-            archive_path,
-            args,
-            HashType::Xxh3_128,
-            running,
-        ),
+        64 => {
+            default_compression::<u64>(file_paths, archive_path, args, running)
+        }
+        128 => {
+            default_compression::<u128>(file_paths, archive_path, args, running)
+        }
         _ => Err(CliError::InvalidHashBitLength(
             "Must be 64 or 128.".to_string(),
         )),
@@ -178,14 +170,12 @@ pub fn run_optical_compression(
             file_paths,
             archive_path,
             args,
-            HashType::Xxh3_64,
             running,
         ),
         128 => compress_optical_mode::<u128>(
             file_paths,
             archive_path,
             args,
-            HashType::Xxh3_128,
             running,
         ),
         _ => Err(CliError::InvalidHashBitLength(
