@@ -6,7 +6,7 @@
 //! index. It also defines critical constants, such as the magic number
 //! and supported version, to ensure file integrity and compatibility.
 
-use bitcode::{Decode, decode};
+use bitcode::decode;
 use thiserror::Error;
 
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
         SSMC_UID, ChunkLocation, ChunkMap, FileHeader, FileManifestParent,
         FileRegion, HashType, ParsedSSMC, SSMCFormatData, SSMCTocEntry,
     },
-    processing::MAX_CHUNK_LEN,
+    processing::{MAX_CHUNK_LEN, Hashable},
 };
 
 /// The most bytes zstd compresses a chunk of `MAX_CHUNK_LEN` to: its
@@ -66,6 +66,13 @@ pub enum ParsingError {
         supported = supported_hash_types()
     )]
     UnsupportedHashType(u8),
+
+    #[error(
+        "The archive's hashes are {}, but it was read as {}.",
+        .archive.name(),
+        .asked.name()
+    )]
+    HashTypeMismatch { archive: HashType, asked: HashType },
 }
 
 /// The versions from `oldest` to `newest`, for an error message:
@@ -281,7 +288,7 @@ fn parse_ssmc_manifests<H>(
     manifest_data: &[u8],
 ) -> Result<Vec<FileManifestParent<H>>, SpriteShrinkError>
 where
-    for<'de> H: Decode<'de>,
+    H: Hashable,
 {
     let file_manifest = decode(manifest_data)
         .map_err(|e| ParsingError::ManifestDecodeError(e.to_string()))?;
@@ -304,7 +311,7 @@ pub(crate) fn parse_ssmc_chunk_index<H>(
     chunk_index_data: &[u8],
 ) -> Result<ChunkMap<H, ChunkLocation>, SpriteShrinkError>
 where
-    for<'de> H: Eq + std::hash::Hash + Decode<'de>,
+    H: Hashable,
 {
     let bin_chunk_index: Vec<(H, ChunkLocation)> = decode(chunk_index_data)
         .map_err(|e| ParsingError::IndexDecodeError(e.to_string()))?;
@@ -454,19 +461,18 @@ pub fn parse_ssmc_format_data(
 /// # Errors
 ///
 /// Returns a `ParsingError` if the header is invalid or isn't for an SSMC
-/// archive, a section lies outside `prefix` or ends past
-/// the start of the stored data, a section fails to decode, a
-/// file manifest lists a chunk longer than `MAX_CHUNK_LEN`, a manifest
-/// fails the check [`CheckedManifest::new`] makes or disagrees with its
-/// table of contents entry
-/// (`InvalidManifest`), a chunk is stored as more bytes than zstd
+/// archive, the archive's hashes aren't `H`, a section lies outside
+/// `prefix` or ends past the start of the stored data, a section fails to
+/// decode, a file manifest lists a chunk longer than `MAX_CHUNK_LEN`, a
+/// manifest fails the check [`CheckedManifest::new`] makes or disagrees
+/// with its table of contents entry (`InvalidManifest`), a chunk is stored as more bytes than zstd
 /// compresses `MAX_CHUNK_LEN` to at most, or a chunk's absolute offset
 /// doesn't fit in a `u64`.
 pub fn parse_ssmc_prefix<H>(
     prefix: &[u8],
 ) -> Result<ParsedSSMC<H>, SpriteShrinkError>
 where
-    for<'de> H: Eq + std::hash::Hash + Decode<'de>,
+    H: Hashable,
 {
     /*Every section read below must also be listed in
     SSMCFormatData::metadata_end, or readers load too little to open the archive.*/
@@ -481,6 +487,7 @@ where
         ))
         .into());
     }
+    header.check_hash_type::<H>()?;
 
     let format_data_region = FileRegion {
         offset: header.format_data_offset.into(),

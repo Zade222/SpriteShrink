@@ -767,7 +767,7 @@ pub struct SSMDSectionLengths {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SSMDFormatData {
     pub enc_disc_manifest: FileRegion,
     pub data_dictionary: FileRegion,
@@ -778,6 +778,24 @@ pub struct SSMDFormatData {
     pub exception_data: FileRegion,
     pub audio_data: FileRegion,
     pub data_offset: u64,
+}
+
+/// [`SSMDFormatData`] as it's stored: each region is its offset, then its
+/// length, all little-endian. A type of its own, so the public one doesn't
+/// implement `bytemuck`'s traits, which would let a caller skip the byte
+/// order.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct StoredFormatData {
+    enc_disc_manifest: [u8; size_of::<FileRegion>()],
+    data_dictionary: [u8; size_of::<FileRegion>()],
+    enc_chunk_index: [u8; size_of::<FileRegion>()],
+    enc_audio_index: [u8; size_of::<FileRegion>()],
+    enc_excep_index: [u8; size_of::<FileRegion>()],
+    subheader_table: [u8; size_of::<FileRegion>()],
+    exception_data: [u8; size_of::<FileRegion>()],
+    audio_data: [u8; size_of::<FileRegion>()],
+    data_offset: [u8; 8],
 }
 
 impl SSMDFormatData {
@@ -924,16 +942,16 @@ impl SSMDFormatData {
     /// integer little-endian whatever the host's byte order.
     #[must_use]
     pub fn to_le_bytes(&self) -> [u8; size_of::<Self>()] {
-        bytemuck::cast(SSMDFormatData {
-            enc_disc_manifest: FileRegion::to_le(self.enc_disc_manifest),
-            data_dictionary: FileRegion::to_le(self.data_dictionary),
-            enc_chunk_index: FileRegion::to_le(self.enc_chunk_index),
-            enc_audio_index: FileRegion::to_le(self.enc_audio_index),
-            enc_excep_index: FileRegion::to_le(self.enc_excep_index),
-            subheader_table: FileRegion::to_le(self.subheader_table),
-            exception_data: FileRegion::to_le(self.exception_data),
-            audio_data: FileRegion::to_le(self.audio_data),
-            data_offset: self.data_offset.to_le(),
+        bytemuck::cast(StoredFormatData {
+            enc_disc_manifest: self.enc_disc_manifest.to_le_bytes(),
+            data_dictionary: self.data_dictionary.to_le_bytes(),
+            enc_chunk_index: self.enc_chunk_index.to_le_bytes(),
+            enc_audio_index: self.enc_audio_index.to_le_bytes(),
+            enc_excep_index: self.enc_excep_index.to_le_bytes(),
+            subheader_table: self.subheader_table.to_le_bytes(),
+            exception_data: self.exception_data.to_le_bytes(),
+            audio_data: self.audio_data.to_le_bytes(),
+            data_offset: self.data_offset.to_le_bytes(),
         })
     }
 
@@ -941,17 +959,17 @@ impl SSMDFormatData {
     /// bytes are copied, so `bytes` needs no particular alignment.
     #[must_use]
     pub fn from_le_bytes(bytes: &[u8; size_of::<Self>()]) -> Self {
-        let raw: SSMDFormatData = bytemuck::cast(*bytes);
+        let raw: StoredFormatData = bytemuck::cast(*bytes);
         SSMDFormatData {
-            enc_disc_manifest: FileRegion::from_le(raw.enc_disc_manifest),
-            data_dictionary: FileRegion::from_le(raw.data_dictionary),
-            enc_chunk_index: FileRegion::from_le(raw.enc_chunk_index),
-            enc_audio_index: FileRegion::from_le(raw.enc_audio_index),
-            enc_excep_index: FileRegion::from_le(raw.enc_excep_index),
-            subheader_table: FileRegion::from_le(raw.subheader_table),
-            exception_data: FileRegion::from_le(raw.exception_data),
-            audio_data: FileRegion::from_le(raw.audio_data),
-            data_offset: u64::from_le(raw.data_offset),
+            enc_disc_manifest: FileRegion::from_le_bytes(raw.enc_disc_manifest),
+            data_dictionary: FileRegion::from_le_bytes(raw.data_dictionary),
+            enc_chunk_index: FileRegion::from_le_bytes(raw.enc_chunk_index),
+            enc_audio_index: FileRegion::from_le_bytes(raw.enc_audio_index),
+            enc_excep_index: FileRegion::from_le_bytes(raw.enc_excep_index),
+            subheader_table: FileRegion::from_le_bytes(raw.subheader_table),
+            exception_data: FileRegion::from_le_bytes(raw.exception_data),
+            audio_data: FileRegion::from_le_bytes(raw.audio_data),
+            data_offset: u64::from_le_bytes(raw.data_offset),
         }
     }
 }
@@ -1031,12 +1049,12 @@ mod tests {
             enc_toc_offset: 36,
             enc_toc_length: 10,
             format_data_offset: 46,
-            ..FileHeader::zeroed()
+            ..FileHeader::from_le_bytes(&[0; _])
         };
         let metadata_end = 46 + SSMDFormatData::SIZE;
         let mut format_data = SSMDFormatData {
             data_offset: metadata_end,
-            ..SSMDFormatData::zeroed()
+            ..SSMDFormatData::from_le_bytes(&[0; _])
         };
         assert_eq!(format_data.metadata_end(&header).unwrap(), metadata_end);
 

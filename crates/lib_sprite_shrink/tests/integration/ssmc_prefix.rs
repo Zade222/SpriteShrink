@@ -6,11 +6,11 @@
 //! whose sections don't match them is unreadable even if every section is
 //! encoded correctly.
 
-use bitcode::{Encode, decode, encode};
+use bitcode::{decode, encode};
 use sprite_shrink::{
     ALGORITHM_ZSTD, HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_CHUNK_LEN,
     SSMC_UID, CheckedManifest, ChunkLocation, CompressionResult, FileHeader,
-    FileManifestParent, SSAChunkMeta, SSMCFormatData, SSMCTocEntry,
+    FileManifestParent, Hashable, SSAChunkMeta, SSMCFormatData, SSMCTocEntry,
     SpriteShrinkError, build_ssmc_prefix, parse_file_header,
     parse_ssmc_format_data, parse_ssmc_prefix, parse_ssmc_toc,
 };
@@ -57,7 +57,7 @@ fn sample_manifests<H: Copy>(hashes: [H; 3]) -> Vec<FileManifestParent<H>> {
 
 /// A dictionary of arbitrary bytes and a real encoded chunk index, so the
 /// index section can be decoded back.
-fn sample_comp<H: Copy + Encode>(hashes: [H; 3]) -> CompressionResult {
+fn sample_comp<H: Hashable>(hashes: [H; 3]) -> CompressionResult {
     let dictionary: Vec<u8> = (0..=255_u8).cycle().take(1000).collect();
     let chunk_index: Vec<(H, ChunkLocation)> = hashes
         .iter()
@@ -113,9 +113,7 @@ fn build_ssmc_prefix_length_equals_metadata_prefix_end() {
     ];
 
     for (toc, manifests, comp) in cases {
-        let prefix =
-            build_ssmc_prefix(&toc, &manifests, &comp, HASH_TYPE_XXH3_64)
-                .unwrap();
+        let prefix = build_ssmc_prefix(&toc, &manifests, &comp).unwrap();
         let (header, format_data) = read_layout(&prefix);
 
         assert_eq!(prefix.len() as u64, format_data.metadata_prefix_end());
@@ -133,8 +131,7 @@ fn build_ssmc_prefix_header_describes_the_archive() {
     let manifests = sample_manifests([1_u64, 2, 3]);
     let comp = sample_comp([1_u64, 2, 3]);
 
-    let prefix =
-        build_ssmc_prefix(&toc, &manifests, &comp, HASH_TYPE_XXH3_64).unwrap();
+    let prefix = build_ssmc_prefix(&toc, &manifests, &comp).unwrap();
     let (header, _) = read_layout(&prefix);
 
     assert_eq!(header.file_count, 2);
@@ -146,18 +143,19 @@ fn build_ssmc_prefix_header_describes_the_archive() {
 }
 
 /// Every section's bytes sit at the offset the header or format data
-/// records for it, and decode back to the input.
+/// records for it, and decode back to the input. The header records
+/// `hash_type`.
 fn assert_sections_at_recorded_offsets<H>(hashes: [H; 3], hash_type: u8)
 where
-    H: Copy + Encode + Eq + std::hash::Hash + std::fmt::Debug,
-    for<'de> H: bitcode::Decode<'de>,
+    H: Hashable,
 {
     let toc = sample_toc();
     let manifests = sample_manifests(hashes);
     let comp = sample_comp(hashes);
 
-    let prefix = build_ssmc_prefix(&toc, &manifests, &comp, hash_type).unwrap();
+    let prefix = build_ssmc_prefix(&toc, &manifests, &comp).unwrap();
     let (header, format_data) = read_layout(&prefix);
+    assert_eq!(header.hash_type, hash_type);
 
     let toc_bytes = section(
         &prefix,
@@ -252,30 +250,22 @@ fn build_file_header_counts_past_u32_max_return_error() {
 }
 
 #[test]
-fn build_ssmc_prefix_unknown_hash_type_returns_error() {
+fn build_file_header_unknown_hash_type_returns_error() {
     for hash_type in [0, 3, u8::MAX] {
-        let header = FileHeader::build_file_header(
+        let err = FileHeader::build_file_header(
             1,
             ALGORITHM_ZSTD,
             hash_type,
             SSMC_UID,
             40,
-        );
-        let prefix = build_ssmc_prefix(
-            &sample_toc(),
-            &sample_manifests([1_u64, 2, 3]),
-            &sample_comp([1_u64, 2, 3]),
-            hash_type,
-        );
+        )
+        .unwrap_err();
 
-        // No reader would accept the archive, so it isn't written.
-        for err in [header.unwrap_err(), prefix.unwrap_err()] {
-            assert!(
-                err.to_string()
-                    .contains(&format!("Unsupported hash type {hash_type} ")),
-                "hash type {hash_type}: {err}"
-            );
-        }
+        assert!(
+            err.to_string()
+                .contains(&format!("Unsupported hash type {hash_type} ")),
+            "hash type {hash_type}: {err}"
+        );
     }
 }
 
@@ -312,15 +302,14 @@ fn assert_parse_error(prefix: &[u8], context: &str) {
     );
 }
 
-fn assert_parse_round_trips<H>(hashes: [H; 3], hash_type: u8)
+fn assert_parse_round_trips<H>(hashes: [H; 3])
 where
-    H: Copy + Encode + Eq + std::hash::Hash + std::fmt::Debug,
-    for<'de> H: bitcode::Decode<'de>,
+    H: Hashable,
 {
     let toc = sample_toc();
     let manifests = sample_manifests(hashes);
     let comp = sample_comp(hashes);
-    let prefix = build_ssmc_prefix(&toc, &manifests, &comp, hash_type).unwrap();
+    let prefix = build_ssmc_prefix(&toc, &manifests, &comp).unwrap();
     let (header, format_data) = read_layout(&prefix);
 
     let parsed = parse_ssmc_prefix::<H>(&prefix).unwrap();
@@ -342,19 +331,17 @@ where
 
 #[test]
 fn parse_ssmc_prefix_u64_round_trips_build_ssmc_prefix() {
-    assert_parse_round_trips([1_u64, u64::MAX, 7], HASH_TYPE_XXH3_64);
+    assert_parse_round_trips([1_u64, u64::MAX, 7]);
 }
 
 #[test]
 fn parse_ssmc_prefix_u128_round_trips_build_ssmc_prefix() {
-    assert_parse_round_trips([1_u128, u128::MAX, 7], HASH_TYPE_XXH3_128);
+    assert_parse_round_trips([1_u128, u128::MAX, 7]);
 }
 
 #[test]
 fn parse_ssmc_prefix_empty_archive_round_trips() {
-    let prefix =
-        build_ssmc_prefix::<u64>(&[], &[], &empty_comp(), HASH_TYPE_XXH3_64)
-            .unwrap();
+    let prefix = build_ssmc_prefix::<u64>(&[], &[], &empty_comp()).unwrap();
 
     let parsed = parse_ssmc_prefix::<u64>(&prefix).unwrap();
 
@@ -372,7 +359,6 @@ fn parse_ssmc_prefix_ignores_bytes_past_the_prefix() {
         &sample_toc(),
         &sample_manifests([1_u64, 2, 3]),
         &comp,
-        HASH_TYPE_XXH3_64,
     )
     .unwrap();
     let mut archive = prefix.clone();
@@ -396,7 +382,6 @@ fn parse_ssmc_prefix_truncated_prefix_returns_error() {
         &sample_toc(),
         &sample_manifests([1_u64, 2, 3]),
         &sample_comp([1_u64, 2, 3]),
-        HASH_TYPE_XXH3_64,
     )
     .unwrap();
 
@@ -411,7 +396,6 @@ fn parse_ssmc_prefix_section_past_the_end_returns_error() {
         &sample_toc(),
         &sample_manifests([1_u64, 2, 3]),
         &sample_comp([1_u64, 2, 3]),
-        HASH_TYPE_XXH3_64,
     )
     .unwrap();
 
@@ -446,7 +430,6 @@ fn a_section_reaching_into_the_data_is_refused() {
         &sample_toc(),
         &sample_manifests([1_u64, 2, 3]),
         &sample_comp([1_u64, 2, 3]),
-        HASH_TYPE_XXH3_64,
     )
     .unwrap();
     // The whole archive: the prefix, then sample_comp's 980 bytes of data.
@@ -471,7 +454,6 @@ fn parse_ssmc_prefix_other_format_id_returns_error() {
         &sample_toc(),
         &sample_manifests([1_u64, 2, 3]),
         &sample_comp([1_u64, 2, 3]),
-        HASH_TYPE_XXH3_64,
     )
     .unwrap();
 
@@ -488,7 +470,6 @@ fn parse_ssmc_prefix_unknown_hash_type_returns_error() {
         &sample_toc(),
         &sample_manifests([1_u64, 2, 3]),
         &sample_comp([1_u64, 2, 3]),
-        HASH_TYPE_XXH3_64,
     )
     .unwrap();
 
@@ -506,13 +487,30 @@ fn parse_ssmc_prefix_unknown_hash_type_returns_error() {
     }
 }
 
+/*Read as `u128`, an archive of `u64` hashes used to fail as if it were
+damaged.*/
+#[test]
+fn parse_ssmc_prefix_other_hash_type_returns_error() {
+    let prefix = build_ssmc_prefix(
+        &sample_toc(),
+        &sample_manifests([1_u64, 2, 3]),
+        &sample_comp([1_u64, 2, 3]),
+    )
+    .unwrap();
+
+    let err = parse_ssmc_prefix::<u128>(&prefix).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "The archive's hashes are xxh3_64, but it was read as xxh3_128."
+    );
+}
+
 #[test]
 fn parse_ssmc_prefix_chunk_offset_overflow_returns_error() {
     let prefix = build_ssmc_prefix(
         &sample_toc(),
         &sample_manifests([1_u64, 2, 3]),
         &sample_comp([1_u64, 2, 3]),
-        HASH_TYPE_XXH3_64,
     )
     .unwrap();
 
@@ -532,13 +530,11 @@ fn a_chunk_past_the_length_cap_is_rejected() {
     let cap = u32::try_from(MAX_CHUNK_LEN).unwrap();
     manifests[1].chunk_metadata[1].length = cap;
     toc[1].uncompressed_size = 4096 + u64::from(cap);
-    let prefix =
-        build_ssmc_prefix(&toc, &manifests, &comp, HASH_TYPE_XXH3_64).unwrap();
+    let prefix = build_ssmc_prefix(&toc, &manifests, &comp).unwrap();
     parse_ssmc_prefix::<u64>(&prefix).unwrap();
 
     manifests[1].chunk_metadata[1].length = cap + 1;
-    let prefix =
-        build_ssmc_prefix(&toc, &manifests, &comp, HASH_TYPE_XXH3_64).unwrap();
+    let prefix = build_ssmc_prefix(&toc, &manifests, &comp).unwrap();
     let Err(e) = parse_ssmc_prefix::<u64>(&prefix) else {
         panic!("a chunk of {} bytes was accepted", cap + 1);
     };
@@ -555,9 +551,7 @@ fn a_manifest_that_disagrees_with_itself_or_the_toc_is_rejected() {
     let comp = sample_comp([1_u64, 2, 3]);
     let parse = |toc: &[SSMCTocEntry],
                  manifests: &[FileManifestParent<u64>]| {
-        let prefix =
-            build_ssmc_prefix(toc, manifests, &comp, HASH_TYPE_XXH3_64)
-                .unwrap();
+        let prefix = build_ssmc_prefix(toc, manifests, &comp).unwrap();
         parse_ssmc_prefix::<u64>(&prefix).map(drop)
     };
 
@@ -599,7 +593,6 @@ fn parse_ssmc_prefix_rejects_names_that_leave_the_folder() {
             &toc,
             &sample_manifests([1_u64, 2, 3]),
             &sample_comp([1_u64, 2, 3]),
-            HASH_TYPE_XXH3_64,
         )
         .unwrap();
 
@@ -623,7 +616,6 @@ fn build_ssmc_prefix_rejects_names_readers_would_refuse() {
             &toc,
             &sample_manifests([1_u64, 2, 3]),
             &sample_comp([1_u64, 2, 3]),
-            HASH_TYPE_XXH3_64,
         )
         .unwrap_err();
 

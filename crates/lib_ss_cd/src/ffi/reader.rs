@@ -1,7 +1,5 @@
 //! Reading a disc's sectors in any order, as an emulator streams a disc.
 
-use std::fmt::Display;
-
 use sprite_shrink::{ChunkLocation, Hashable, ffi::SsStatus};
 
 use crate::{
@@ -43,7 +41,7 @@ fn open_with<H>(
     disc: usize,
 ) -> Result<DiscReconstructor<'static, H, StoredRead, FfiError>, SsStatus>
 where
-    H: Hashable + Display + Copy + Eq,
+    H: Hashable,
 {
     let manifest =
         parsed.disc_manifests.get(disc).ok_or(SsStatus::DiscOutOfRange)?;

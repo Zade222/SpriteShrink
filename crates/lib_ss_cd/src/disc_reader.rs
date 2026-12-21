@@ -2,7 +2,7 @@
 
 use std::{
     collections::VecDeque,
-    fmt::{self, Debug, Display, Formatter},
+    fmt::{self, Debug, Formatter},
     marker::PhantomData,
 };
 
@@ -95,7 +95,7 @@ impl<H, R, E> Debug for DiscReconstructor<'_, H, R, E> {
 
 impl<'a, H, R, E> DiscReconstructor<'a, H, R, E>
 where
-    H: Hashable + Display + Copy + Eq,
+    H: Hashable,
     R: Fn(ChunkLocation) -> Result<Vec<u8>, E>,
     E: std::error::Error + Send + Sync + 'static,
 {

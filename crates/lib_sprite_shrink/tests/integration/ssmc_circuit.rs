@@ -7,7 +7,6 @@
 
 use std::sync::Arc;
 
-use bitcode::{Decode, Encode};
 use sprite_shrink::{
     HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_CHUNK_LEN, ChunkOptions,
     ChunkStorage, CompressOptions, DictionaryTraining, FileHeader, Hashable,
@@ -25,12 +24,6 @@ const DICTIONARY_SIZE: u64 = 4 * 1024;
 const COMPRESSION_LEVEL: i32 = 3;
 const WORKER_COUNT: usize = 2;
 
-/// The bounds every hash type in these tests meets: what chunking,
-/// serializing, compressing and parsing each require.
-trait TestHash: Hashable + Ord + Encode + for<'de> Decode<'de> {}
-
-impl<H> TestHash for H where H: Hashable + Ord + Encode + for<'de> Decode<'de> {}
-
 /// A file to archive: its name and contents.
 #[derive(Clone, Debug)]
 struct FileData {
@@ -41,9 +34,8 @@ struct FileData {
 /// Builds the whole archive with `chunk_files`, keeping the chunks as
 /// `storage` says, and checks every file rebuilds from them on the way: the
 /// prefix, then the compressed data.
-fn build_archive<H: TestHash>(
+fn build_archive<H: Hashable>(
     files: &[FileData],
-    hash_type: u8,
     storage: ChunkStorage,
 ) -> Vec<u8> {
     let data: Arc<Vec<Vec<u8>>> =
@@ -76,7 +68,6 @@ fn build_archive<H: TestHash>(
         dictionary_size: DICTIONARY_SIZE,
         dictionary_training: DictionaryTraining::Fast,
         worker_threads: WORKER_COUNT,
-        hash_type,
     };
     let write = |bytes: &[u8]| {
         stored.extend_from_slice(bytes);
@@ -104,7 +95,7 @@ struct Reader<H> {
     parsed: ParsedSSMC<H>,
 }
 
-impl<H: TestHash> Reader<H> {
+impl<H: Hashable> Reader<H> {
     /// Opens `archive` the way a host reading from disk would: the header,
     /// then the format data it points to, then exactly the prefix the format
     /// data says the metadata needs.
@@ -147,12 +138,12 @@ fn original<'a>(files: &'a [FileData], name: &str) -> &'a [u8] {
     &files.iter().find(|file| file.file_name == name).unwrap().file_data
 }
 
-fn open<H: TestHash>(files: &[FileData], hash_type: u8) -> Reader<H> {
-    Reader::open(build_archive::<H>(files, hash_type, storage_for(hash_type)))
+fn open<H: Hashable>(files: &[FileData], hash_type: u8) -> Reader<H> {
+    Reader::open(build_archive::<H>(files, storage_for(hash_type)))
 }
 
 /// Checks that the header, TOC and manifests list `files`.
-fn assert_archive_lists_files<H: TestHash>(
+fn assert_archive_lists_files<H: Hashable>(
     files: &[FileData],
     reader: &Reader<H>,
     hash_type: u8,
@@ -183,7 +174,7 @@ fn assert_archive_lists_files<H: TestHash>(
 
 /// Checks that every file rebuilt from its manifest's chunks equals the
 /// original.
-fn assert_files_extract<H: TestHash>(files: &[FileData], reader: &Reader<H>) {
+fn assert_files_extract<H: Hashable>(files: &[FileData], reader: &Reader<H>) {
     let parsed = &reader.parsed;
     for (entry, manifest) in parsed.toc.iter().zip(&parsed.manifests) {
         let mut rebuilt = Vec::new();
@@ -230,7 +221,7 @@ fn seek_ranges(len: u64, boundaries: &[u64], seed: u64) -> Vec<(u64, u64)> {
 
 /// Checks that seeking into each file through `seek_chunks` reads the
 /// original bytes. `seed` must not be zero.
-fn assert_seeks_match<H: TestHash>(
+fn assert_seeks_match<H: Hashable>(
     files: &[FileData],
     reader: &Reader<H>,
     seed: u64,
@@ -307,7 +298,7 @@ fn small_sets() -> Vec<(&'static str, Vec<FileData>)> {
     ]
 }
 
-fn assert_small_sets_round_trip<H: TestHash>(hash_type: u8) {
+fn assert_small_sets_round_trip<H: Hashable>(hash_type: u8) {
     for (label, files) in small_sets() {
         let reader = open::<H>(&files, hash_type);
         assert!(
@@ -444,7 +435,7 @@ fn set_spec() -> impl Strategy<Value = SetSpec> {
 }
 
 /// Runs every round-trip check on the file set `spec` generates.
-fn assert_round_trips<H: TestHash>(spec: &SetSpec, hash_type: u8, seed: u64) {
+fn assert_round_trips<H: Hashable>(spec: &SetSpec, hash_type: u8, seed: u64) {
     let files = spec.files();
     let reader = open::<H>(&files, hash_type);
     assert_archive_lists_files(&files, &reader, hash_type);

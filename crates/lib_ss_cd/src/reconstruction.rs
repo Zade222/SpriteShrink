@@ -1,5 +1,4 @@
 use std::{
-    fmt::Display,
     hash::Hasher,
     io::{BufWriter, Write},
     num::NonZeroUsize,
@@ -1103,7 +1102,7 @@ fn join_workers(
 /// # Errors
 ///
 /// Returns `UtilError::MissingHash` if the archive doesn't hold one.
-fn data_items<H: Hashable + Display>(
+fn data_items<H: Hashable>(
     manifest: &DiscManifest<H>,
     indices: &SSMDIndices<H>,
 ) -> Result<Vec<StoredItem>, UtilError> {
@@ -1125,7 +1124,7 @@ fn data_items<H: Hashable + Display>(
 /// # Errors
 ///
 /// Returns `UtilError::MissingHash` if the archive doesn't hold one.
-fn audio_items<H: Hashable + Display>(
+fn audio_items<H: Hashable>(
     manifest: &DiscManifest<H>,
     indices: &SSMDIndices<H>,
 ) -> Result<Vec<StoredItem>, UtilError> {
@@ -1198,7 +1197,7 @@ pub fn write_disc<H, W, C, R, E, P>(
     mut progress: P,
 ) -> Result<(), SpriteShrinkCDError>
 where
-    H: Hashable + Display,
+    H: Hashable,
     W: Write,
     C: Fn() -> bool,
     R: Fn(ChunkLocation) -> Result<Vec<u8>, E> + Sync,

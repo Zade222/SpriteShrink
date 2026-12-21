@@ -5,11 +5,11 @@
 
 use std::{
     ffi::c_void,
-    fmt::Debug,
+    fmt::{Debug, Display},
     sync::{Arc, Mutex, PoisonError},
 };
 
-use bitcode::{Encode, encode};
+use bitcode::encode;
 use fastcdc::v2020::{AVERAGE_MAX, AVERAGE_MIN};
 use thiserror::Error;
 use xxhash_rust::xxh3::{xxh3_64_with_seed, xxh3_128_with_seed};
@@ -18,7 +18,7 @@ use zstd_sys::{self, ZDICT_params_t};
 use crate::{
     archive::compress_chunks,
     lib_error_handling::{IsCancelled, SpriteShrinkError},
-    lib_structs::SeekMetadata,
+    lib_structs::{HashType, SeekMetadata},
     parsing::{SS_SEED, CheckedManifest},
 };
 
@@ -185,23 +185,55 @@ pub(crate) fn dictionary_capacity(
     })
 }
 
+/// The type of a chunk's hash: `u64` for [`HashType::Xxh3_64`] or `u128` for
+/// [`HashType::Xxh3_128`].
+///
+/// Archives can't store any other type, so no other can implement this.
+///
+/// Don't rely on a `Hashable` type implementing `bitcode`'s traits. The
+/// compiler accepts it, but it isn't part of this library's stable
+/// interface.
 pub trait Hashable:
-    //Specifies what capabilities H must have.
-    Copy + Clone + Debug + Eq + std::hash::Hash + Send + Sync + 'static
+    stored_hash::StoredHash
+    + Copy
+    + Debug
+    + Display
+    + Ord
+    + std::hash::Hash
+    + Send
+    + Sync
+    + 'static
 {
-    /// Create a new hash from a byte slice using the library's seed.
+    /// What the header of an archive with these hashes records.
+    const HASH_TYPE: HashType;
+
+    /// Hashes `bytes` with the library's seed.
     fn from_bytes_with_seed(bytes: &[u8]) -> Self;
 }
 
-/// Implements the Hashable trait for 64-bit unsigned integers.
+/// Seals [`Hashable`]: it needs `StoredHash`, which is public but in a
+/// private module, so no other crate can name it to implement it.
+mod stored_hash {
+    use bitcode::{DecodeOwned, Encode};
+
+    /// A hash as archives encode it. Keeps `bitcode`, whose version may
+    /// change, out of the bounds callers write.
+    pub trait StoredHash: Encode + DecodeOwned {}
+    impl StoredHash for u64 {}
+    impl StoredHash for u128 {}
+}
+
 impl Hashable for u64 {
+    const HASH_TYPE: HashType = HashType::Xxh3_64;
+
     fn from_bytes_with_seed(bytes: &[u8]) -> Self {
         xxh3_64_with_seed(bytes, SS_SEED)
     }
 }
 
-/// Implements the Hashable trait for 128-bit unsigned integers.
 impl Hashable for u128 {
+    const HASH_TYPE: HashType = HashType::Xxh3_128;
+
     fn from_bytes_with_seed(bytes: &[u8]) -> Self {
         xxh3_128_with_seed(bytes, SS_SEED)
     }
@@ -585,7 +617,7 @@ impl<H> SizeEstimator<H> {
 
 impl<H> SizeEstimator<H>
 where
-    H: Copy + Encode,
+    H: Hashable,
 {
     /// Estimates the compressed size of the chunks, in their order, with a
     /// dictionary of up to `dictionary_size` bytes.
@@ -693,7 +725,7 @@ fn test_compression<E, F, H>(
 where
     E: std::error::Error + IsCancelled + Send + Sync + 'static,
     F: Fn(&[H]) -> Result<Vec<Vec<u8>>, E> + Send + Sync + 'static,
-    H: Copy + Encode,
+    H: Hashable,
 {
     //No samples: the size is under MIN_DICTIONARY_SIZE, or there's no data.
     let dictionary = if samples.is_empty() {

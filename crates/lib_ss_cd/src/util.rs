@@ -1,6 +1,5 @@
 use std::{
     error::Error as StdError,
-    fmt::Display,
     ops::Range,
     sync::Arc,
     thread,
@@ -43,7 +42,7 @@ pub fn read_by_hash<H, R, E>(
     read_stored: &R,
 ) -> Result<Vec<u8>, SpriteShrinkCDError>
 where
-    H: Hashable + Display,
+    H: Hashable,
     R: Fn(ChunkLocation) -> Result<Vec<u8>, E>,
     E: StdError + Send + Sync + 'static,
 {
@@ -55,7 +54,7 @@ where
 /// # Errors
 ///
 /// Returns `UtilError::MissingHash` if `index` doesn't list `hash`.
-fn find_location<H: Hashable + Display>(
+fn find_location<H: Hashable>(
     index: &ChunkMap<H, ChunkLocation>,
     hash: &H,
 ) -> Result<ChunkLocation, UtilError> {
@@ -109,7 +108,7 @@ impl StoredItem {
     /// # Errors
     ///
     /// Returns `UtilError::MissingHash` if `index` doesn't list `hash`.
-    pub fn new<H: Hashable + Display>(
+    pub fn new<H: Hashable>(
         index: &ChunkMap<H, ChunkLocation>,
         hash: &H,
         decoded_len: usize,

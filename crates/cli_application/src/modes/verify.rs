@@ -5,13 +5,11 @@
 //! as extraction does, without writing anything.
 
 use std::{
-    fmt::Display,
     io::{self, BufWriter},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use bitcode::Decode;
 use tracing::debug;
 use sprite_shrink::{
     SSMC_UID, FileHeader, HashType, Hashable, IsCancelled, ParsedSSMC,
@@ -83,7 +81,7 @@ fn dispatch_verify<H>(
     running: &AtomicBool,
 ) -> Result<(usize, u64), CliError>
 where
-    H: Hashable + Display + for<'de> Decode<'de>,
+    H: Hashable,
 {
     match header.format_id {
         SSMC_UID => {
@@ -116,7 +114,7 @@ fn verify_ssmc<H>(
     running: &AtomicBool,
 ) -> Result<(usize, u64), CliError>
 where
-    H: Hashable + Display,
+    H: Hashable,
 {
     let count = prefix.toc.len();
     let mut total = 0_u64;
@@ -168,7 +166,7 @@ fn verify_ssmd<H>(
     running: &AtomicBool,
 ) -> Result<(usize, u64), CliError>
 where
-    H: Hashable + Display,
+    H: Hashable,
 {
     let count = prefix.toc.len();
     let mut total = 0_u64;

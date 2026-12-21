@@ -8,7 +8,7 @@
 
 use std::cmp::Reverse;
 
-use bitcode::{Encode, encode};
+use bitcode::encode;
 use thiserror::Error;
 
 use crate::{
@@ -18,6 +18,7 @@ use crate::{
         FileManifestParent, SSMCFormatData, SSMCTocEntry, SerializedData,
     },
     parsing::check_entry_name,
+    processing::Hashable,
 };
 
 #[derive(Error, Debug)]
@@ -189,7 +190,7 @@ fn metadata_len(toc_len: usize, manifest_len: usize) -> usize {
 
 /// The bytes [`build_ssmc_prefix`] gives `toc` and `manifests`, before the
 /// dictionary and chunk index are added, without building the prefix.
-pub(crate) fn ssmc_metadata_len<H: Encode>(
+pub(crate) fn ssmc_metadata_len<H: Hashable>(
     toc: &[SSMCTocEntry],
     manifests: &[FileManifestParent<H>],
 ) -> u64 {
@@ -213,8 +214,6 @@ pub(crate) fn ssmc_metadata_len<H: Encode>(
 /// * `manifests`: One manifest per file, in the same order as `toc`.
 /// * `comp`: The dictionary and encoded chunk index from
 ///   [`ArchiveBuilder::build`].
-/// * `hash_type`: The hash used for the chunk hashes:
-///   [`HASH_TYPE_XXH3_64`] or [`HASH_TYPE_XXH3_128`].
 ///
 /// # Errors
 ///
@@ -228,16 +227,13 @@ pub(crate) fn ssmc_metadata_len<H: Encode>(
 /// [`ChunkedFiles::compress`]: crate::ChunkedFiles::compress
 /// [`ArchiveBuilder`]: crate::ArchiveBuilder
 /// [`ArchiveBuilder::build`]: crate::ArchiveBuilder::build
-/// [`HASH_TYPE_XXH3_64`]: crate::HASH_TYPE_XXH3_64
-/// [`HASH_TYPE_XXH3_128`]: crate::HASH_TYPE_XXH3_128
 pub fn build_ssmc_prefix<H>(
     toc: &[SSMCTocEntry],
     manifests: &[FileManifestParent<H>],
     comp: &CompressionResult,
-    hash_type: u8,
 ) -> Result<Vec<u8>, SpriteShrinkError>
 where
-    H: Encode,
+    H: Hashable,
 {
     for entry in toc {
         check_entry_name(&entry.filename)?;
@@ -249,7 +245,7 @@ where
     let file_header = FileHeader::build_file_header(
         toc.len(),
         ALGORITHM_ZSTD,
-        hash_type,
+        H::HASH_TYPE.id(),
         SSMC_UID,
         enc_toc.len(),
     )?;

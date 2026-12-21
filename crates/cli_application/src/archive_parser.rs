@@ -5,11 +5,10 @@
 //! header and the metadata before the compressed data, which are the
 //! core components needed to locate and extract the contained files.
 
-use std::{hash::Hash, path::Path};
+use std::path::Path;
 
-use bitcode::Decode;
 use sprite_shrink::{
-    FileHeader, ParsedSSMC, SSMCFormatData, parse_file_header,
+    FileHeader, Hashable, ParsedSSMC, SSMCFormatData, parse_file_header,
     parse_ssmc_format_data, parse_ssmc_prefix,
 };
 use sprite_shrink_cd::{
@@ -105,7 +104,7 @@ pub fn get_ssmc_prefix<H>(
     header: &FileHeader,
 ) -> Result<ParsedSSMC<H>, CliError>
 where
-    for<'de> H: Eq + Hash + Decode<'de>,
+    H: Hashable,
 {
     let end = ssmc_metadata_end(file_path, header)?;
     let prefix = read_archive_prefix(file_path, end)?;
@@ -154,7 +153,7 @@ pub fn get_ssmd_prefix<H>(
     header: &FileHeader,
 ) -> Result<ParsedSSMD<H>, CliError>
 where
-    for<'de> H: Eq + Hash + Decode<'de>,
+    H: Hashable,
 {
     let end = ssmd_metadata_end(file_path, header)?;
     let prefix = read_archive_prefix(file_path, end)?;

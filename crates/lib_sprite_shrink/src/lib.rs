@@ -7,6 +7,11 @@
 //! fetch chunk data, and the write callbacks take the output. Operating
 //! systems differ in how files are opened, locked and read, and a host such
 //! as an emulator may not read from files at all.
+//!
+//! Only `u64` and `u128` can be chunk hashes ([`Hashable`]). They and some
+//! of the types stored in an archive implement `bitcode`'s `Encode` and
+//! `Decode`. That is how the archive is written, not part of this library's
+//! stable interface: a `bitcode` update can change it.
 
 mod archive;
 pub use archive::{

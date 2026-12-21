@@ -204,6 +204,9 @@ impl From<ParsingError> for SsStatus {
             ParsingError::UnsupportedHashType(_) => {
                 SsStatus::UnsupportedHashType
             }
+            // The C layer picks the type from the header, so a C host
+            // can't cause this.
+            ParsingError::HashTypeMismatch { .. } => SsStatus::InternalError,
         }
     }
 }
@@ -250,6 +253,7 @@ mod tests {
     use std::io;
 
     use super::*;
+    use crate::lib_structs::HashType;
 
     /// The C status code `error` maps to.
     fn code(error: SpriteShrinkError) -> i32 {
@@ -348,6 +352,14 @@ mod tests {
             (
                 ParsingError::UnsupportedHashType(0).into(),
                 SsStatus::UnsupportedHashType,
+            ),
+            (
+                ParsingError::HashTypeMismatch {
+                    archive: HashType::Xxh3_64,
+                    asked: HashType::Xxh3_128,
+                }
+                .into(),
+                SsStatus::InternalError,
             ),
             (
                 ParsingError::InvalidEntryName {

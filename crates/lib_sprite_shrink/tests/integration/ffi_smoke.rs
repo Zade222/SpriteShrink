@@ -3,7 +3,6 @@
 
 use std::{
     ffi::{CStr, CString, c_void},
-    hash::Hash,
     marker::PhantomData,
     mem::offset_of,
     ptr, slice,
@@ -13,7 +12,7 @@ use std::{
     },
 };
 
-use bitcode::{Encode, encode};
+use bitcode::encode;
 use sprite_shrink_test_support::assert_bytes_eq;
 use sprite_shrink::{
     HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_DICTIONARY_SIZE, ChunkLocation,
@@ -98,22 +97,18 @@ const DATA_AFTER_PREFIX: &[u8] = b"compressed chunks";
 
 /// An archive for `FILES` built with `build_ssmc_prefix`: the prefix, with
 /// a chunk index that decodes, then `DATA_AFTER_PREFIX`.
-fn rust_archive<H>(hashes: [H; 3], hash_type: u8) -> Vec<u8>
+fn rust_archive<H>(hashes: [H; 3]) -> Vec<u8>
 where
-    H: Copy + Eq + Hash + Encode,
+    H: Hashable,
 {
-    rust_archive_stored_as(hashes, hash_type, 10)
+    rust_archive_stored_as(hashes, 10)
 }
 
 /// [`rust_archive`], with each chunk's stored length in the chunk index
 /// `stored_len`.
-fn rust_archive_stored_as<H>(
-    hashes: [H; 3],
-    hash_type: u8,
-    stored_len: u32,
-) -> Vec<u8>
+fn rust_archive_stored_as<H>(hashes: [H; 3], stored_len: u32) -> Vec<u8>
 where
-    H: Copy + Eq + Hash + Encode,
+    H: Hashable,
 {
     let (toc, manifests) = files_metadata(hashes);
     // Encoded as pairs, which decode as the map the parser reads, in the
@@ -141,8 +136,7 @@ where
         enc_chunk_index,
     };
 
-    let mut archive =
-        build_ssmc_prefix(&toc, &manifests, &comp, hash_type).unwrap();
+    let mut archive = build_ssmc_prefix(&toc, &manifests, &comp).unwrap();
     archive.extend_from_slice(DATA_AFTER_PREFIX);
     archive
 }
@@ -485,12 +479,9 @@ fn c_archive(
 
 /// `files` compressed with the Rust API, in memory, with the settings
 /// `c_archive` uses.
-fn rust_compressed_archive<H>(
-    files: &[(String, Vec<u8>)],
-    hash_type: u8,
-) -> Vec<u8>
+fn rust_compressed_archive<H>(files: &[(String, Vec<u8>)]) -> Vec<u8>
 where
-    H: Hashable + Ord + Encode,
+    H: Hashable,
 {
     let data: Arc<Vec<Vec<u8>>> =
         Arc::new(files.iter().map(|(_, data)| data.clone()).collect());
@@ -521,7 +512,6 @@ where
         dictionary_size: DICTIONARY_SIZE,
         dictionary_training: DictionaryTraining::Fast,
         worker_threads: WORKER_COUNT,
-        hash_type,
     };
     let write = |bytes: &[u8]| {
         stored.extend_from_slice(bytes);
@@ -540,14 +530,8 @@ const STORAGES: [u8; 2] = [SS_STORAGE_MEMORY, SS_STORAGE_SOURCE];
 fn the_compressor_builds_the_archive_the_rust_api_builds() {
     let files = round_trip_files();
     let expected = [
-        (
-            HASH_TYPE_XXH3_64,
-            rust_compressed_archive::<u64>(&files, HASH_TYPE_XXH3_64),
-        ),
-        (
-            HASH_TYPE_XXH3_128,
-            rust_compressed_archive::<u128>(&files, HASH_TYPE_XXH3_128),
-        ),
+        (HASH_TYPE_XXH3_64, rust_compressed_archive::<u64>(&files)),
+        (HASH_TYPE_XXH3_128, rust_compressed_archive::<u128>(&files)),
     ];
     for (hash_type, rust) in expected {
         for storage in STORAGES {
@@ -1320,10 +1304,7 @@ impl FileReader<'_> {
 /// points at bytes that aren't zstd, so nothing here decodes a chunk and
 /// Miri can run it.
 fn listed_archives() -> [Vec<u8>; 2] {
-    [
-        rust_archive([1_u64, 2, 3], HASH_TYPE_XXH3_64),
-        rust_archive([1_u128, 2, 3], HASH_TYPE_XXH3_128),
-    ]
+    [rust_archive([1_u64, 2, 3]), rust_archive([1_u128, 2, 3])]
 }
 
 #[test]
@@ -1392,11 +1373,10 @@ fn a_damaged_or_cut_short_archive_is_refused_on_opening() {
 
     let mut not_ssmc = bytes.clone();
     not_ssmc[..8].copy_from_slice(b"NOTSSMC!");
-    let mut no_such_hash = rust_archive([1_u64, 2, 3], HASH_TYPE_XXH3_64);
+    let mut no_such_hash = rust_archive([1_u64, 2, 3]);
     no_such_hash[offset_of!(FileHeader, hash_type)] = 0xEE;
     // A reader would allocate a chunk's stored length before reading it.
-    let stored_too_long =
-        rust_archive_stored_as([1_u64, 2, 3], HASH_TYPE_XXH3_64, u32::MAX);
+    let stored_too_long = rust_archive_stored_as([1_u64, 2, 3], u32::MAX);
     for (bytes, expected) in [
         (not_ssmc, SsStatus::InvalidArchive),
         (no_such_hash, SsStatus::UnsupportedHashType),

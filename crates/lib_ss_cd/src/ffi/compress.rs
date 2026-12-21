@@ -578,24 +578,19 @@ impl SsmdCompressor {
             }
             write(data)
         };
-        let compress_options = |hash_type| CompressOptions {
+        let compress_options = CompressOptions {
             compression_level: options.compression_level,
             dictionary_size: options.dictionary_size,
             dictionary_training,
             worker_threads: options.worker_count,
-            hash_type,
         };
         let compressed = match chunked {
-            Chunked::U64(discs) => discs.compress(
-                compress_options(HASH_TYPE_XXH3_64),
-                write,
-                progress,
-            ),
-            Chunked::U128(discs) => discs.compress(
-                compress_options(HASH_TYPE_XXH3_128),
-                write,
-                progress,
-            ),
+            Chunked::U64(discs) => {
+                discs.compress(compress_options, write, progress)
+            }
+            Chunked::U128(discs) => {
+                discs.compress(compress_options, write, progress)
+            }
         };
         let compressed = self.finish(compressed)?;
         let result = SsCompressed {

@@ -20,7 +20,6 @@ sprite_shrink_cd = {path = "../lib_ss_cd"}
 # "~" behaves the same as the default "^". Before bumping a minor version,
 # review its changelog. `cargo update --dry-run --verbose` lists held-back
 # updates.
-bitcode = { version = "~0.6", default-features = false }
 bytesize = { version = "~2.0", default-features = false }
 clap = { version = "~4.5", default-features = false, features = ["derive", "help", "std"] }
 confy = { version = "~2.0", default-features = false, features = ["toml_conf"]}

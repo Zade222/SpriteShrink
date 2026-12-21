@@ -21,7 +21,6 @@ use std::{
     },
 };
 
-use bitcode::Encode;
 use sprite_shrink::{
     HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_DICTIONARY_SIZE, ChunkLocation,
     ChunkOptions, ChunkStorage, CompressOptions, CompressionResult,
@@ -147,14 +146,13 @@ struct TestArchive<H> {
     manifests: Vec<DiscManifest<H>>,
 }
 
-fn build<H: Hashable + Encode>(hash_type: u8) -> TestArchive<H> {
-    build_with(hash_type, |_, _| {})
+fn build<H: Hashable>() -> TestArchive<H> {
+    build_with(|_, _| {})
 }
 
 /// The test archive, with its table of contents and manifests changed by
 /// `edit` before they're written.
-fn build_with<H: Hashable + Encode>(
-    hash_type: u8,
+fn build_with<H: Hashable>(
     edit: impl FnOnce(&mut Vec<SSMDTocEntry>, &mut Vec<DiscManifest<H>>),
 ) -> TestArchive<H> {
     let image = image();
@@ -223,7 +221,6 @@ fn build_with<H: Hashable + Encode>(
         subheader_table: &[],
         exception_blob: &[],
         audio_blob_size: flac.len() as u64,
-        hash_type,
     })
     .unwrap();
     let prefix_len = bytes.len();
@@ -576,8 +573,8 @@ fn files_written(writer: Writer) -> Vec<Vec<u8>> {
 
 /// Runs `check` on the test archive in both hash widths, opened both ways.
 fn for_each_archive(check: impl Fn(&Opened, &[DiscManifest<u64>])) {
-    let narrow = build::<u64>(HASH_TYPE_XXH3_64);
-    let wide = build::<u128>(HASH_TYPE_XXH3_128);
+    let narrow = build::<u64>();
+    let wide = build::<u128>();
     for (bytes, manifests) in [
         (&narrow.bytes, narrow.manifests.clone()),
         (&wide.bytes, wide.manifests.iter().map(with_u64_hash).collect()),
@@ -636,7 +633,7 @@ fn an_archive_opened_either_way_describes_its_discs() {
 
 #[test]
 fn a_null_archive_or_out_pointer_is_refused() {
-    let built = build::<u64>(HASH_TYPE_XXH3_64);
+    let built = build::<u64>();
     let reader = Reader::new(Vec::new());
     let archive = open(Open::Memory, &built.bytes, &reader).unwrap();
 
@@ -734,7 +731,7 @@ fn sectors_are_read_in_runs_and_out_of_order() {
 
 #[test]
 fn a_null_reader_archive_or_buffer_is_refused() {
-    let built = build::<u64>(HASH_TYPE_XXH3_64);
+    let built = build::<u64>();
     let reader = Reader::new(Vec::new());
     let archive = open(Open::Memory, &built.bytes, &reader).unwrap();
     let disc_reader = archive.disc_reader(PLAIN).unwrap();
@@ -765,7 +762,7 @@ fn a_null_reader_archive_or_buffer_is_refused() {
 
 #[test]
 fn a_disc_past_the_table_of_contents_or_whose_files_dont_add_up_isnt_opened() {
-    let built = build_with::<u64>(HASH_TYPE_XXH3_64, |_, manifests| {
+    let built = build_with::<u64>(|_, manifests| {
         // The archive has one more manifest than its table of contents
         // lists discs.
         manifests.push(manifests[PLAIN].clone());
@@ -796,7 +793,7 @@ fn a_disc_past_the_table_of_contents_or_whose_files_dont_add_up_isnt_opened() {
 
 #[test]
 fn a_damaged_audio_block_is_damaged_data() {
-    let mut built = build::<u64>(HASH_TYPE_XXH3_64);
+    let mut built = build::<u64>();
     // Break the FLAC stream's marker, so it can't be decoded at all.
     built.bytes[built.prefix_len..built.prefix_len + 4].fill(0);
     let reader = Reader::new(Vec::new());
@@ -814,7 +811,7 @@ fn a_damaged_audio_block_is_damaged_data() {
 
 #[test]
 fn stored_data_past_the_end_of_the_archive_is_damaged_data() {
-    let built = build::<u64>(HASH_TYPE_XXH3_64);
+    let built = build::<u64>();
     // The metadata, without the stored data it points to.
     let cut = &built.bytes[..built.prefix_len];
     let reader = Reader::new(cut.to_vec());
@@ -835,7 +832,7 @@ fn stored_data_past_the_end_of_the_archive_is_damaged_data() {
 
 #[test]
 fn discs_that_cant_be_written_as_asked_are_refused_before_any_write() {
-    let built = build::<u64>(HASH_TYPE_XXH3_64);
+    let built = build::<u64>();
     let reader = Reader::new(Vec::new());
     let archive = open(Open::Memory, &built.bytes, &reader).unwrap();
 
@@ -863,7 +860,7 @@ fn discs_that_cant_be_written_as_asked_are_refused_before_any_write() {
 
 #[test]
 fn a_failing_or_cancelling_callback_stops_the_write_with_its_status() {
-    let built = build::<u64>(HASH_TYPE_XXH3_64);
+    let built = build::<u64>();
     let cancelled = SsCallbackStatus::Cancelled as i32;
     let unknown = 7;
 
@@ -893,7 +890,7 @@ is right after the metadata: a damaged one could load the whole archive.*/
 #[test]
 fn opening_reads_only_the_metadata_even_with_a_gap_before_the_audio() {
     const GAP: usize = 64 * 1024;
-    let built = build::<u64>(HASH_TYPE_XXH3_64);
+    let built = build::<u64>();
     let mut bytes = built.bytes[..built.prefix_len].to_vec();
     bytes.resize(built.prefix_len + GAP, 0);
     bytes.extend_from_slice(&built.bytes[built.prefix_len..]);
@@ -924,7 +921,7 @@ fn opening_reads_only_the_metadata_even_with_a_gap_before_the_audio() {
 opening read up to the archive's end, and the in-memory open accepted it.*/
 #[test]
 fn a_section_reaching_into_the_audio_is_refused_before_reading_it() {
-    let built = build::<u64>(HASH_TYPE_XXH3_64);
+    let built = build::<u64>();
     let mut bytes = built.bytes.clone();
     let header =
         parse_file_header(&bytes[..FileHeader::HEADER_SIZE as usize]).unwrap();
@@ -950,7 +947,7 @@ fn a_section_reaching_into_the_audio_is_refused_before_reading_it() {
 
 #[test]
 fn a_damaged_or_cut_short_archive_is_refused_on_opening() {
-    let built = build::<u64>(HASH_TYPE_XXH3_64);
+    let built = build::<u64>();
     let cut = &built.bytes[..built.prefix_len - 1];
     let reader = Reader::new(cut.to_vec());
 
@@ -1405,9 +1402,9 @@ impl<'a> Compressor<'a> {
 
 /// `host`'s discs compressed with the Rust API, in memory, with the
 /// settings the compressor tests use.
-fn rust_disc_archive<H>(host: &Host, hash_type: u8) -> Vec<u8>
+fn rust_disc_archive<H>(host: &Host) -> Vec<u8>
 where
-    H: Hashable + Ord + Encode,
+    H: Hashable,
 {
     let files: Arc<Vec<Vec<Vec<u8>>>> =
         Arc::new(host.discs.iter().map(|disc| disc.files.clone()).collect());
@@ -1447,7 +1444,6 @@ where
         dictionary_size: c_options.dictionary_size,
         dictionary_training: DictionaryTraining::Fast,
         worker_threads: WORKER_COUNT,
-        hash_type,
     };
     let mut stored = Vec::new();
     let write = |bytes: &[u8]| {
@@ -1466,11 +1462,8 @@ const STORAGES: [u8; 2] = [SS_STORAGE_MEMORY, SS_STORAGE_SOURCE];
 fn the_compressor_builds_the_archive_the_rust_api_builds() {
     let host = Host::new(host_discs());
     let expected = [
-        (HASH_TYPE_XXH3_64, rust_disc_archive::<u64>(&host, HASH_TYPE_XXH3_64)),
-        (
-            HASH_TYPE_XXH3_128,
-            rust_disc_archive::<u128>(&host, HASH_TYPE_XXH3_128),
-        ),
+        (HASH_TYPE_XXH3_64, rust_disc_archive::<u64>(&host)),
+        (HASH_TYPE_XXH3_128, rust_disc_archive::<u128>(&host)),
     ];
     for (hash_type, rust) in expected {
         for storage in STORAGES {
