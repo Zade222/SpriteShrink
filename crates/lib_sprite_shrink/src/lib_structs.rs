@@ -77,8 +77,7 @@ impl HashType {
 ///
 /// # Errors
 ///
-/// Returns `ParsingError::UnsupportedHashType` if `id` isn't the ID of any
-/// [`HashType`].
+/// `SpriteShrinkError::Parsing` if `id` isn't the ID of any [`HashType`].
 impl TryFrom<u8> for HashType {
     type Error = SpriteShrinkError;
 
@@ -303,12 +302,12 @@ impl FileHeader {
     ///
     /// # Errors
     ///
-    /// Returns `ParsingError::UnsupportedHashType` if `hash_type` isn't a
-    /// [`HashType`] ID, since no reader would accept the archive.
+    /// `SpriteShrinkError::Parsing` if `hash_type` isn't a [`HashType`] ID,
+    /// since no reader would accept the archive.
     ///
-    /// Returns `SerializationError::ArchiveTooLarge` if `file_count` doesn't
-    /// fit in a `u32`, or the format data offset,
-    /// `HEADER_SIZE + enc_toc_length`, doesn't.
+    /// `SpriteShrinkError::Serialization` if `file_count` doesn't fit in a
+    /// `u32`, or the format data offset, `HEADER_SIZE + enc_toc_length`,
+    /// doesn't.
     pub fn build_file_header(
         file_count: usize,
         algorithm_code: u16,
@@ -465,8 +464,8 @@ impl FileRegion {
     ///
     /// # Errors
     ///
-    /// `ParsingError::SectionOutOfBounds` if a region's end doesn't fit in
-    /// a `u64` or is past `data_start`: the metadata comes before the data.
+    /// `SpriteShrinkError::Parsing` if a region's end doesn't fit in a `u64` or
+    /// is past `data_start`: the metadata comes before the data.
     pub fn metadata_end(
         regions: &[Self],
         data_start: u64,
@@ -498,8 +497,8 @@ impl FileRegion {
     ///
     /// # Errors
     ///
-    /// Returns `ParsingError::SectionOutOfBounds` if the region ends past
-    /// the end of `bytes`, or its end doesn't fit in a `u64`.
+    /// `SpriteShrinkError::Parsing` if the region ends past the end of `bytes`,
+    /// or its end doesn't fit in a `u64`.
     pub fn bytes_in<'a>(
         &self,
         bytes: &'a [u8],
@@ -771,8 +770,8 @@ impl SSMCFormatData {
     ///
     /// # Errors
     ///
-    /// `ParsingError::SectionOutOfBounds` if a section's end doesn't fit in
-    /// a `u64` or is past `data_offset`.
+    /// `SpriteShrinkError::Parsing` if a section's end doesn't fit in a `u64`
+    /// or is past `data_offset`.
     ///
     /// [`parse_ssmc_prefix`]: crate::parse_ssmc_prefix
     pub fn metadata_end(

@@ -217,9 +217,9 @@ pub(crate) fn ssmc_metadata_len<H: Hashable>(
 ///
 /// # Errors
 ///
-/// Returns `ParsingError::InvalidEntryName` if a file name fails
-/// [`check_entry_name`], since readers would refuse the archive, or
-/// `SerializationError::ArchiveTooLarge` if there are more than `u32::MAX`
+/// `SpriteShrinkError::Parsing` if a file name fails [`check_entry_name`],
+/// since readers would refuse the archive, or
+/// `SpriteShrinkError::Serialization` if there are more than `u32::MAX`
 /// files, or the encoded table of contents is too large for the header's
 /// 32-bit offsets.
 ///

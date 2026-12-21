@@ -50,7 +50,7 @@ pub enum ChunkStorage {
     /// its input when it's needed, checking its hash. Needs memory only for
     /// that index, about 30 bytes per unique chunk, but every input must
     /// stay readable and unchanged until compression finishes. A chunk that
-    /// reads back different gives `ProcessingError::InputChanged`.
+    /// reads back different gives `SpriteShrinkError::Processing`.
     Source,
 }
 
@@ -679,11 +679,11 @@ where
 ///
 /// # Errors
 ///
-/// - `ProcessingError::InvalidWindowSize` for a window size outside
-///   [`MIN_WINDOW_SIZE`] to [`MAX_WINDOW_SIZE`].
-/// - `ParsingError::InvalidEntryName` for a name that fails
+/// - `SpriteShrinkError::Processing` for a window size outside
+///   [`MIN_WINDOW_SIZE`] to [`MAX_WINDOW_SIZE`], or if two inputs have
+///   one name.
+/// - `SpriteShrinkError::Parsing` for a name that fails
 ///   [`check_entry_name`], which readers would refuse.
-/// - `ProcessingError::DuplicateInputName` if two inputs have one name.
 /// - `SpriteShrinkError::External` for an error from `read`.
 /// - `SpriteShrinkError::Cancelled` if `cancelled` returns true, or `read`
 ///   reports a cancellation.
@@ -824,11 +824,12 @@ where
     ///
     /// # Errors
     ///
-    /// - `ProcessingError::InvalidDictionarySize` if `dictionary_size` is
-    ///   more than [`MAX_DICTIONARY_SIZE`](crate::MAX_DICTIONARY_SIZE).
-    /// - `ProcessingError::SampleGeneration` or `ArchiveError` variants if
-    ///   sampling or compressing fails.
-    /// - `ProcessingError::InputChanged` in [`ChunkStorage::Source`] mode.
+    /// - `SpriteShrinkError::Processing` if `dictionary_size` is more than
+    ///   [`MAX_DICTIONARY_SIZE`](crate::MAX_DICTIONARY_SIZE), if the
+    ///   dictionary samples can't be taken, or, in
+    ///   [`ChunkStorage::Source`] mode, if an input changed since it was
+    ///   chunked.
+    /// - `SpriteShrinkError::Archive` if compressing fails.
     /// - `SpriteShrinkError::External` for an error from the read callback.
     /// - `SpriteShrinkError::Cancelled` if the run was cancelled.
     pub fn test_compression(
@@ -867,9 +868,9 @@ where
     ///
     /// # Errors
     ///
-    /// - `ProcessingError::HashMismatchError` naming a file that doesn't
-    ///   rebuild.
-    /// - `ProcessingError::InputChanged` in [`ChunkStorage::Source`] mode.
+    /// - `SpriteShrinkError::Processing` naming a file that doesn't
+    ///   rebuild, or, in [`ChunkStorage::Source`] mode, an input that
+    ///   changed since it was chunked.
     /// - `SpriteShrinkError::External` for an error from the read callback.
     /// - `SpriteShrinkError::Cancelled` if the run was cancelled.
     pub fn verify(
@@ -923,9 +924,12 @@ where
     /// # Errors
     ///
     /// - The compressor's errors, as [`ArchiveBuilder::build`], including
-    ///   `ProcessingError::InvalidDictionarySize`; an error from `write`
-    ///   comes back as `ArchiveError::External` with its message.
-    /// - `ProcessingError::InputChanged` in [`ChunkStorage::Source`] mode.
+    ///   `SpriteShrinkError::Processing` for a dictionary size over
+    ///   [`MAX_DICTIONARY_SIZE`](crate::MAX_DICTIONARY_SIZE). An error from
+    ///   `write` comes back as `SpriteShrinkError::Archive` with its
+    ///   message.
+    /// - `SpriteShrinkError::Processing` in [`ChunkStorage::Source`] mode,
+    ///   if an input changed since it was chunked.
     /// - `SpriteShrinkError::External` for an error from the read callback.
     /// - `SpriteShrinkError::Cancelled` if the run was cancelled or `write`
     ///   reports a cancellation.

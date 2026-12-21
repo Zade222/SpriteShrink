@@ -134,8 +134,8 @@ pub fn build_decoded_map(rle_map: &RleSectorMap) -> Vec<DecodedSectorInfo> {
 /// Expands the disc's exception index into one entry per sector.
 ///
 /// # Errors
-/// `ReconstructionError::ExceptionSectorOutOfRange` when an entry names a
-/// sector at or past `total_sectors`. The index is read from the archive, so
+/// `SpriteShrinkCDError::Reconstruction` when an entry names a sector at or
+/// past `total_sectors`. The index is read from the archive, so
 /// this means the archive is corrupt.
 pub fn expand_exception_index(
     excep_idx: &[(u32, u32)],
@@ -352,11 +352,11 @@ const PROGRESS_SECTORS: usize = 256;
 ///
 /// # Errors
 ///
-/// Returns an error if the manifest fails its checks
-/// (`ReconstructionError::Manifest`), either fetch callback fails, the
-/// chunks or blocks hold less data than the sectors need, a sector can't be
-/// rebuilt, or the rebuilt disc doesn't match the manifest's
-/// `integrity_hash` (`ReconstructionError::HashMismatchError`).
+/// Returns an error if the manifest fails its checks, either fetch callback
+/// fails, the chunks or blocks hold less data than the sectors need, a
+/// sector can't be rebuilt, or the rebuilt disc doesn't match the
+/// manifest's `integrity_hash`. For the last,
+/// [`SpriteShrinkCDError::is_integrity_mismatch`] is true.
 pub fn verify_disc_integrity<A, D, E, H, P>(
     manifest: &DiscManifest<H>,
     exception_index: &[u64],
@@ -832,11 +832,10 @@ fn rebuild_sector_with(
 ///
 /// # Errors
 ///
-/// `ReconstructionError::DataLengthMismatch` if `user_data` or
-/// `exception_data` isn't the length the type needs,
-/// `ReconstructionError::MissingExceptionData` if an exception type has
-/// none, and `ReconstructionError::UnsupportedType` for audio and other
-/// types that aren't rebuilt.
+/// `SpriteShrinkCDError::Reconstruction` if `user_data` or
+/// `exception_data` isn't the length the type needs, if an exception type
+/// has no exception data, and for audio and other types that aren't
+/// rebuilt.
 pub fn rebuild_sector_bitwise(
     user_data: &[u8],
     metadata_bytes: &[u8; 8], //reserved or subheader bytes
@@ -862,11 +861,10 @@ pub fn rebuild_sector_bitwise(
 ///
 /// # Errors
 ///
-/// `ReconstructionError::DataLengthMismatch` if `user_data` or
-/// `exception_data` isn't the length the type needs,
-/// `ReconstructionError::MissingExceptionData` if an exception type has
-/// none, and `ReconstructionError::UnsupportedType` for audio and other
-/// types that aren't rebuilt.
+/// `SpriteShrinkCDError::Reconstruction` if `user_data` or
+/// `exception_data` isn't the length the type needs, if an exception type
+/// has no exception data, and for audio and other types that aren't
+/// rebuilt.
 pub fn rebuild_sector_simd(
     user_data: &[u8],
     metadata_bytes: &[u8; 8], //reserved or subheader bytes
@@ -1170,15 +1168,15 @@ fn audio_items<H: Hashable>(
 ///
 /// # Errors
 ///
-/// Returns an error if the manifest fails its checks
-/// (`ReconstructionError::Manifest`), `indices` doesn't list a chunk or
-/// audio block the disc uses, `read_stored` fails or returns the wrong
-/// number of bytes, a chunk or audio block can't be decompressed, they hold
-/// less data than the sectors need, a sector can't be rebuilt, writing
-/// fails, the rebuilt disc doesn't match the integrity hash, or
-/// `is_cancelled` returns `true`. The first two are found before anything is
-/// read or written; after any other error, `writer` may hold part of the
-/// disc.
+/// Returns an error if the manifest fails its checks, `indices` doesn't
+/// list a chunk or audio block the disc uses, `read_stored` fails or
+/// returns the wrong number of bytes, a chunk or audio block can't be
+/// decompressed, they hold less data than the sectors need, a sector can't
+/// be rebuilt, writing fails, the rebuilt disc doesn't match the integrity
+/// hash ([`SpriteShrinkCDError::is_integrity_mismatch`]), or
+/// `is_cancelled` returns `true`. The first two are found before anything
+/// is read or written; after any other error, `writer` may hold part of
+/// the disc.
 #[expect(
     clippy::too_many_arguments,
     reason = "each archive section is a separate borrow; grouping them is \

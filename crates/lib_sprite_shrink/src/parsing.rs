@@ -344,8 +344,7 @@ impl<H> CheckedManifest<H> {
     ///
     /// # Errors
     ///
-    /// Returns `ParsingError::InvalidManifest` saying which rule the
-    /// manifest breaks.
+    /// `SpriteShrinkError::Parsing` saying which rule the manifest breaks.
     pub fn new(
         manifest: FileManifestParent<H>,
     ) -> Result<Self, SpriteShrinkError> {
@@ -460,14 +459,17 @@ pub fn parse_ssmc_format_data(
 ///
 /// # Errors
 ///
-/// Returns a `ParsingError` if the header is invalid or isn't for an SSMC
-/// archive, the archive's hashes aren't `H`, a section lies outside
-/// `prefix` or ends past the start of the stored data, a section fails to
-/// decode, a file manifest lists a chunk longer than `MAX_CHUNK_LEN`, a
-/// manifest fails the check [`CheckedManifest::new`] makes or disagrees
-/// with its table of contents entry (`InvalidManifest`), a chunk is stored as more bytes than zstd
-/// compresses `MAX_CHUNK_LEN` to at most, or a chunk's absolute offset
-/// doesn't fit in a `u64`.
+/// `SpriteShrinkError::Parsing` if:
+/// - the header is invalid or isn't for an SSMC archive, or the archive's
+///   hashes aren't `H`;
+/// - a section lies outside `prefix` or ends past the start of the stored
+///   data, or fails to decode;
+/// - a file manifest lists a chunk longer than `MAX_CHUNK_LEN`, fails the
+///   check [`CheckedManifest::new`] makes, or disagrees with its table of
+///   contents entry;
+/// - or a chunk is stored as more bytes than zstd compresses
+///   `MAX_CHUNK_LEN` to at most, or its absolute offset doesn't fit in a
+///   `u64`.
 pub fn parse_ssmc_prefix<H>(
     prefix: &[u8],
 ) -> Result<ParsedSSMC<H>, SpriteShrinkError>

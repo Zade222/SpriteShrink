@@ -490,15 +490,13 @@ where
 ///
 /// - `SpriteShrinkError::Cancelled` if either callback reports a
 ///   cancellation.
-/// - `SpriteShrinkError::Archive` with `ArchiveError::Decompression` if
-///   zstd can't load `dictionary` (before any chunk is read) or can't
-///   decode a chunk, with `ChunkTooLong`, `ChunkTooShort` or
-///   `ChunkHashMismatch` for a chunk that fails its checks, and for every
-///   other error: an error from either callback, a
-///   read callback that returns a different number of chunks than it was
-///   asked for, a worker thread that panics or that the OS won't start, or
-///   a `worker_count` of 0 when the available parallelism can't be
-///   determined.
+/// - `SpriteShrinkError::Archive` if zstd can't load `dictionary` (before
+///   any chunk is read) or can't decode a chunk, for a chunk that decodes
+///   to the wrong length or hash, and for every other error: an error
+///   from either callback, a read callback that returns a different
+///   number of chunks than it was asked for, a worker thread that panics
+///   or that the OS won't start, or a `worker_count` of 0 when the
+///   available parallelism can't be determined.
 ///
 /// Nothing after a failed chunk is written.
 pub fn decompress_chunks_with<ERead, EWrite, H, R, W>(
@@ -1095,7 +1093,7 @@ where
     ///
     /// Returns a `SpriteShrinkError` if any step fails, such as reading
     /// chunks for the dictionary samples, compression, or a callback, and
-    /// `ProcessingError::InvalidDictionarySize` for a dictionary size over
+    /// `SpriteShrinkError::Processing` for a dictionary size over
     /// [`MAX_DICTIONARY_SIZE`](crate::MAX_DICTIONARY_SIZE).
     /// `is_cancelled()` is true if a callback reported a cancellation.
     pub fn build(self) -> Result<CompressionResult, SpriteShrinkError> {
@@ -1232,13 +1230,11 @@ where
 ///
 /// # Errors
 ///
-/// This function will return an error if:
-/// * The ZSTD decoder cannot be created with the supplied dictionary, or
-///   the decompression process fails while reading the compressed data
-///   (`ArchiveError::Decompression`), or
-/// * The chunk decodes to more than `max_len` bytes, or more than
-///   [`MAX_CHUNK_LEN`] (`ArchiveError::ChunkTooLong`, with the limit that
-///   applied).
+/// `SpriteShrinkError::Archive` if:
+/// * the zstd decoder can't be created with the supplied dictionary, or
+///   the decompression fails while reading the compressed data;
+/// * or the chunk decodes to more than `max_len` bytes, or more than
+///   [`MAX_CHUNK_LEN`]. The message gives the limit that applied.
 ///
 /// The output is not checked against the chunk's hash or its recorded
 /// length. Chunks are written without a zstd checksum, so most damage to
@@ -1269,10 +1265,9 @@ pub fn decompress_chunk(
 ///
 /// # Errors
 ///
-/// Returns the errors of `decompress_chunk`, with `len` as its limit,
-/// `ArchiveError::ChunkTooShort` if the output is shorter than `len`, or
-/// `ArchiveError::ChunkHashMismatch` if it doesn't hash to `expected` (all
-/// inside `SpriteShrinkError::Archive`).
+/// Returns the errors of `decompress_chunk`, with `len` as its limit, and
+/// `SpriteShrinkError::Archive` if the output is shorter than `len` or
+/// doesn't hash to `expected`.
 ///
 /// Like `decompress_chunk`, this sets up zstd for one chunk; reuse a
 /// [`ChunkDecompressor`] for many.
@@ -1335,8 +1330,7 @@ impl ChunkDecompressor {
     ///
     /// # Errors
     ///
-    /// Returns `ArchiveError::Decompression` (inside
-    /// `SpriteShrinkError::Archive`) if zstd can't load `dictionary`.
+    /// `SpriteShrinkError::Archive` if zstd can't load `dictionary`.
     pub fn new(dictionary: &[u8]) -> Result<Self, SpriteShrinkError> {
         let mut context = zstd::zstd_safe::DCtx::create();
         context.load_dictionary(dictionary).map_err(zstd_error)?;

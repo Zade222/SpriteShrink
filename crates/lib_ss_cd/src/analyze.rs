@@ -171,9 +171,9 @@ fn as_exception(sector: &[u8; 2352], exception: SectorType) -> SectorAnalysis {
 ///
 /// # Errors
 ///
-/// `AnalysisError::NotACueFilePath` for a path with no file name or
-/// folder (such as `/`), a parse error for a sheet that can't be read, and
-/// `AnalysisError::FileSizeError` for a file `size_resolver` can't size.
+/// `SpriteShrinkCDError::Analysis` for a path with no file name or folder
+/// (such as `/`) or a file `size_resolver` can't size, and
+/// `SpriteShrinkCDError::Parse` for a sheet that can't be read.
 pub fn analyze_cue_sheets<F>(
     cue_sheets: &[(PathBuf, String)],
     size_resolver: F,
@@ -220,10 +220,9 @@ where
 ///
 /// # Errors
 ///
-/// `AnalysisError::FileSizeError` for a file `provider` can't size,
-/// `AnalysisError::MalformedBin` for a file that isn't a whole number of
-/// 2352-byte sectors, and `AnalysisError::TooManySectors` if the files
-/// hold more than [`MAX_DISC_SECTORS`] together.
+/// `SpriteShrinkCDError::Analysis` for a file `provider` can't size, a file
+/// that isn't a whole number of 2352-byte sectors, or files that hold more
+/// than [`MAX_DISC_SECTORS`] together.
 pub fn resolve_file_sector_counts(
     cue_sheet: &CueSheet,
     provider: &impl FileSizeProvider,

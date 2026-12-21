@@ -105,18 +105,15 @@ where
     /// gets an error, not an allocation of its sector count.
     ///
     /// # Errors
-    /// - `ReconstructionError::Manifest` when the manifest lists no
-    ///   files or more than `MAX_DISC_FILES`, has more sectors than a
-    ///   disc, or has an audio block or subheader run that's
-    ///   empty, too long, out of order or past the end of the disc.
-    /// - `ReconstructionError::ExceptionSectorOutOfRange` when the
-    ///   manifest's exception index names a sector past the end of the
-    ///   disc.
-    /// - `ReconstructionError::UnorderedIndex` when its audio blocks
-    ///   aren't in sector order or overlap, its LBA map isn't in sector
-    ///   order, or its exception index isn't in sector order or lists a
-    ///   sector twice. The reader finds entries by binary search, which
-    ///   needs the order; the archive is damaged without it.
+    /// `SpriteShrinkCDError::Reconstruction` if the manifest is damaged:
+    /// - it lists no files or more than `MAX_DISC_FILES`, has more sectors
+    ///   than a disc, or has an audio block or subheader run that's empty,
+    ///   too long, out of order or past the end of the disc;
+    /// - its exception index names a sector past the end of the disc;
+    /// - or its audio blocks aren't in sector order or overlap, its LBA map
+    ///   isn't in sector order, or its exception index isn't in sector
+    ///   order or lists a sector twice. The reader finds entries by binary
+    ///   search, which needs the order.
     pub fn new(
         manifest: &'a DiscManifest<H>,
         indices: &'a SSMDIndices<H>,
@@ -174,8 +171,8 @@ where
     /// `first_sector`, counted from the start of the disc from 0.
     ///
     /// # Errors
-    /// - `ReconstructionError::SectorOutOfRange` if the sectors run past
-    ///   the end of the disc, before anything is read.
+    /// - `SpriteShrinkCDError::Reconstruction` if the sectors run past the
+    ///   end of the disc, before anything is read.
     /// - An error saying the archive's data for a sector is damaged or
     ///   missing, or `read_stored`'s error. The sectors before it have been
     ///   written to `out`.

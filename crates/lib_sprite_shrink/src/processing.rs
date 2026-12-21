@@ -637,12 +637,14 @@ where
     ///
     /// # Errors
     ///
-    /// - `ProcessingError::InvalidDictionarySize` if `dictionary_size` is
-    ///   more than [`MAX_DICTIONARY_SIZE`].
-    /// - `ProcessingError::SampleGeneration` or `ArchiveError` variants if
-    ///   sampling or compressing fails.
-    /// - `SpriteShrinkError::External`, or a cancellation, for an error
-    ///   from `get_chunk_data`.
+    /// - `SpriteShrinkError::Processing` if `dictionary_size` is more than
+    ///   [`MAX_DICTIONARY_SIZE`], the dictionary samples can't be taken, or
+    ///   `get_chunk_data` fails while they're read. Only its message is kept.
+    /// - `SpriteShrinkError::Archive` if compressing fails, or
+    ///   `get_chunk_data` fails while chunks are read to compress. Only its
+    ///   message is kept.
+    /// - `SpriteShrinkError::Cancelled` if `get_chunk_data` reports a
+    ///   cancellation.
     pub fn estimate<E, F>(
         &self,
         dictionary_size: u64,
@@ -779,9 +781,9 @@ impl<H: Copy> CheckedManifest<H> {
     ///
     /// # Errors
     ///
-    /// Returns `ProcessingError::SeekOutOfBounds` if the requested range ends
-    /// past the end of the file, including when `seek_offset + seek_length`
-    /// overflows a `u64`.
+    /// `SpriteShrinkError::Processing` if the requested range ends past the end
+    /// of the file, including when `seek_offset + seek_length` overflows a
+    /// `u64`.
     pub fn seek_chunks(
         &self,
         seek_offset: u64,

@@ -167,8 +167,7 @@ fn disc_parts<H>(
 ///
 /// # Errors
 ///
-/// Returns `ParsingError::InvalidEntryName` (inside
-/// `CliError::SpriteShrinkError`) for an unusable name,
+/// Returns `CliError::SpriteShrinkError` for an unusable name,
 /// `CliError::ClashingDiscFiles` for a name a disc's original files share
 /// with another file, `CliError::ClashingNames` for any other two entries
 /// writing one name, or

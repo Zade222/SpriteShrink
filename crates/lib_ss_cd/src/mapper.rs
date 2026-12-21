@@ -53,10 +53,9 @@ pub trait SectorDataProvider {
 ///
 /// # Errors
 ///
-/// - `MapperError::FileCountMismatch` if `file_sec_count` doesn't give one
-///   length per file of the sheet.
-/// - `MapperError::EmptyCueSheet` for a sheet with no files.
-/// - `MapperError::MissingIndex01` for a track without INDEX 01.
+/// - `SpriteShrinkCDError::Mapper` if `file_sec_count` doesn't give one
+///   length per file of the sheet, for a sheet with no files, or for a
+///   track without INDEX 01.
 /// - `SpriteShrinkCDError::Io` with `provider`'s own error, for a sector it
 ///   can't read.
 pub fn analyze_and_map_disc(
@@ -289,8 +288,8 @@ fn get_track_start_sector(track: &Track) -> Result<u32, MapperError> {
 ///
 /// # Errors
 ///
-/// Returns `MapperError::FileCountMismatch` if `file_sec_count` doesn't have
-/// one length per file.
+/// `SpriteShrinkCDError::Mapper` if `file_sec_count` doesn't have one
+/// length per file.
 pub fn disc_files(
     cue_sheet: &CueSheet,
     file_sec_count: &[u32],

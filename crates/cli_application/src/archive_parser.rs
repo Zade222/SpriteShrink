@@ -95,10 +95,9 @@ pub fn parse_rom_indices(
 ///
 /// # Errors
 ///
-/// Returns `ParsingError::SectionOutOfBounds` (inside the library error)
-/// if a metadata section ends past the start of the stored data,
-/// `CliError::DataIntegrity` if the metadata ends past the end of the
-/// file, or an error from reading the file or parsing the metadata.
+/// `CliError::SpriteShrinkError` if a metadata section ends past the start of
+/// the stored data, `CliError::DataIntegrity` if the metadata ends past the end
+/// of the file, or an error from reading the file or parsing the metadata.
 pub fn get_ssmc_prefix<H>(
     file_path: &Path,
     header: &FileHeader,
@@ -119,9 +118,8 @@ where
 ///
 /// # Errors
 ///
-/// Returns `ParsingError::SectionOutOfBounds` (inside the library error)
-/// if a metadata section ends past the start of the stored data, or an
-/// error from reading or parsing the format data.
+/// `CliError::SpriteShrinkError` if a metadata section ends past the start of
+/// the stored data, or an error from reading or parsing the format data.
 pub fn ssmc_metadata_end(
     file_path: &Path,
     header: &FileHeader,
@@ -144,10 +142,9 @@ pub fn ssmc_metadata_end(
 ///
 /// # Errors
 ///
-/// Returns `ParsingError::SectionOutOfBounds` (inside the library error)
-/// if a metadata section ends past the start of the stored data,
-/// `CliError::DataIntegrity` if the metadata ends past the end of the
-/// file, or an error from reading the file or parsing the metadata.
+/// `CliError::SpriteShrinkCDError` if a metadata section ends past the start of
+/// the stored data, `CliError::DataIntegrity` if the metadata ends past the end
+/// of the file, or an error from reading the file or parsing the metadata.
 pub fn get_ssmd_prefix<H>(
     file_path: &Path,
     header: &FileHeader,
@@ -166,7 +163,8 @@ where
 ///
 /// # Errors
 ///
-/// As [`ssmc_metadata_end`].
+/// As [`ssmc_metadata_end`], with the library's errors in
+/// `CliError::SpriteShrinkCDError`.
 pub fn ssmd_metadata_end(
     file_path: &Path,
     header: &FileHeader,

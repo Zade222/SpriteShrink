@@ -371,8 +371,8 @@ impl ExceptionRegistry {
     ///
     /// # Errors
     ///
-    /// Returns `MapperError::TooManyExceptions` if more entries were
-    /// registered than a `u32` ID can number.
+    /// `SpriteShrinkCDError::Mapper` if more entries were registered than a
+    /// `u32` ID can number.
     pub fn sorted_table(&self) -> Result<ExceptionTable, SpriteShrinkCDError> {
         let (entries, new_ids) =
             order_by_bytes(&self.map).ok_or(MapperError::TooManyExceptions)?;
@@ -409,8 +409,8 @@ impl ExceptionTable {
     ///
     /// # Errors
     ///
-    /// Returns `MapperError::UnregisteredException` for an ID the registry
-    /// never handed out. Entries before it have already been replaced.
+    /// `SpriteShrinkCDError::Mapper` for an ID the registry never handed out.
+    /// Entries before it have already been replaced.
     pub fn renumber(
         &self,
         exception_index: &mut [(u32, u32)],
@@ -464,10 +464,9 @@ impl SubheaderRegistry {
     ///
     /// # Errors
     ///
-    /// Returns `MapperError::TooManySubheaders` if more than 65,536
-    /// different subheaders were registered. Their `u16` IDs wrapped around
-    /// during registration, so some discs share IDs that mean different
-    /// subheaders.
+    /// `SpriteShrinkCDError::Mapper` if more than 65,536 different subheaders
+    /// were registered. Their `u16` IDs wrapped around during registration, so
+    /// some discs share IDs that mean different subheaders.
     pub fn sorted_table(&self) -> Result<SubheaderTable, SpriteShrinkCDError> {
         let (entries, new_ids) =
             order_by_bytes(&self.map).ok_or(MapperError::TooManySubheaders)?;
@@ -494,8 +493,8 @@ impl SubheaderTable {
     ///
     /// # Errors
     ///
-    /// Returns `MapperError::UnregisteredSubheader` for an ID the registry
-    /// never handed out. Entries before it have already been replaced.
+    /// `SpriteShrinkCDError::Mapper` for an ID the registry never handed out.
+    /// Entries before it have already been replaced.
     pub fn renumber(
         &self,
         subheader_index: &mut [SubHeaderEntry],
@@ -890,9 +889,8 @@ impl SSMDFormatData {
     ///
     /// # Errors
     ///
-    /// `ParsingError::SectionOutOfBounds` (inside
-    /// `SpriteShrinkCDError::SpriteShrink`) if a section's end doesn't fit
-    /// in a `u64` or is past the start of the stored data.
+    /// `SpriteShrinkCDError::SpriteShrink` if a section's end doesn't fit in
+    /// a `u64` or is past the start of the stored data.
     ///
     /// [`parse_ssmd_prefix`]: crate::parse_ssmd_prefix
     pub fn metadata_end(

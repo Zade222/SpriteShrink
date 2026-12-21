@@ -82,16 +82,21 @@ pub fn parse_ssmd_format_data(
 ///
 /// # Errors
 ///
-/// Returns an error if the header is invalid or isn't for an SSMD
-/// archive, the archive's hashes aren't `H`, a section lies outside
-/// `prefix` or ends past the start of the stored data, a section fails to
-/// decode, a disc's name fails `check_entry_name`,
-/// a disc's manifest fails `check_manifest` (`DecodeError::Manifest`: too
-/// many sectors or files, an audio block empty, too long or past the end
-/// of the disc, or subheader runs empty, out of order, overlapping or past
-/// the end of the disc), a disc lists an empty chunk or one longer than
-/// `MAX_CHUNK_LEN`, the subheader table's length isn't a multiple of 8, or
-/// a chunk's absolute offset doesn't fit in a `u64`.
+/// `SpriteShrinkCDError::SpriteShrink` if:
+/// - the header is invalid, or the archive's hashes aren't `H`;
+/// - a section lies outside `prefix` or ends past the start of the stored
+///   data;
+/// - or a disc's name can't be used as a file name.
+///
+/// `SpriteShrinkCDError::Decode` if:
+/// - the header isn't for an SSMD archive;
+/// - a section fails to decode, or a chunk's absolute offset doesn't fit
+///   in a `u64`;
+/// - a disc's manifest is damaged: too many sectors or files, an audio
+///   block empty, too long or past the end of the disc, or subheader runs
+///   empty, out of order, overlapping or past the end of the disc;
+/// - a disc lists an empty chunk or one longer than `MAX_CHUNK_LEN`;
+/// - or the subheader table's length isn't a multiple of 8.
 pub fn parse_ssmd_prefix<H>(
     prefix: &[u8],
 ) -> Result<ParsedSSMD<H>, SpriteShrinkCDError>
@@ -228,9 +233,8 @@ fn check_manifest_sizes<H>(
 ///
 /// # Errors
 ///
-/// Returns `DecodeError::MetadataDecode` if the bytes don't decode, or
-/// `ParsingError::InvalidEntryName` (inside
-/// `SpriteShrinkCDError::SpriteShrink`) for the first disc whose name can't
+/// `SpriteShrinkCDError::Decode` if the bytes don't decode, or
+/// `SpriteShrinkCDError::SpriteShrink` for the first disc whose name can't
 /// be used as a file name.
 pub fn parse_ssmd_toc(
     bytes: &[u8],

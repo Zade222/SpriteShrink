@@ -1360,13 +1360,14 @@ impl<R, C> std::fmt::Debug for AnalysedDiscs<R, C> {
 ///
 /// # Errors
 ///
-/// - `SpriteShrinkError::Parsing` for a disc name that readers would
-///   refuse, `CompressError::DuplicateDiscName` for two discs with one
-///   name, and `CompressError::UnusableFileNames` for a disc only extracted
-///   as its original files whose files can't be written back.
-/// - `CompressError::FileCountMismatch`, `AnalysisError::MalformedBin` or
-///   `AnalysisError::TooManySectors` for file sizes that don't fit the
-///   sheet, or the mapper's errors for a sheet that doesn't fit the files.
+/// - `SpriteShrinkCDError::SpriteShrink` for a disc name that readers
+///   would refuse.
+/// - `SpriteShrinkCDError::Compress` for two discs with one name, or a
+///   disc only extracted as its original files whose files can't be
+///   written back.
+/// - `SpriteShrinkCDError::Compress` or `SpriteShrinkCDError::Analysis`
+///   for file sizes that don't fit the sheet, and
+///   `SpriteShrinkCDError::Mapper` for a sheet that doesn't fit the files.
 /// - `SpriteShrinkCDError::External` for an error from `read`.
 /// - A cancellation if `cancelled` returns true, or `read` reports one.
 pub fn analyse_discs<R, C, E, P>(
@@ -1492,7 +1493,7 @@ where
     ///
     /// # Errors
     ///
-    /// - `CompressError::InvalidWindowSize` for a window size outside
+    /// - `SpriteShrinkCDError::Compress` for a window size outside
     ///   [`MIN_WINDOW_SIZE`] to [`MAX_WINDOW_SIZE`].
     /// - `SpriteShrinkCDError::External` for an error from `read`.
     /// - A cancellation if `cancelled` returns true, or `read` reports one.
@@ -1579,7 +1580,7 @@ where
 ///
 /// # Errors
 ///
-/// - `CompressError::InvalidWindowSize` for a window size outside
+/// - `SpriteShrinkCDError::Compress` for a window size outside
 ///   [`MIN_WINDOW_SIZE`] to [`MAX_WINDOW_SIZE`], before any disc is read.
 /// - Any error from [`analyse_discs`] or [`AnalysedDiscs::chunk`].
 pub fn chunk_discs<H, R, C, E, P>(
@@ -1675,12 +1676,13 @@ where
     ///
     /// # Errors
     ///
-    /// - `CompressError::InvalidDictionarySize` if `dictionary_size` is
-    ///   more than [`MAX_DICTIONARY_SIZE`].
-    /// - `CompressError::InputChanged` in [`ChunkStorage::Source`] mode.
+    /// - `SpriteShrinkCDError::Compress` if `dictionary_size` is more than
+    ///   [`MAX_DICTIONARY_SIZE`], or, in [`ChunkStorage::Source`] mode, if
+    ///   a disc's files changed since they were chunked.
     /// - `SpriteShrinkCDError::External` for an error from `read`.
     /// - A cancellation if `cancelled` returns true.
-    /// - `SpriteShrinkError` variants if sampling or compressing fails.
+    /// - `SpriteShrinkCDError::SpriteShrink` if sampling or compressing
+    ///   fails.
     pub fn test_compression(
         &self,
         compression_level: i32,
@@ -1739,9 +1741,11 @@ where
     ///
     /// # Errors
     ///
-    /// - `CompressError::DiscDoesNotRebuild` naming a disc that doesn't
-    ///   rebuild, with both hashes.
-    /// - `CompressError::InputChanged` in [`ChunkStorage::Source`] mode.
+    /// - `SpriteShrinkCDError::Compress` naming a disc that doesn't rebuild,
+    ///   with both hashes. [`SpriteShrinkCDError::is_integrity_mismatch`]
+    ///   is true for it.
+    /// - `SpriteShrinkCDError::Compress` in [`ChunkStorage::Source`] mode,
+    ///   if a disc's files changed since they were chunked.
     /// - `SpriteShrinkCDError::External` for an error from the read callback.
     /// - A cancellation if the run was cancelled.
     /// - Any other error from rebuilding a disc.
@@ -1835,12 +1839,13 @@ where
     ///
     /// # Errors
     ///
-    /// - `CompressError::InvalidDictionarySize` if the dictionary size is
-    ///   more than [`MAX_DICTIONARY_SIZE`], or than a 32-bit target can
-    ///   address, before anything is compressed.
+    /// - `SpriteShrinkCDError::Compress` if the dictionary size is more than
+    ///   [`MAX_DICTIONARY_SIZE`], or than a 32-bit target can address,
+    ///   before anything is compressed.
     /// - The compressors' errors; an error from `write` comes back with its
     ///   message only.
-    /// - `CompressError::InputChanged` in [`ChunkStorage::Source`] mode.
+    /// - `SpriteShrinkCDError::Compress` in [`ChunkStorage::Source`] mode,
+    ///   if a disc's files changed since they were chunked.
     /// - `SpriteShrinkCDError::External` for an error from the read callback.
     /// - A cancellation if the run was cancelled or `write` reports one.
     /// - [`build_ssmd_prefix`]'s errors.

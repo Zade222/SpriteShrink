@@ -99,9 +99,8 @@ fn encode_audio_block(
 ///
 /// # Errors
 ///
-/// Returns `FlacError::Init` or `FlacError::Decode` if the block isn't
-/// valid FLAC, or `FlacError::TooLong` if it decodes to more than the
-/// limit.
+/// `SpriteShrinkCDError::Flac` if the block isn't valid FLAC or decodes to
+/// more than the limit.
 pub fn decompress_flac_block(
     flac_block: &[u8],
     max_len: usize,
