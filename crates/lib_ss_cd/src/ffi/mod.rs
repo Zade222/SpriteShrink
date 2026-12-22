@@ -1,7 +1,7 @@
 //! The C interface: open an SSMD archive, read what discs it holds, write
-//! a disc back through a callback, as one file or as its original files,
-//! or read a disc's sectors in any order; and compress discs into an
-//! archive.
+//! a disc back through a callback, as one file, as its original files or
+//! as one file per track (`SsmdLayout`), or read a disc's sectors in any
+//! order; and compress discs into an archive.
 //!
 //! An archive is opened from memory (`ssmd_archive_open_memory`, meant for
 //! a mapped file) or through a read callback

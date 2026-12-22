@@ -13,11 +13,53 @@ use sprite_shrink::{
 };
 
 use crate::{
-    cue_gen::{generate_cue_string, generate_split_cue_string},
+    cue_gen::{generate_cue_string, generate_split_cue_string, track_files},
     decode::{parse_ssmd_format_data, parse_ssmd_prefix},
     ffi::status::FfiError,
-    lib_structs::{SSMD_UID, DiscManifest, ParsedSSMD, SSMDFormatData},
+    lib_structs::{
+        SSMD_UID, DiscFile, DiscManifest, ParsedSSMD, SSMDFormatData,
+    },
 };
+
+/// How a disc is cut into files, for the `layout` argument of
+/// `ssmd_disc_file_count`, `ssmd_disc_file_name`, `ssmd_disc_file_size`,
+/// `ssmd_disc_cue_sheet` and `ssmd_disc_write`, which take it as a
+/// `uint32_t`.
+///
+/// * `SSMD_LAYOUT_JOINED`: one file, named as `ssmd_disc_name` gives. Not
+///   for a GD-ROM or a disc with sessions (see `ssmd_disc_keeps_layout`).
+/// * `SSMD_LAYOUT_ORIGINAL`: the files the disc was archived from, with
+///   their names, in the layout of its CUE sheet.
+/// * `SSMD_LAYOUT_TRACKS`: one file per track, as Redump stores discs,
+///   named `<disc> (Track N).bin` after the disc's name without `.bin`
+///   (two digits from 10 tracks; a one-track disc is `<disc>.bin`). Each
+///   track's pregap, if it's in the data, is at the start of its file.
+//
+// The functions take a `u32`, not this enum: a C caller can pass any
+// number, and an enum argument holding a value with no variant would be
+// undefined behaviour in Rust.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum SsmdLayout {
+    Joined = 0,
+    Original = 1,
+    Tracks = 2,
+}
+
+impl TryFrom<u32> for SsmdLayout {
+    type Error = SsStatus;
+
+    /// The layout numbered `value`, or `InvalidArgument` for a number that
+    /// isn't one.
+    fn try_from(value: u32) -> Result<Self, SsStatus> {
+        match value {
+            0 => Ok(Self::Joined),
+            1 => Ok(Self::Original),
+            2 => Ok(Self::Tracks),
+            _ => Err(SsStatus::InvalidArgument),
+        }
+    }
+}
 
 /// Reads `length` bytes of the archive, starting `offset` bytes from its
 /// start, into `buffer`. One call can cover several chunks stored close
@@ -137,9 +179,60 @@ pub(crate) struct DiscInfo {
     pub(crate) size: u64,
     pub(crate) collection: u8,
     pub(crate) keeps_layout: bool,
+    /// The disc as one file, named `name`.
+    joined: FileLayout,
+    /// The disc as the files it was archived from.
+    pub(crate) original: FileLayout,
+    /// The disc as one file per track, or `NoTrackLayout` if it can't be
+    /// cut that way.
+    tracks: Result<FileLayout, SsStatus>,
+}
+
+impl DiscInfo {
+    /// The files `layout`, an `SsmdLayout` from C, cuts the disc into.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidArgument` for a number that isn't an `SsmdLayout`,
+    /// `SplitRequired` for `Joined` on a disc that keeps its layout, or
+    /// `NoTrackLayout` for `Tracks` on a disc that can't be cut per track.
+    pub(crate) fn layout(&self, layout: u32) -> Result<&FileLayout, SsStatus> {
+        match SsmdLayout::try_from(layout)? {
+            SsmdLayout::Joined if self.keeps_layout => {
+                Err(SsStatus::SplitRequired)
+            }
+            SsmdLayout::Joined => Ok(&self.joined),
+            SsmdLayout::Original => Ok(&self.original),
+            SsmdLayout::Tracks => {
+                self.tracks.as_ref().map_err(|&status| status)
+            }
+        }
+    }
+}
+
+/// The files one layout cuts a disc into.
+pub(crate) struct FileLayout {
     pub(crate) files: Vec<FileInfo>,
-    /// Why the disc can't be written as its files, if it can't.
-    pub(crate) unsplittable: Option<SsStatus>,
+    /// Why the disc can't be written as these files, if it can't.
+    pub(crate) unwritable: Option<SsStatus>,
+}
+
+impl FileLayout {
+    /// `files`, and whether the disc of `size` bytes can be written as
+    /// them.
+    fn new(files: &[DiscFile], size: u64) -> Self {
+        let files: Vec<FileInfo> = files
+            .iter()
+            .map(|file| FileInfo {
+                name: check_entry_name(&file.name)
+                    .ok()
+                    .and_then(|()| CString::new(file.name.as_str()).ok()),
+                size: u64::from(file.sector_count) * 2352,
+            })
+            .collect();
+        let unwritable = unwritable(&files, size);
+        Self { files, unwritable }
+    }
 }
 
 pub(crate) struct FileInfo {
@@ -203,24 +296,22 @@ fn disc_infos<H>(parsed: &ParsedSSMD<H>) -> Result<Vec<DiscInfo>, SsStatus> {
             let name = CString::new(entry.filename.as_str())
                 .map_err(|_nul_byte| SsStatus::InvalidName)?;
             let size = disc_size(manifest);
-            let files: Vec<FileInfo> = manifest
-                .files
-                .iter()
-                .map(|file| FileInfo {
-                    name: check_entry_name(&file.name)
-                        .ok()
-                        .and_then(|()| CString::new(file.name.as_str()).ok()),
-                    size: u64::from(file.sector_count) * 2352,
-                })
-                .collect();
-            let unsplittable = unsplittable(manifest, &files, size);
+            let joined = FileLayout {
+                files: vec![FileInfo { name: Some(name.clone()), size }],
+                unwritable: None,
+            };
+            let original = FileLayout::new(&manifest.files, size);
+            let tracks = track_files(manifest, &entry.filename)
+                .map(|files| FileLayout::new(&files, size))
+                .map_err(|_problem| SsStatus::NoTrackLayout);
             Ok(DiscInfo {
                 name,
                 size,
                 collection: entry.collection_id,
                 keeps_layout: manifest.keeps_layout(),
-                files,
-                unsplittable,
+                joined,
+                original,
+                tracks,
             })
         })
         .collect()
@@ -236,14 +327,11 @@ fn disc_size<H>(manifest: &DiscManifest<H>) -> u64 {
         .saturating_mul(2352)
 }
 
-/// Why a disc can't be written as its files: a name that can't be a file
-/// name, two names that differ only in case (one file would replace the
-/// other on Windows and macOS), or files that don't add up to the disc.
-fn unsplittable<H>(
-    manifest: &DiscManifest<H>,
-    files: &[FileInfo],
-    size: u64,
-) -> Option<SsStatus> {
+/// Why a disc of `size` bytes can't be written as `files`: a name that
+/// can't be a file name, two names that differ only in case (one file
+/// would replace the other on Windows and macOS), or files that don't add
+/// up to the disc.
+fn unwritable(files: &[FileInfo], size: u64) -> Option<SsStatus> {
     /*Damage first: a disc reader refuses only a disc whose files don't add
     up, so that must show even when a name is unusable too.*/
     let total =
@@ -252,8 +340,10 @@ fn unsplittable<H>(
         return Some(SsStatus::DamagedData);
     }
     let mut seen = HashSet::new();
-    let names_ok = files.iter().zip(&manifest.files).all(|(info, file)| {
-        info.name.is_some() && seen.insert(file.name.to_lowercase())
+    let names_ok = files.iter().all(|file| {
+        file.name.as_ref().is_some_and(|name| {
+            seen.insert(name.to_string_lossy().to_lowercase())
+        })
     });
     (!names_ok).then_some(SsStatus::InvalidName)
 }
@@ -658,13 +748,22 @@ pub unsafe extern "C" fn ssmd_disc_keeps_layout(
     }
 }
 
-/// Writes the number of files the disc was archived from (at least 1) to
-/// `out_count`. Files are numbered in the order its CUE sheet listed them.
+/// Writes the number of files `layout` (an `SsmdLayout`) cuts the disc
+/// into, at least 1, to `out_count`. Files are numbered from 0 in the
+/// order they're written.
 ///
 /// # Returns
 ///
-/// `SS_STATUS_OK`, `SS_STATUS_NULL_ARGUMENT` if a pointer is null, or
-/// `SS_STATUS_DISC_OUT_OF_RANGE`.
+/// * `SS_STATUS_OK`.
+/// * `SS_STATUS_NULL_ARGUMENT` if a pointer is null.
+/// * `SS_STATUS_DISC_OUT_OF_RANGE`.
+/// * `SS_STATUS_INVALID_ARGUMENT` if `layout` isn't an `SsmdLayout`.
+/// * `SS_STATUS_SPLIT_REQUIRED` for `SSMD_LAYOUT_JOINED` on a disc that
+///   can only be written as files (see `ssmd_disc_keeps_layout`).
+/// * `SS_STATUS_NO_TRACK_LAYOUT` for `SSMD_LAYOUT_TRACKS` on a disc that
+///   can't be cut per track, such as one with sessions whose tracks share
+///   a file (the status's own description lists every reason). Use
+///   `SSMD_LAYOUT_ORIGINAL` for it.
 ///
 /// # Safety
 ///
@@ -680,26 +779,36 @@ pub unsafe extern "C" fn ssmd_disc_keeps_layout(
 pub unsafe extern "C" fn ssmd_disc_file_count(
     archive: *const SsmdArchive,
     disc: usize,
+    layout: u32,
     out_count: *mut usize,
 ) -> SsStatus {
     // SAFETY: the caller guarantees `archive` is null or a live handle and
     // `out_count` null or valid for writing one `usize`.
-    unsafe { disc_value(archive, disc, out_count, |info| Ok(info.files.len())) }
+    unsafe {
+        disc_value(archive, disc, out_count, |info| {
+            Ok(info.layout(layout)?.files.len())
+        })
+    }
 }
 
-/// Writes the name of file `file` of the disc to `out_name`, as its CUE
-/// sheet's FILE line gave it, as UTF-8 ending in a nul byte. The string
-/// belongs to the archive and stays valid until the archive is freed.
+/// Writes the name of file `file` of the disc, cut as `layout` (an
+/// `SsmdLayout`), to `out_name`, as UTF-8 ending in a nul byte. With
+/// `SSMD_LAYOUT_ORIGINAL` it is the name the CUE sheet's FILE line gave.
+/// The string belongs to the archive and stays valid until the archive is
+/// freed.
 ///
 /// # Returns
 ///
 /// * `SS_STATUS_OK`.
 /// * `SS_STATUS_NULL_ARGUMENT` if a pointer is null.
 /// * `SS_STATUS_DISC_OUT_OF_RANGE` or `SS_STATUS_FILE_OUT_OF_RANGE`.
-/// * `SS_STATUS_INVALID_NAME` if the name can't be used as a file name
-///   in a folder: it is empty, has a path separator, a colon or a control
-///   character, ends with a dot or a space, or is a Windows device name.
-///   The disc can then only be written as one file.
+/// * `SS_STATUS_INVALID_ARGUMENT`, `SS_STATUS_SPLIT_REQUIRED` or
+///   `SS_STATUS_NO_TRACK_LAYOUT` for `layout`, as for
+///   `ssmd_disc_file_count`.
+/// * `SS_STATUS_INVALID_NAME` if an original name can't be used as a file
+///   name in a folder: it is empty, has a path separator, a colon or a
+///   control character, ends with a dot or a space, or is a Windows device
+///   name. The disc can then be written in the other layouts only.
 ///
 /// # Safety
 ///
@@ -715,6 +824,7 @@ pub unsafe extern "C" fn ssmd_disc_file_count(
 pub unsafe extern "C" fn ssmd_disc_file_name(
     archive: *const SsmdArchive,
     disc: usize,
+    layout: u32,
     file: usize,
     out_name: *mut *const c_char,
 ) -> SsStatus {
@@ -722,19 +832,28 @@ pub unsafe extern "C" fn ssmd_disc_file_name(
     // `out_name` null or valid for writing one pointer.
     unsafe {
         disc_value(archive, disc, out_name, |info| {
-            let file = info.files.get(file).ok_or(SsStatus::FileOutOfRange)?;
+            let file = info
+                .layout(layout)?
+                .files
+                .get(file)
+                .ok_or(SsStatus::FileOutOfRange)?;
             let name = file.name.as_ref().ok_or(SsStatus::InvalidName)?;
             Ok(name.as_ptr())
         })
     }
 }
 
-/// Writes the length in bytes of file `file` of the disc to `out_size`.
+/// Writes the length in bytes of file `file` of the disc, cut as `layout`
+/// (an `SsmdLayout`), to `out_size`.
 ///
 /// # Returns
 ///
-/// `SS_STATUS_OK`, `SS_STATUS_NULL_ARGUMENT` if a pointer is null,
-/// `SS_STATUS_DISC_OUT_OF_RANGE` or `SS_STATUS_FILE_OUT_OF_RANGE`.
+/// * `SS_STATUS_OK`.
+/// * `SS_STATUS_NULL_ARGUMENT` if a pointer is null.
+/// * `SS_STATUS_DISC_OUT_OF_RANGE` or `SS_STATUS_FILE_OUT_OF_RANGE`.
+/// * `SS_STATUS_INVALID_ARGUMENT`, `SS_STATUS_SPLIT_REQUIRED` or
+///   `SS_STATUS_NO_TRACK_LAYOUT` for `layout`, as for
+///   `ssmd_disc_file_count`.
 ///
 /// # Safety
 ///
@@ -750,6 +869,7 @@ pub unsafe extern "C" fn ssmd_disc_file_name(
 pub unsafe extern "C" fn ssmd_disc_file_size(
     archive: *const SsmdArchive,
     disc: usize,
+    layout: u32,
     file: usize,
     out_size: *mut u64,
 ) -> SsStatus {
@@ -757,7 +877,8 @@ pub unsafe extern "C" fn ssmd_disc_file_size(
     // `out_size` null or valid for writing one `u64`.
     unsafe {
         disc_value(archive, disc, out_size, |info| {
-            info.files
+            info.layout(layout)?
+                .files
                 .get(file)
                 .map(|file| file.size)
                 .ok_or(SsStatus::FileOutOfRange)
@@ -769,17 +890,17 @@ pub unsafe extern "C" fn ssmd_disc_file_size(
 /// byte, with CRLF line endings, and its length without the nul byte to
 /// `out_len`. Free it with `ssmd_string_free`.
 ///
-/// With `split` false, the sheet is for the disc written as one file named
-/// as `ssmd_disc_name` gives. With `split` true, it is for the disc written
-/// as its original files, in the layout of the sheet it was archived from.
+/// The sheet lists the files `layout` (an `SsmdLayout`) cuts the disc
+/// into, as `ssmd_disc_file_name` names them.
 ///
 /// # Returns
 ///
 /// * `SS_STATUS_OK`.
 /// * `SS_STATUS_NULL_ARGUMENT` if a pointer is null.
 /// * `SS_STATUS_DISC_OUT_OF_RANGE`.
-/// * `SS_STATUS_SPLIT_REQUIRED` with `split` false, for a disc that
-///   can only be written as its files (see `ssmd_disc_keeps_layout`).
+/// * `SS_STATUS_INVALID_ARGUMENT`, `SS_STATUS_SPLIT_REQUIRED` or
+///   `SS_STATUS_NO_TRACK_LAYOUT` for `layout`, as for
+///   `ssmd_disc_file_count`.
 ///
 /// # Safety
 ///
@@ -795,7 +916,7 @@ pub unsafe extern "C" fn ssmd_disc_file_size(
 pub unsafe extern "C" fn ssmd_disc_cue_sheet(
     archive: *const SsmdArchive,
     disc: usize,
-    split: bool,
+    layout: u32,
     out_sheet: *mut *mut c_char,
     out_len: *mut usize,
 ) -> SsStatus {
@@ -808,8 +929,8 @@ pub unsafe extern "C" fn ssmd_disc_cue_sheet(
         Err(status) => return status,
     };
     let sheet = match &archive.parsed {
-        Parsed::U64(parsed) => cue_sheet(archive, parsed, disc, split),
-        Parsed::U128(parsed) => cue_sheet(archive, parsed, disc, split),
+        Parsed::U64(parsed) => cue_sheet(archive, parsed, disc, layout),
+        Parsed::U128(parsed) => cue_sheet(archive, parsed, disc, layout),
     };
     /*A CUE sheet is built from names that were nul-free CStrings and
     numbers, so it has no nul byte.*/
@@ -833,19 +954,22 @@ fn cue_sheet<H: Hashable>(
     archive: &SsmdArchive,
     parsed: &ParsedSSMD<H>,
     disc: usize,
-    split: bool,
+    layout: u32,
 ) -> Result<String, SsStatus> {
-    let info = archive.disc(disc)?;
+    //Checks `layout` for the disc first.
+    archive.disc(disc)?.layout(layout)?;
     let manifest =
         parsed.disc_manifests.get(disc).ok_or(SsStatus::DiscOutOfRange)?;
-    if split {
-        Ok(generate_split_cue_string(manifest))
-    } else if info.keeps_layout {
-        Err(SsStatus::SplitRequired)
-    } else {
-        let entry = parsed.toc.get(disc).ok_or(SsStatus::DiscOutOfRange)?;
-        Ok(generate_cue_string(manifest, &entry.filename))
-    }
+    let entry = parsed.toc.get(disc).ok_or(SsStatus::DiscOutOfRange)?;
+    Ok(match SsmdLayout::try_from(layout)? {
+        SsmdLayout::Joined => generate_cue_string(manifest, &entry.filename),
+        SsmdLayout::Original => generate_split_cue_string(&manifest.files),
+        SsmdLayout::Tracks => {
+            let files = track_files(manifest, &entry.filename)
+                .map_err(|_problem| SsStatus::NoTrackLayout)?;
+            generate_split_cue_string(&files)
+        }
+    })
 }
 
 /// Frees a string from `ssmd_disc_cue_sheet`. A null `string` is ignored.

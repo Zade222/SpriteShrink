@@ -1,5 +1,8 @@
+use thiserror::Error;
+
 use crate::lib_structs::{
-    CueFile, CueSheet, DiscManifest, DiscTrack, MsfTime, Track, TrackIndex,
+    CueFile, CueSheet, DiscFile, DiscIndex, DiscManifest, DiscTrack, MsfTime,
+    Track, TrackIndex,
 };
 
 /// Writes the CUE sheet for a disc extracted to the single file
@@ -9,8 +12,8 @@ use crate::lib_structs::{
 /// their positions in the joined file, with each track's PREGAP and
 /// POSTGAP, the session lines and, for a GD-ROM, the area markers.
 ///
-/// A GD-ROM or a disc with sessions should be written with
-/// [`generate_split_cue_string`] instead (see `DiscManifest::keeps_layout`).
+/// A GD-ROM or a disc with sessions should be written as files instead,
+/// with [`generate_split_cue_string`] (see `DiscManifest::keeps_layout`).
 /// Joined, a GD-ROM's positions can pass 99 minutes, which CUE sheets
 /// can't hold.
 ///
@@ -39,20 +42,20 @@ pub fn generate_cue_string<H>(
     sheet.to_string()
 }
 
-/// Writes the CUE sheet for a disc extracted to its original files, as
-/// its source sheet listed them: each file with its own name, and indices
-/// counted from the start of each file.
+/// Writes the CUE sheet for a disc extracted as the files `files`: its
+/// original files (`DiscManifest::files`) or one file per track
+/// ([`track_files`]). Each file is listed with its own name, and indices
+/// count from the start of each file.
 ///
-/// `manifest` must list at least one file, as every manifest
+/// `files` must list at least one file, as every manifest
 /// [`parse_ssmd_prefix`](crate::parse_ssmd_prefix) returns does: with none,
 /// the sheet is empty.
 #[must_use]
-pub fn generate_split_cue_string<H>(manifest: &DiscManifest<H>) -> String {
-    debug_assert!(!manifest.files.is_empty(), "the manifest lists no files");
+pub fn generate_split_cue_string(files: &[DiscFile]) -> String {
+    debug_assert!(!files.is_empty(), "no files to list");
     let sheet = CueSheet {
         source_filename: String::new(),
-        files: manifest
-            .files
+        files: files
             .iter()
             .map(|file| CueFile {
                 name: file.name.clone(),
@@ -65,6 +68,162 @@ pub fn generate_split_cue_string<H>(manifest: &DiscManifest<H>) -> String {
             .collect(),
     };
     sheet.to_string()
+}
+
+/// Why a disc can't be cut into one file per track.
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
+pub enum TrackSplitProblem {
+    /// The disc has sessions, and a file holds more than one track. In
+    /// such a sheet, as `ImgBurn` and `DiscImageCreator`'s `.img` write
+    /// them, `REM LEAD-OUT` is a position, and the file may or may not
+    /// hold filler for the gap between sessions; the sheet doesn't say
+    /// which.
+    #[error(
+        "Its sessions share a file, and the sheet doesn't say whether the \
+        gap between them is in it."
+    )]
+    SessionsInOneFile,
+
+    /// A track has no INDEX, or an INDEX outside the part of its file
+    /// between the track before it and the track after it.
+    #[error(
+        "Track {0}'s indices don't fit between its neighbours in its file."
+    )]
+    MisplacedTrack(u8),
+
+    /// A track's number is used twice, or is outside 1 to 99, the numbers
+    /// a CD's table of contents can hold. The files would share a name, or
+    /// be more than a disc may have.
+    #[error("Track number {0} is used twice or isn't from 1 to 99.")]
+    TrackNumber(u8),
+
+    /// A file with sectors holds no track, so its sectors would be in no
+    /// track's file.
+    #[error("Its file {0:?} has sectors but no tracks.")]
+    UntrackedFile(String),
+
+    /// The disc has no tracks.
+    #[error("It has no tracks.")]
+    NoTracks,
+}
+
+/// The disc's layout cut into one file per track, as Redump stores discs,
+/// for [`generate_split_cue_string`] and writing the disc's bytes across
+/// files in order.
+///
+/// - Files are named after `disc_name` (its `.bin` extension, in any case,
+///   removed): `<name> (Track N).bin`, with two digits when the disc has 10
+///   or more tracks. A one-track disc is `<name>.bin`.
+/// - Each track's file starts at its first INDEX, so a pregap stored in
+///   the data (INDEX 00) is at the start of its own track's file, and runs
+///   to where the next track in the same original file starts. The first
+///   track of each original file starts at that file's start, so no
+///   sectors are left out.
+/// - PREGAP, POSTGAP, the GD-ROM area markers and session lines carry
+///   over as they are.
+///
+/// # Errors
+///
+/// A [`TrackSplitProblem`] for a disc that can't be cut this way, such as
+/// one with sessions whose tracks share a file, a track whose indices
+/// aren't in order with its neighbours', or a track number used twice.
+/// Such a disc can still be written as its original files.
+pub fn track_files<H>(
+    manifest: &DiscManifest<H>,
+    disc_name: &str,
+) -> Result<Vec<DiscFile>, TrackSplitProblem> {
+    let tracks = || manifest.files.iter().flat_map(|file| &file.tracks);
+    //With each number used once, there are at most 99 files.
+    let mut used = [false; 100];
+    for track in tracks() {
+        match used.get_mut(usize::from(track.number)) {
+            Some(used) if track.number > 0 && !*used => *used = true,
+            _ => return Err(TrackSplitProblem::TrackNumber(track.number)),
+        }
+    }
+    if let Some(file) = manifest
+        .files
+        .iter()
+        .find(|file| file.tracks.is_empty() && file.sector_count > 0)
+    {
+        return Err(TrackSplitProblem::UntrackedFile(file.name.clone()));
+    }
+    if tracks().next().is_none() {
+        return Err(TrackSplitProblem::NoTracks);
+    }
+    if tracks().any(|track| track.session.number > 0)
+        && manifest.files.iter().any(|file| file.tracks.len() > 1)
+    {
+        return Err(TrackSplitProblem::SessionsInOneFile);
+    }
+    let stem = bin_stem(disc_name);
+    let track_count = tracks().count();
+    let name = |number: u8| match track_count {
+        1 => format!("{stem}.bin"),
+        2..10 => format!("{stem} (Track {number}).bin"),
+        _ => format!("{stem} (Track {number:02}).bin"),
+    };
+
+    let mut cut = Vec::with_capacity(track_count);
+    for file in &manifest.files {
+        //Where each track starts in the file; the first at the start.
+        let mut starts = Vec::with_capacity(file.tracks.len());
+        for (position, track) in file.tracks.iter().enumerate() {
+            let first = track.indices.iter().map(|index| index.sector).min();
+            match (position, first) {
+                (0, _) => starts.push(0),
+                (_, Some(sector)) => starts.push(sector),
+                (_, None) => {
+                    return Err(TrackSplitProblem::MisplacedTrack(
+                        track.number,
+                    ));
+                }
+            }
+        }
+        let ends = starts.iter().skip(1).copied().chain([file.sector_count]);
+        for ((track, &start), end) in file.tracks.iter().zip(&starts).zip(ends)
+        {
+            let fits = !track.indices.is_empty()
+                && start < end
+                && track
+                    .indices
+                    .iter()
+                    .all(|index| (start..end).contains(&index.sector));
+            if !fits {
+                return Err(TrackSplitProblem::MisplacedTrack(track.number));
+            }
+            cut.push(DiscFile {
+                name: name(track.number),
+                sector_count: end - start,
+                tracks: vec![DiscTrack {
+                    number: track.number,
+                    track_type: track.track_type,
+                    indices: track
+                        .indices
+                        .iter()
+                        .map(|index| DiscIndex {
+                            number: index.number,
+                            sector: index.sector - start,
+                        })
+                        .collect(),
+                    pregap: track.pregap,
+                    postgap: track.postgap,
+                    area: track.area,
+                    session: track.session,
+                }],
+            });
+        }
+    }
+    Ok(cut)
+}
+
+/// `disc_name` without its `.bin` extension, in any case.
+fn bin_stem(disc_name: &str) -> &str {
+    let cut = disc_name.len().saturating_sub(4);
+    match (disc_name.get(..cut), disc_name.get(cut..)) {
+        (Some(stem), Some(ext)) if ext.eq_ignore_ascii_case(".bin") => stem,
+        _ => disc_name,
+    }
 }
 
 /// `track` for printing, with its indices moved `offset` sectors on.
@@ -91,10 +250,12 @@ fn sheet_track(track: &DiscTrack, offset: u32) -> Track {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use crate::{
         SpriteShrinkCDError,
         cue_parser::parse_cue,
-        lib_structs::{DiscFile, RleSectorMap, SectorType},
+        lib_structs::{RleSectorMap, SectorType},
         mapper::{MapperError, disc_files},
     };
     use super::*;
@@ -301,7 +462,7 @@ FILE \"t3.bin\" BINARY
         {
             let (sheet, _) = from_layout(source, file_sectors, &[]);
             let files = disc_files(&sheet, file_sectors).unwrap();
-            let split = generate_split_cue_string(&manifest(files, &[]));
+            let split = generate_split_cue_string(&files);
             assert_same_sheet(&split, source);
         }
     }
@@ -394,6 +555,184 @@ FILE \"game.bin\" BINARY
             ],
         );
         assert_same_sheet(&generated, DATA_PREGAP);
+    }
+
+    /// The per-track layout of `content` with each file `file_sectors`
+    /// long, for a disc named `game.bin`.
+    fn tracks_of(
+        content: &str,
+        file_sectors: &[u32],
+    ) -> Result<Vec<DiscFile>, TrackSplitProblem> {
+        track_files(&layout(content, file_sectors), "game.bin")
+    }
+
+    /// A manifest of `content`'s layout, with each file `file_sectors`
+    /// long.
+    fn layout(content: &str, file_sectors: &[u32]) -> DiscManifest<u64> {
+        let sheet = parse_cue("game.cue", content).unwrap();
+        manifest(disc_files(&sheet, file_sectors).unwrap(), &[])
+    }
+
+    #[test]
+    fn one_file_is_cut_at_each_track_s_first_index() {
+        // Track 2's pregap (INDEX 00) starts its file; track 3 has a
+        // PREGAP that isn't in the data.
+        let files = tracks_of(
+            "\
+FILE \"disc.bin\" BINARY
+  TRACK 01 MODE2/2352
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    INDEX 00 00:40:00
+    INDEX 01 00:42:00
+  TRACK 03 AUDIO
+    PREGAP 00:02:00
+    INDEX 01 01:00:00
+",
+            &[6000],
+        )
+        .unwrap();
+        let sizes: Vec<(&str, u32)> = files
+            .iter()
+            .map(|file| (file.name.as_str(), file.sector_count))
+            .collect();
+        assert_eq!(
+            sizes,
+            [
+                ("game (Track 1).bin", 3000),
+                ("game (Track 2).bin", 1500),
+                ("game (Track 3).bin", 1500),
+            ]
+        );
+        assert_same_sheet(
+            &generate_split_cue_string(&files),
+            "\
+FILE \"game (Track 1).bin\" BINARY
+  TRACK 01 MODE2/2352
+    INDEX 01 00:00:00
+FILE \"game (Track 2).bin\" BINARY
+  TRACK 02 AUDIO
+    INDEX 00 00:00:00
+    INDEX 01 00:02:00
+FILE \"game (Track 3).bin\" BINARY
+  TRACK 03 AUDIO
+    PREGAP 00:02:00
+    INDEX 01 00:00:00
+",
+        );
+    }
+
+    #[test]
+    fn a_file_s_first_track_keeps_the_sectors_before_its_index() {
+        // The second file's track starts 2 seconds (150 sectors) in.
+        let files = tracks_of(
+            "\
+FILE \"a.bin\" BINARY
+  TRACK 01 MODE1/2352
+    INDEX 01 00:00:00
+FILE \"b.bin\" BINARY
+  TRACK 02 AUDIO
+    INDEX 01 00:02:00
+",
+            &[300, 450],
+        )
+        .unwrap();
+        assert_eq!(files[1].sector_count, 450);
+        assert_eq!(files[1].tracks[0].indices[0].sector, 150);
+    }
+
+    #[test]
+    fn ten_tracks_or_more_get_two_digit_numbers_and_one_gets_none() {
+        let mut sheet = String::from("FILE \"disc.bin\" BINARY\n");
+        for track in 1..=10 {
+            let second = track - 1;
+            write!(
+                sheet,
+                "  TRACK {track:02} AUDIO\n    INDEX 01 00:{second:02}:00\n"
+            )
+            .unwrap();
+        }
+        let files = tracks_of(&sheet, &[10 * 75]).unwrap();
+        assert_eq!(files[0].name, "game (Track 01).bin");
+        assert_eq!(files[9].name, "game (Track 10).bin");
+
+        let one = tracks_of(
+            "FILE \"disc.bin\" BINARY\n  TRACK 01 MODE1/2352\n    \
+            INDEX 01 00:00:00\n",
+            &[300],
+        )
+        .unwrap();
+        assert_eq!(one[0].name, "game.bin");
+    }
+
+    #[test]
+    fn sessions_are_cut_only_when_each_file_holds_one_track() {
+        let files = tracks_of(TWO_SESSIONS, &[300, 450]).unwrap();
+        assert_same_sheet(
+            &generate_split_cue_string(&files),
+            &TWO_SESSIONS
+                .replace("t1.bin", "game (Track 1).bin")
+                .replace("t2.bin", "game (Track 2).bin"),
+        );
+
+        let one_file = "\
+REM SESSION 01
+FILE \"game.bin\" BINARY
+  TRACK 01 AUDIO
+    INDEX 01 00:00:00
+REM LEAD-OUT 00:04:00
+REM SESSION 02
+  TRACK 02 MODE2/2352
+    INDEX 01 00:10:00
+";
+        assert_eq!(
+            tracks_of(one_file, &[1500]),
+            Err(TrackSplitProblem::SessionsInOneFile)
+        );
+    }
+
+    #[test]
+    fn a_disc_whose_tracks_dont_cut_into_files_is_refused() {
+        use TrackSplitProblem::{
+            MisplacedTrack, NoTracks, TrackNumber, UntrackedFile,
+        };
+
+        let track = |number: u8| {
+            format!("  TRACK {number:02} AUDIO\n    INDEX 01 00:00:00\n")
+        };
+        let file = |name: &str| format!("FILE \"{name}\" BINARY\n");
+        let numbered = |numbers: &[u8]| {
+            let mut sheet = String::new();
+            for (position, &number) in numbers.iter().enumerate() {
+                sheet += &file(&format!("{position}.bin"));
+                sheet += &track(number);
+            }
+            sheet
+        };
+        let untracked =
+            format!("{}{}{}", file("a.bin"), track(1), file("b.bin"));
+        for (content, sectors, expected) in [
+            (DATA_PREGAP.to_string(), &[4000][..], MisplacedTrack(2)),
+            (numbered(&[1, 1]), &[10, 10], TrackNumber(1)),
+            (numbered(&[1, 100]), &[10, 10], TrackNumber(100)),
+            (numbered(&[0]), &[10], TrackNumber(0)),
+            (untracked, &[10, 10], UntrackedFile("b.bin".into())),
+        ] {
+            assert_eq!(
+                tracks_of(&content, sectors),
+                Err(expected),
+                "{content}"
+            );
+        }
+
+        // The parser refuses a sheet with no tracks; an archive can still
+        // hold one.
+        let mut empty = layout(DATA_PREGAP, &[4000]);
+        for file in &mut empty.files {
+            file.tracks.clear();
+            file.sector_count = 0;
+        }
+        assert_eq!(track_files(&empty, "game.bin"), Err(NoTracks));
     }
 
     #[test]
