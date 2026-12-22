@@ -144,10 +144,10 @@ impl Write for FileSplitter {
 
 /// Rebuilds disc `disc` and hands its bytes to `write`.
 ///
-/// With `split` false the disc is written as one file, `file_index` 0;
-/// with `split` true, as the files `ssmd_disc_file_count`,
-/// `ssmd_disc_file_name` and `ssmd_disc_file_size` describe, in that
-/// order. Pair it with the matching `ssmd_disc_cue_sheet`.
+/// The disc is written as the files `layout` (an `SsmdLayout`) cuts it
+/// into, in the order and with the lengths `ssmd_disc_file_count` and
+/// `ssmd_disc_file_size` give; `file_index` counts them from 0. Pair it
+/// with `ssmd_disc_cue_sheet` for the same layout.
 ///
 /// `worker_count` is how many threads to use, 0 for one per core. It
 /// starts at least one decoding thread for the data and one for the audio
@@ -162,13 +162,13 @@ impl Write for FileSplitter {
 /// * `SS_STATUS_OK`.
 /// * `SS_STATUS_NULL_ARGUMENT` if `archive` or `write` is null.
 /// * `SS_STATUS_DISC_OUT_OF_RANGE`.
-/// * `SS_STATUS_SPLIT_REQUIRED` with `split` false, for a disc that
-///   can only be written as its files (see `ssmd_disc_keeps_layout`).
-/// * With `split` true, before anything is written:
-///   `SS_STATUS_INVALID_NAME` if a file's name can't be used (see
-///   `ssmd_disc_file_name`) or two names differ only in case, and
-///   `SS_STATUS_DAMAGED_DATA` if the files' lengths don't add up to the
-///   disc's.
+/// * `SS_STATUS_INVALID_ARGUMENT`, `SS_STATUS_SPLIT_REQUIRED` or
+///   `SS_STATUS_NO_TRACK_LAYOUT` for `layout`, as for
+///   `ssmd_disc_file_count`.
+/// * Before anything is written: `SS_STATUS_INVALID_NAME` if a file's
+///   name can't be used (see `ssmd_disc_file_name`) or two names differ
+///   only in case, and `SS_STATUS_DAMAGED_DATA` if the files' lengths
+///   don't add up to the disc's.
 /// * `SS_STATUS_CANCELLED` or `SS_STATUS_CALLBACK_ERROR` if `write`,
 ///   or the archive's read callback, returns that.
 /// * `SS_STATUS_DAMAGED_DATA` if the stored data doesn't rebuild the
@@ -189,7 +189,7 @@ impl Write for FileSplitter {
 pub unsafe extern "C" fn ssmd_disc_write(
     archive: *const SsmdArchive,
     disc: usize,
-    split: bool,
+    layout: u32,
     write: SsmdWriteFn,
     user_data: *mut c_void,
     worker_count: usize,
@@ -202,20 +202,14 @@ pub unsafe extern "C" fn ssmd_disc_write(
     let Some(archive) = (unsafe { archive.as_ref() }) else {
         return SsStatus::NullArgument;
     };
-    let info = match archive.disc(disc) {
-        Ok(info) => info,
+    let files = match archive.disc(disc).and_then(|info| info.layout(layout)) {
+        Ok(files) => files,
         Err(status) => return status,
     };
-    let sizes = if split {
-        if let Some(status) = info.unsplittable {
-            return status;
-        }
-        info.files.iter().map(|file| file.size).collect()
-    } else if info.keeps_layout {
-        return SsStatus::SplitRequired;
-    } else {
-        vec![info.size]
-    };
+    if let Some(status) = files.unwritable {
+        return status;
+    }
+    let sizes = files.files.iter().map(|file| file.size).collect();
     let splitter = FileSplitter::new(write, user_data, sizes);
 
     let written = match &archive.parsed {

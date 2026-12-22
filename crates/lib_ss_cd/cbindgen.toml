@@ -37,3 +37,6 @@ rename_variants = "QualifiedScreamingSnakeCase"
 # The crate's Rust constants, such as NO_COLLECTION, would become
 # unprefixed #defines, so constants are left out.
 item_types = ["enums", "structs", "opaque", "typedefs", "functions"]
+# Functions take a layout as a uint32_t (see SsmdLayout), so no signature
+# names the enum and it must be listed.
+include = ["SsmdLayout"]

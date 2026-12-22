@@ -247,9 +247,9 @@ pub struct Args {
         long,
         help_heading = "Behavior and Output Control",
         default_value_t = false,
-        help = "Extracts each CD as the files it was compressed from,\nwith \
-        their original names, instead of one BIN. GD-ROMs\nand discs with \
-        sessions are always extracted this way."
+        help = "Extracts each disc as one BIN per track, named as\nRedump \
+        names them, instead of one BIN. Without it,\nGD-ROMs and discs with \
+        sessions are extracted as\ntheir original files."
     )]
     pub split_bins: bool,
 

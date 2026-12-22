@@ -110,9 +110,9 @@ pub enum CliError {
     ClashingNames(String),
 
     #[error(
-        "Two files would be written to one name: {0}. A disc's \
-    original files can share names with another disc's; extract each disc \
-    into its own folder, one -e at a time."
+        "Two files would be written to one name: {0}. A disc written as \
+    several files can share a name with another disc's file; extract each \
+    disc into its own folder, one -e at a time."
     )]
     ClashingDiscFiles(String),
 

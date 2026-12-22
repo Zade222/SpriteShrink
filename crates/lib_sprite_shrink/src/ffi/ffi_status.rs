@@ -63,8 +63,8 @@ pub enum SsStatus {
     /// files, aren't read any more; the value stays reserved so the others
     /// keep theirs.
     NoFileLayout = -15,
-    /// The disc is a GD-ROM or has sessions, so it can only be written as
-    /// its original files.
+    /// The disc is a GD-ROM or has sessions, so it can't be written as one
+    /// file.
     SplitRequired = -16,
     /// The chunking window size is outside the supported range.
     InvalidWindowSize = -17,
@@ -81,6 +81,12 @@ pub enum SsStatus {
     /// A disc's CUE sheet can't be parsed, or doesn't fit the disc's
     /// files: a track with no `INDEX 01`, or more files than a disc holds.
     InvalidCueSheet = -22,
+    /// The disc can't be cut into one file per track: its sessions share a
+    /// file, a track's indices are out of order with its neighbours', a
+    /// track number is used twice or isn't from 1 to 99, a file has
+    /// sectors but no tracks, or the disc has no tracks. It can still be
+    /// written as its original files.
+    NoTrackLayout = -23,
 }
 
 /// What a host callback returns.
@@ -288,6 +294,7 @@ mod tests {
             (SsStatus::VerificationFailed, -20),
             (SsStatus::OutOfOrder, -21),
             (SsStatus::InvalidCueSheet, -22),
+            (SsStatus::NoTrackLayout, -23),
         ];
         for (status, expected) in statuses {
             assert_eq!(status as i32, expected, "{status:?}");

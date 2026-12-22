@@ -40,7 +40,7 @@ use sprite_shrink_cd::{
     decompress_flac_block,
     ffi::{
         SsCallbackStatus, SsStatus, SsmdArchive, SsmdCompressor, SsmdDiscInput,
-        SsmdDiscReader, ssmd_archive_disc_count, ssmd_archive_free,
+        SsmdDiscReader, SsmdLayout, ssmd_archive_disc_count, ssmd_archive_free,
         ssmd_archive_open_memory, ssmd_archive_open_reader,
         ssmd_compressor_chunk, ssmd_compressor_compress, ssmd_compressor_free,
         ssmd_compressor_new, ssmd_compressor_set_progress,
@@ -52,7 +52,7 @@ use sprite_shrink_cd::{
         ssmd_disc_write, ssmd_string_free,
     },
     generate_cue_string, generate_split_cue_string, parse_cue_sheet,
-    parse_ssmd_format_data, rebuild_sector_bitwise,
+    parse_ssmd_format_data, rebuild_sector_bitwise, track_files,
 };
 use sprite_shrink_test_support::assert_bytes_eq;
 use xxhash_rust::xxh3::xxh3_64;
@@ -65,6 +65,10 @@ const PLAIN: usize = 0;
 const GDROM: usize = 1;
 const CLASH: usize = 2;
 const FOLDER: usize = 3;
+
+/// The layouts as the C functions take them.
+const JOINED: u32 = SsmdLayout::Joined as u32;
+const ORIGINAL: u32 = SsmdLayout::Original as u32;
 
 /// Five sectors of audio that don't repeat.
 fn image() -> Vec<u8> {
@@ -408,26 +412,44 @@ impl Opened<'_> {
         get(|out| unsafe { ssmd_disc_keeps_layout(self.archive, disc, out) })
     }
 
-    fn file_count(&self, disc: usize) -> Result<usize, SsStatus> {
+    fn file_count(&self, disc: usize, layout: u32) -> Result<usize, SsStatus> {
         // SAFETY: the archive is open and `out` is a local from `get`.
-        get(|out| unsafe { ssmd_disc_file_count(self.archive, disc, out) })
-    }
-
-    fn file_name(&self, disc: usize, file: usize) -> Result<String, SsStatus> {
-        // SAFETY: the archive is open and `out` is a local from `get_str`.
-        get_str(self, |out| unsafe {
-            ssmd_disc_file_name(self.archive, disc, file, out)
+        get(|out| unsafe {
+            ssmd_disc_file_count(self.archive, disc, layout, out)
         })
     }
 
-    fn file_size(&self, disc: usize, file: usize) -> Result<u64, SsStatus> {
+    fn file_name(
+        &self,
+        disc: usize,
+        layout: SsmdLayout,
+        file: usize,
+    ) -> Result<String, SsStatus> {
+        // SAFETY: the archive is open and `out` is a local from `get_str`.
+        get_str(self, |out| unsafe {
+            ssmd_disc_file_name(self.archive, disc, layout as u32, file, out)
+        })
+    }
+
+    fn file_size(
+        &self,
+        disc: usize,
+        layout: SsmdLayout,
+        file: usize,
+    ) -> Result<u64, SsStatus> {
         // SAFETY: the archive is open and `out` is a local from `get`.
-        get(|out| unsafe { ssmd_disc_file_size(self.archive, disc, file, out) })
+        get(|out| unsafe {
+            ssmd_disc_file_size(self.archive, disc, layout as u32, file, out)
+        })
     }
 
     /// The CUE sheet, or `InternalError` if its length isn't the one
     /// reported.
-    fn cue_sheet(&self, disc: usize, split: bool) -> Result<String, SsStatus> {
+    fn cue_sheet(
+        &self,
+        disc: usize,
+        layout: SsmdLayout,
+    ) -> Result<String, SsStatus> {
         let mut sheet = ptr::null_mut();
         let mut len = 0;
         // SAFETY: the archive is open, and both out-pointers are locals.
@@ -435,7 +457,7 @@ impl Opened<'_> {
             ssmd_disc_cue_sheet(
                 self.archive,
                 disc,
-                split,
+                layout as u32,
                 &raw mut sheet,
                 &raw mut len,
             )
@@ -538,10 +560,11 @@ unsafe extern "C" fn write_bytes(
     SsCallbackStatus::Ok as i32
 }
 
+/// Writes disc `disc` as `layout`, an `SsmdLayout` or any other number.
 fn write(
     archive: &Opened,
     disc: usize,
-    split: bool,
+    layout: u32,
     writer: &Writer,
 ) -> SsStatus {
     // SAFETY: the archive is open, and `writer` outlives the call.
@@ -549,7 +572,7 @@ fn write(
         ssmd_disc_write(
             archive.archive,
             disc,
-            split,
+            layout,
             Some(write_bytes),
             ptr::from_ref(writer).cast_mut().cast(),
             2,
@@ -613,21 +636,56 @@ fn an_archive_opened_either_way_describes_its_discs() {
         assert_eq!(archive.collection(FOLDER), Ok(NO_COLLECTION));
         assert_eq!(archive.keeps_layout(PLAIN), Ok(false));
         assert_eq!(archive.keeps_layout(GDROM), Ok(true));
-        assert_eq!(archive.file_count(PLAIN), Ok(3));
-
-        let names: Vec<_> =
-            (0..3).map(|file| archive.file_name(PLAIN, file)).collect();
-        assert_eq!(
-            names,
-            [Ok("a.bin".into()), Ok("empty.bin".into()), Ok("b.bin".into())]
-        );
-        let sizes: Vec<_> =
-            (0..3).map(|file| archive.file_size(PLAIN, file)).collect();
-        assert_eq!(sizes, [Ok(3 * 2352), Ok(0), Ok(2 * 2352)]);
-
-        assert_eq!(archive.file_name(FOLDER, 2), Err(SsStatus::InvalidName));
-        assert_eq!(archive.file_size(PLAIN, 3), Err(SsStatus::FileOutOfRange));
         assert_eq!(archive.size(FOLDER + 1), Err(SsStatus::DiscOutOfRange));
+    });
+}
+
+#[test]
+fn each_layout_gives_its_files() {
+    use SsmdLayout::{Joined, Original, Tracks};
+    for_each_archive(|archive, _| {
+        let files = |disc, layout: SsmdLayout| {
+            let count = archive.file_count(disc, layout as u32).unwrap();
+            (0..count)
+                .map(|file| {
+                    (
+                        archive.file_name(disc, layout, file).unwrap(),
+                        archive.file_size(disc, layout, file).unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let joined = [("plain.bin".into(), 5 * 2352)];
+        assert_eq!(files(PLAIN, Joined), joined);
+        let original = [
+            ("a.bin".into(), 3 * 2352),
+            ("empty.bin".into(), 0),
+            ("b.bin".into(), 2 * 2352),
+        ];
+        assert_eq!(files(PLAIN, Original), original);
+        // The empty file has no track, so no file of its own.
+        let tracks = [
+            ("plain (Track 1).bin".into(), 3 * 2352),
+            ("plain (Track 2).bin".into(), 2 * 2352),
+        ];
+        assert_eq!(files(PLAIN, Tracks), tracks);
+
+        assert_eq!(
+            archive.file_name(FOLDER, Original, 2),
+            Err(SsStatus::InvalidName)
+        );
+        assert_eq!(
+            archive.file_size(PLAIN, Original, 3),
+            Err(SsStatus::FileOutOfRange)
+        );
+        assert_eq!(
+            archive.file_count(GDROM, Joined as u32),
+            Err(SsStatus::SplitRequired)
+        );
+        assert_eq!(
+            archive.file_count(PLAIN, 3),
+            Err(SsStatus::InvalidArgument)
+        );
     });
 }
 
@@ -650,16 +708,23 @@ fn a_null_archive_or_out_pointer_is_refused() {
 #[test]
 fn cue_sheets_are_the_library_s_for_the_layout_asked_for() {
     for_each_archive(|archive, manifests| {
+        let plain = &manifests[PLAIN];
         assert_eq!(
-            archive.cue_sheet(PLAIN, false),
-            Ok(generate_cue_string(&manifests[PLAIN], "plain.bin"))
+            archive.cue_sheet(PLAIN, SsmdLayout::Joined),
+            Ok(generate_cue_string(plain, "plain.bin"))
         );
         assert_eq!(
-            archive.cue_sheet(PLAIN, true),
-            Ok(generate_split_cue_string(&manifests[PLAIN]))
+            archive.cue_sheet(PLAIN, SsmdLayout::Original),
+            Ok(generate_split_cue_string(&plain.files))
         );
         assert_eq!(
-            archive.cue_sheet(GDROM, false),
+            archive.cue_sheet(PLAIN, SsmdLayout::Tracks),
+            Ok(generate_split_cue_string(
+                &track_files(plain, "plain.bin").unwrap()
+            ))
+        );
+        assert_eq!(
+            archive.cue_sheet(GDROM, SsmdLayout::Joined),
             Err(SsStatus::SplitRequired)
         );
     });
@@ -669,7 +734,7 @@ fn cue_sheets_are_the_library_s_for_the_layout_asked_for() {
 fn a_disc_is_written_as_one_file() {
     for_each_archive(|archive, _| {
         let joined = Writer::default();
-        assert_eq!(write(archive, PLAIN, false, &joined), SsStatus::Ok);
+        assert_eq!(write(archive, PLAIN, JOINED, &joined), SsStatus::Ok);
         assert_eq!(files_written(joined), [image()]);
     });
 }
@@ -681,7 +746,7 @@ fn a_disc_is_written_as_its_files() {
     for_each_archive(|archive, _| {
         let image = image();
         let split = Writer::default();
-        assert_eq!(write(archive, PLAIN, true, &split), SsStatus::Ok);
+        assert_eq!(write(archive, PLAIN, ORIGINAL, &split), SsStatus::Ok);
         let (first, second) = image.split_at(3 * SECTOR);
         assert_eq!(
             files_written(split),
@@ -804,7 +869,7 @@ fn a_damaged_audio_block_is_damaged_data() {
         Err(SsStatus::DamagedData)
     );
     assert_eq!(
-        write(&archive, PLAIN, false, &Writer::default()),
+        write(&archive, PLAIN, JOINED, &Writer::default()),
         SsStatus::DamagedData
     );
 }
@@ -823,7 +888,7 @@ fn stored_data_past_the_end_of_the_archive_is_damaged_data() {
             "{how:?}"
         );
         assert_eq!(
-            write(&archive, PLAIN, false, &Writer::default()),
+            write(&archive, PLAIN, JOINED, &Writer::default()),
             SsStatus::DamagedData,
             "{how:?}"
         );
@@ -836,15 +901,16 @@ fn discs_that_cant_be_written_as_asked_are_refused_before_any_write() {
     let reader = Reader::new(Vec::new());
     let archive = open(Open::Memory, &built.bytes, &reader).unwrap();
 
-    for (disc, split, expected) in [
-        (GDROM, false, SsStatus::SplitRequired),
-        (CLASH, true, SsStatus::InvalidName),
-        (FOLDER, true, SsStatus::InvalidName),
-        (FOLDER + 1, false, SsStatus::DiscOutOfRange),
+    for (disc, layout, expected) in [
+        (GDROM, JOINED, SsStatus::SplitRequired),
+        (CLASH, ORIGINAL, SsStatus::InvalidName),
+        (FOLDER, ORIGINAL, SsStatus::InvalidName),
+        (FOLDER + 1, JOINED, SsStatus::DiscOutOfRange),
+        (PLAIN, 3, SsStatus::InvalidArgument),
     ] {
         let writer = Writer::default();
         assert_eq!(
-            write(&archive, disc, split, &writer),
+            write(&archive, disc, layout, &writer),
             expected,
             "disc {disc}"
         );
@@ -853,7 +919,14 @@ fn discs_that_cant_be_written_as_asked_are_refused_before_any_write() {
 
     // SAFETY: the archive is open; the null callback is what's tested.
     let status = unsafe {
-        ssmd_disc_write(archive.archive, PLAIN, false, None, ptr::null_mut(), 1)
+        ssmd_disc_write(
+            archive.archive,
+            PLAIN,
+            JOINED,
+            None,
+            ptr::null_mut(),
+            1,
+        )
     };
     assert_eq!(status, SsStatus::NullArgument);
 }
@@ -872,12 +945,15 @@ fn a_failing_or_cancelling_callback_stops_the_write_with_its_status() {
         let archive = open(Open::Reader, &built.bytes, &reader).unwrap();
         let opening = reader.reads.load(Ordering::Relaxed);
         let writer = Writer { fail_at: Some((1, status)), ..Writer::default() };
-        assert_eq!(write(&archive, PLAIN, true, &writer), expected);
+        assert_eq!(write(&archive, PLAIN, ORIGINAL, &writer), expected);
 
         // The read callback fails on the first read after opening.
         let reader = Reader::failing(built.bytes.clone(), opening, status);
         let archive = open(Open::Reader, &built.bytes, &reader).unwrap();
-        assert_eq!(write(&archive, PLAIN, false, &Writer::default()), expected);
+        assert_eq!(
+            write(&archive, PLAIN, JOINED, &Writer::default()),
+            expected
+        );
         assert_eq!(
             archive.disc_reader(PLAIN).unwrap().read(0, 1),
             Err(expected)
@@ -983,7 +1059,7 @@ fn a_disc_with_data_is_written_and_read_whole() {
     let archive = open(Open::Memory, &bytes, &reader).unwrap();
 
     let writer = Writer::default();
-    assert_eq!(write(&archive, 0, false, &writer), SsStatus::Ok);
+    assert_eq!(write(&archive, 0, JOINED, &writer), SsStatus::Ok);
     let disc = files_written(writer).remove(0);
     assert_eq!(Ok(disc.len() as u64), archive.size(0));
 

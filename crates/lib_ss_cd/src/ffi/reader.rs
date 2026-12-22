@@ -109,7 +109,7 @@ pub unsafe extern "C" fn ssmd_disc_reader_open(
     functions describe. A disc without files, or with names that can't be
     file names, is read by its sector numbers alone, which still hold.*/
     match archive.disc(disc) {
-        Ok(info) if info.unsplittable == Some(SsStatus::DamagedData) => {
+        Ok(info) if info.original.unwritable == Some(SsStatus::DamagedData) => {
             return SsStatus::DamagedData;
         }
         Ok(_) => {}

@@ -1149,7 +1149,7 @@ const TWO_SESSION_CUE: &str = "REM SESSION 01\n\
     \x20   INDEX 01 00:00:00\n";
 
 #[test]
-fn a_disc_in_two_files_is_extracted_joined_or_as_its_files() {
+fn a_disc_in_two_files_is_extracted_joined_or_per_track() {
     let tmp = TempDir::new().unwrap();
     let input_dir = tmp.path().join("input");
     let joined_dir = tmp.path().join("joined");
@@ -1220,7 +1220,10 @@ fn a_disc_in_two_files_is_extracted_joined_or_as_its_files() {
         "1",
         "--split-bins",
     ]);
-    for (name, original) in [("track1.bin", &data), ("track2.bin", &audio)] {
+    // Named after the disc, as Redump names track files.
+    let tracks =
+        [("disc (Track 1).bin", &data), ("disc (Track 2).bin", &audio)];
+    for (name, original) in tracks {
         assert_bytes_eq(
             &fs::read(split_dir.join(name)).unwrap(),
             original,
@@ -1229,9 +1232,73 @@ fn a_disc_in_two_files_is_extracted_joined_or_as_its_files() {
     }
     assert_eq!(
         fs::read_to_string(split_dir.join("disc.cue")).unwrap(),
+        crlf(
+            &cue.replace("track1.bin", tracks[0].0)
+                .replace("track2.bin", tracks[1].0)
+        )
+    );
+    assert_eq!(fs::read_dir(&split_dir).unwrap().count(), 3);
+}
+
+/// With `--split-bins`, a disc whose sessions share one file is written
+/// as that file: the sheet doesn't say whether the gap between sessions
+/// is in it, so it can't be cut per track.
+#[test]
+fn a_disc_whose_sessions_share_a_file_is_not_cut_per_track() {
+    let tmp = TempDir::new().unwrap();
+    let input_dir = tmp.path().join("input");
+    let out_dir = tmp.path().join("extract");
+    let archive = tmp.path().join("enhanced.ssmd");
+    fs::create_dir_all(&input_dir).unwrap();
+    let image = vec![0_u8; 300 * 2352];
+    fs::write(input_dir.join("enhanced.bin"), &image).unwrap();
+    let cue = "REM SESSION 01\n\
+               FILE \"enhanced.bin\" BINARY\n\
+               \x20 TRACK 01 AUDIO\n\
+               \x20   INDEX 01 00:00:00\n\
+               REM SESSION 02\n\
+               \x20 TRACK 02 MODE2/2352\n\
+               \x20   INDEX 01 00:02:00\n";
+    fs::write(input_dir.join("enhanced.cue"), cue).unwrap();
+    run_cli(&[
+        "--mode",
+        "optical",
+        "-i",
+        input_dir.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
+    ]);
+
+    fs::create_dir_all(&out_dir).unwrap();
+    let output = cli_output(&[
+        "-i",
+        archive.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "-e",
+        "1",
+        "--split-bins",
+    ]);
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !reported_error(&output)
+            && printed.contains("sessions share a file")
+            && printed.contains("extracted as its original files"),
+        "output:\n{printed}"
+    );
+    assert_bytes_eq(
+        &fs::read(out_dir.join("enhanced.bin")).unwrap(),
+        &image,
+        "enhanced.bin",
+    );
+    assert_eq!(
+        fs::read_to_string(out_dir.join("enhanced.cue")).unwrap(),
         crlf(cue)
     );
-    assert!(!split_dir.join("disc.bin").exists());
 }
 
 /*Optical auto-tune chunks the classified discs again for each window
@@ -1371,10 +1438,11 @@ fn gdroms_and_discs_with_sessions_are_always_extracted_as_their_files() {
 }
 
 /// A FILE name with a folder in it is read when compressing, but can't be
-/// written back as it was: such a CD is only extracted joined, and such a
-/// GD-ROM isn't archived.
+/// written back as it was. A CD's extracted files are named after the
+/// disc, so it doesn't matter there; a GD-ROM, only extracted as its
+/// original files, isn't archived.
 #[test]
-fn a_file_name_with_a_folder_rules_out_extracting_the_disc_split() {
+fn a_file_name_with_a_folder_rules_out_only_a_gdrom() {
     let tmp = TempDir::new().unwrap();
     let input_dir = tmp.path().join("input");
     let out_dir = tmp.path().join("extract");
@@ -1399,7 +1467,7 @@ fn a_file_name_with_a_folder_rules_out_extracting_the_disc_split() {
         archive.to_str().unwrap(),
     ]);
     fs::create_dir_all(&out_dir).unwrap();
-    let printed = failure_output(&[
+    run_cli(&[
         "-i",
         archive.to_str().unwrap(),
         "-o",
@@ -1408,14 +1476,7 @@ fn a_file_name_with_a_folder_rules_out_extracting_the_disc_split() {
         "1",
         "--split-bins",
     ]);
-    assert!(
-        printed.contains("can't be extracted as its original files")
-            && printed.contains("without --split-bins"),
-        "output:\n{printed}"
-    );
-    assert_eq!(fs::read_dir(&out_dir).unwrap().count(), 0);
-
-    extract_first(&archive, &out_dir);
+    // One track, so one file named as the joined BIN is.
     assert_bytes_eq(
         &fs::read(out_dir.join("disc.bin")).unwrap(),
         &image,

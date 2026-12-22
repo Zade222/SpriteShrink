@@ -89,7 +89,7 @@ pub enum CompressError {
         "{disc}: {problem} GD-ROMs and discs with sessions are only \
         extracted as their original files."
     )]
-    UnusableFileNames { disc: String, problem: SplitBinsProblem },
+    UnusableFileNames { disc: String, problem: OriginalFilesProblem },
 
     /// A disc gives a different number of file sizes than its CUE sheet
     /// has `FILE` lines.
@@ -121,7 +121,7 @@ pub enum CompressError {
 /// Why a disc can't be extracted as its original files, under their own
 /// names beside its CUE sheet. Extraction applies the same checks.
 #[derive(Debug, Error)]
-pub enum SplitBinsProblem {
+pub enum OriginalFilesProblem {
     /// A `FILE` name fails [`check_entry_name`].
     #[error("{0}")]
     UnusableName(#[source] SpriteShrinkError),
@@ -189,22 +189,25 @@ pub fn parse_cue_sheet(
 }
 
 /// Why `sheet`'s files can't all be written back under their own names
-/// beside its CUE sheet, as extraction with split files writes them, or
-/// `None` if they can.
+/// beside its CUE sheet, as extraction as the original files writes them,
+/// or `None` if they can.
 ///
 /// [`chunk_discs`] refuses a disc that is only extracted that way
 /// ([`CueSheet::keeps_layout`]) if this finds a problem. Any other disc can
-/// still be extracted as one BIN file, so a host may warn instead.
+/// still be extracted as one BIN or one file per track
+/// ([`track_files`](crate::track_files)), named after the disc.
 #[must_use]
-pub fn split_bins_problem(sheet: &CueSheet) -> Option<SplitBinsProblem> {
+pub fn original_files_problem(
+    sheet: &CueSheet,
+) -> Option<OriginalFilesProblem> {
     let mut seen = HashSet::new();
     seen.insert(format!("{}.cue", sheet.source_filename).to_lowercase());
     for file in &sheet.files {
         if let Err(err) = check_entry_name(&file.name) {
-            return Some(SplitBinsProblem::UnusableName(err));
+            return Some(OriginalFilesProblem::UnusableName(err));
         }
         if !seen.insert(file.name.to_lowercase()) {
-            return Some(SplitBinsProblem::RepeatedName(file.name.clone()));
+            return Some(OriginalFilesProblem::RepeatedName(file.name.clone()));
         }
     }
     None
@@ -1280,7 +1283,7 @@ pub(crate) fn check_disc_names(
             return Err(CompressError::DuplicateDiscName(name.clone()).into());
         }
         if disc.sheet.keeps_layout()
-            && let Some(problem) = split_bins_problem(&disc.sheet)
+            && let Some(problem) = original_files_problem(&disc.sheet)
         {
             return Err(CompressError::UnusableFileNames {
                 disc: name.clone(),

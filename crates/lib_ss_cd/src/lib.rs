@@ -36,13 +36,16 @@ pub use analyze::analyze_data_sector;
 
 mod compress;
 pub use compress::{
-    AnalysedDiscs, ChunkedDiscs, DiscInput, DiscProgress, SplitBinsProblem,
+    AnalysedDiscs, ChunkedDiscs, DiscInput, DiscProgress, OriginalFilesProblem,
     SsmdProgress, analyse_discs, chunk_discs, parse_cue_sheet,
-    split_bins_problem,
+    original_files_problem,
 };
 
 mod cue_gen;
-pub use cue_gen::{generate_cue_string, generate_split_cue_string};
+pub use cue_gen::{
+    TrackSplitProblem, generate_cue_string, generate_split_cue_string,
+    track_files,
+};
 
 mod cue_parser;
 

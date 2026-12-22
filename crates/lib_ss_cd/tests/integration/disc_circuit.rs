@@ -1159,7 +1159,7 @@ fn a_second_session_s_data_keeps_its_addresses_after_the_gap() {
     assert_reads_back(&disc);
     assert!(disc.manifest.keeps_layout());
     assert_eq!(
-        generate_split_cue_string(&disc.manifest),
+        generate_split_cue_string(&disc.manifest.files),
         TWO_SESSION_CUE.replace('\n', "\r\n")
     );
 }

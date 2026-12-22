@@ -23,9 +23,9 @@ use sprite_shrink::{
 };
 use sprite_shrink_cd::{
     NO_COLLECTION, CueSheet, DiscInput, SpriteShrinkCDError, SsmdProgress,
-    analyse_discs, parse_cue_sheet, split_bins_problem,
+    analyse_discs, parse_cue_sheet, original_files_problem,
 };
-use tracing::{debug, warn};
+use tracing::debug;
 
 use crate::{
     arg_handling::Args,
@@ -387,13 +387,14 @@ fn playlist_key(stem: &str) -> String {
     stem.to_lowercase()
 }
 
-/// Checks that a disc's files can be extracted under their own names, as
-/// `--split-bins` writes them, before anything is compressed.
+/// Checks that a GD-ROM or a disc with sessions can be extracted as its
+/// original files, under their own names, before anything is compressed.
 ///
-/// A GD-ROM or a disc with sessions is only extracted that way (see
-/// `CueSheet::keeps_layout`), so if its names can't be written back it is
-/// refused: it could be archived but never extracted. For any other disc,
-/// a warning says it can't be extracted with `--split-bins`.
+/// Such a disc is never joined into one BIN (see `CueSheet::keeps_layout`),
+/// so if its names can't be written back it is refused: it could be
+/// archived but never extracted. Any other disc is extracted as one BIN or
+/// one file per track, named after the disc, so its file names don't
+/// matter.
 ///
 /// # Errors
 ///
@@ -403,24 +404,19 @@ fn check_original_names(
     sheet: &CueSheet,
     cue_path: &Path,
 ) -> Result<(), CliError> {
-    let Some(problem) = split_bins_problem(sheet) else {
+    if !sheet.keeps_layout() {
         return Ok(());
-    };
-    if sheet.keeps_layout() {
-        return Err(CliError::UnusableName(
+    }
+    match original_files_problem(sheet) {
+        Some(problem) => Err(CliError::UnusableName(
             cue_path.display().to_string(),
             format!(
                 "{problem} GD-ROMs and discs with sessions are only \
                 extracted as their original files."
             ),
-        ));
+        )),
+        None => Ok(()),
     }
-    warn!(
-        "{}: {problem} It can only be extracted as one BIN, not with \
-        --split-bins.",
-        cue_path.display()
-    );
-    Ok(())
 }
 
 #[cfg(test)]
