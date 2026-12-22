@@ -13,7 +13,7 @@ use bitcode::encode;
 use fastcdc::v2020::{AVERAGE_MAX, AVERAGE_MIN};
 use thiserror::Error;
 use xxhash_rust::xxh3::{xxh3_64_with_seed, xxh3_128_with_seed};
-use zstd_sys::{self, ZDICT_params_t};
+use zstd_sys::ZDICT_params_t;
 
 use crate::{
     archive::compress_chunks,

@@ -8,6 +8,9 @@ members = [
 ]
 
 [workspace.package]
+# The oldest Rust that builds every crate; sysinfo 0.40 needs it. Clippy
+# flags any use of a newer standard library API.
+rust-version = "1.95"
 repository = "https://github.com/Zade222/SpriteShrink"
 
 [profile.release]

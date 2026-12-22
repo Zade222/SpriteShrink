@@ -5,6 +5,7 @@ edition = "2024"
 license = "GPL-3.0-only"
 description = "Command-line tool that deduplicates and compresses a game's ROMs and disc images into SpriteShrink archives, and extracts them."
 repository.workspace = true
+rust-version.workspace = true
 keywords = ["rom", "deduplication", "compression", "emulation", "cli"]
 categories = ["command-line-utilities", "compression", "emulators"]
 
@@ -20,8 +21,8 @@ sprite_shrink_cd = {path = "../lib_ss_cd"}
 # "~" behaves the same as the default "^". Before bumping a minor version,
 # review its changelog. `cargo update --dry-run --verbose` lists held-back
 # updates.
-bytesize = { version = "~2.0", default-features = false }
-clap = { version = "~4.5", default-features = false, features = ["derive", "help", "std"] }
+bytesize = { version = "~2.9", default-features = false }
+clap = { version = "~4.6", default-features = false, features = ["derive", "help", "std"] }
 confy = { version = "~2.0", default-features = false, features = ["toml_conf"]}
 ctrlc = { version = "~3.5", default-features = false }
 dhat = { version = "~0.3.3", default-features = false, optional = true }
@@ -33,7 +34,7 @@ human_bytes = { version = "~0.4", default-features = false }
 range-parser = { version = "~0.1.2", default-features = false }
 serde = { version = "~1.0", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "~1.0", default-features = false, features = ["std"] }
-sysinfo = { version = "~0.37", default-features = false, features = ["system"]}
+sysinfo = { version = "~0.40", default-features = false, features = ["system"]}
 tempfile = { version = "~3.27", default-features = false }
 thiserror = { version = "~2.0", default-features = false }
 tracing = { version = "~0.1", default-features = false }

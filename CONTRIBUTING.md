@@ -32,7 +32,7 @@ We welcome contributions to SpriteShrink! This document outlines the guidelines 
 
 To build and contribute to SpriteShrink, you will need:
 
-* **Rust Toolchain:** Install Rust and Cargo using `rustup`. Follow the instructions on the [official Rust website](https://www.rust-lang.org/tools/install).
+* **Rust Toolchain:** Install Rust 1.95 or newer and Cargo using `rustup`. Follow the instructions on the [official Rust website](https://www.rust-lang.org/tools/install).
 * **Platform-specific Build Tools:**
   * **Linux/Unix-like systems (including WSL):** `build-essential` (Debian/Ubuntu), "Development Tools" group (RHEL-based systems), or `base-devel` (Arch Linux), which provide a C compiler (GCC or Clang) and associated build utilities.
   * **macOS:** Xcode and its command-line tools.

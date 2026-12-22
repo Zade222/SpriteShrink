@@ -6,6 +6,7 @@ publish = true
 license = "MPL-2.0"
 description = "Deduplicates and compresses a game's ROM revisions and regional variants into one archive, and reads files back from it."
 repository.workspace = true
+rust-version.workspace = true
 keywords = ["rom", "deduplication", "compression", "zstd", "emulation"]
 categories = ["compression", "emulators"]
 
@@ -20,19 +21,21 @@ crate-type = ["cdylib", "rlib", "staticlib"]
 # review its changelog. `cargo update --dry-run --verbose` lists held-back
 # updates.
 bitcode = { version = "~0.6", default-features = false, features = ["derive"] }
-bytemuck = { version = "~1.23", default-features = false, features = ["derive"] }
-dashmap = { version = "~6.1", default-features = false }
+bytemuck = { version = "~1.25", default-features = false, features = ["derive"] }
+dashmap = { version = "~6.2", default-features = false }
 fastcdc = { version = "~3.2", default-features = false }
-flume = { version = "~0.11", default-features = false }
+flume = { version = "~0.12", default-features = false }
 foldhash = { version = "~0.2", default-features = false, features = ["std"] }
 thiserror = { version = "~2.0", default-features = false}
 xxhash-rust = { version = "~0.8", default-features = false, features = ["xxh3"] }
-zstd = { version = "~0.13", default-features = false, features = ["zdict_builder"] }
-zstd-sys = { version = "~2.0", default-features = false, features = ["experimental"] }
+zstd = { version = "~0.14", default-features = false, features = ["zdict_builder"] }
+zstd-sys = { version = "~2.2", default-features = false, features = ["experimental"] }
 
 [build-dependencies]
 # Without default features: the clap feature is only for cbindgen's own binary.
-cbindgen = { version = "0.29", default-features = false }
+# Pinned: 0.29.2 and later add private types to the C headers. Before moving
+# it, compare the generated headers.
+cbindgen = { version = "=0.29.0", default-features = false }
 
 [dev-dependencies]
 criterion = { version = "~0.8", default-features = false, features = ["cargo_bench_support"] }

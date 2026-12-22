@@ -70,7 +70,7 @@ Alternatively, you can build SpriteShrink from source.
 
 ### Building from Source (for Developers)
 
-To build SpriteShrink from source, you will need the [Rust toolchain](https://www.rust-lang.org/tools/install) installed.
+To build SpriteShrink from source, you will need the [Rust toolchain](https://www.rust-lang.org/tools/install), version 1.95 or newer.
 
 1.  **Clone the repository:**
 
