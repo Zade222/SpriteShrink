@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use human_bytes::human_bytes;
-use serde_json::{self, Value, json, to_string_pretty};
+use serde_json::{Value, json, to_string_pretty};
 use sprite_shrink::{SSMC_UID, FileHeader, SSMCTocEntry, parse_ssmc_toc};
 use sprite_shrink_cd::{NO_COLLECTION, SSMD_UID, SSMDTocEntry, parse_ssmd_toc};
 

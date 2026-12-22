@@ -1,9 +1,7 @@
 use std::cmp::min;
 
 use sysinfo::System;
-use tracing::debug;
-#[cfg(windows)]
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::cli_types::Priority;
 
@@ -35,7 +33,16 @@ use crate::cli_types::Priority;
 pub fn process_in_memory_check(input_data_size: u64) -> bool {
     /*Only the memory figures are read: refreshing everything reads every
     process's /proc entries, tens of thousands of reads on a busy system.*/
-    let mut system_info = System::new();
+    let mut system_info = match System::new() {
+        Ok(system_info) => system_info,
+        Err(error) => {
+            warn!(
+                "Can't read the available memory, so chunks are kept out of \
+                memory, which is slower: {error}"
+            );
+            return false;
+        }
+    };
     system_info.refresh_memory();
 
     let free_mem = system_info.available_memory();
