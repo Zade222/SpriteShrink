@@ -1,6 +1,10 @@
 # The language of the generated header file.
 language = "C"
 
+# Wraps the functions in `extern "C"` for C++, which otherwise can't link to
+# them.
+cpp_compat = true
+
 # usize is size_t, not uintptr_t.
 usize_is_size_t = true
 

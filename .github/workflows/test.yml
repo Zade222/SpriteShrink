@@ -132,6 +132,14 @@ jobs:
           printf '#include "sprite_shrink.h"\n#include "sprite_shrink_cd.h"\n' |
           cc -fsyntax-only -Wall -Wextra -Werror -std=c11 -I. -x c -
 
+      # C++ refuses some declarations that C allows, such as an enum and a
+      # typedef with the same name.
+      - name: Check the headers together as C++
+        working-directory: target/x86_64-unknown-linux-gnu/debug
+        run: >
+          printf '#include "sprite_shrink.h"\n#include "sprite_shrink_cd.h"\n' |
+          c++ -fsyntax-only -Wall -Wextra -Werror -std=c++11 -I. -x c++ -
+
   no-avx2:
     name: CD tests without AVX2
     # Ubuntu 26.04 runners install x86-64-v3 builds of system packages, which
