@@ -141,7 +141,7 @@ Run the full test suite before submitting a pull request:
 cargo test --workspace
 ```
 
-CI runs the tests on Linux and Windows, in both debug and release mode, for every push and pull request. It also checks that the generated C header compiles, runs the `lib_ss_cd` tests under QEMU on an emulated CPU without AVX2 so the non-AVX2 SIMD path is covered, and runs the tests of the `unsafe` code under Miri (see below).
+CI runs the tests on Linux and Windows, in both debug and release mode, for every push and pull request. It also checks that the generated C headers compile as C and C++, runs the `lib_ss_cd` tests under QEMU on an emulated CPU without AVX2 so the non-AVX2 SIMD path is covered, and runs the tests of the `unsafe` code under Miri (see below).
 
 The release profile aborts on panic, but tests need unwinding, so run the release tests the way CI does:
 

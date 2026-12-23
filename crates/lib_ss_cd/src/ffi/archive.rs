@@ -39,7 +39,7 @@ use crate::{
 // number, and an enum argument holding a value with no variant would be
 // undefined behaviour in Rust.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u32)]
+#[repr(C)]
 pub enum SsmdLayout {
     Joined = 0,
     Original = 1,

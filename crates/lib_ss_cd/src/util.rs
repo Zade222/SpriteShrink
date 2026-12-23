@@ -330,7 +330,9 @@ impl Reading {
 /// Workers take turns reading, which costs little on fast storage, where a
 /// run is read much faster than it's decoded. A thread of its own for the
 /// reads was slower with many workers.
-pub const DATA_STREAM: StreamPlan = StreamPlan {
+//
+// The plans aren't `pub`: cbindgen would list `StreamPlan` in the C header.
+pub(crate) const DATA_STREAM: StreamPlan = StreamPlan {
     max_run_items: 64,
     read_ahead: 2 * 1024 * 1024,
     reading: Reading::InTurn,
@@ -345,7 +347,7 @@ pub const DATA_STREAM: StreamPlan = StreamPlan {
 ///
 /// A thread of their own reads them. With one block to a run, taking turns
 /// for each would hold back the decoders on fast storage.
-pub const AUDIO_STREAM: StreamPlan = StreamPlan {
+pub(crate) const AUDIO_STREAM: StreamPlan = StreamPlan {
     max_run_items: 1,
     read_ahead: 16 * 1024 * 1024,
     reading: Reading::OwnThread { batch_bytes: 256 * 1024 },
