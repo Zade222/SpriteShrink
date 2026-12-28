@@ -10,16 +10,16 @@
 //! compressed data through a write callback.
 
 use std::{
-    cmp::min,
     collections::HashSet,
     error::Error,
     hash::Hasher,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read},
+    iter,
     num::NonZeroUsize,
     ops::Range,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
 };
@@ -47,14 +47,11 @@ use crate::{
     lib_error_handling::SpriteShrinkCDError,
     lib_structs::{
         ContentBlock, CueSheet, DataChunkLayout, DiscFile, DiscManifest,
-        ExceptionRegistry, RleSectorMap, SSMDTocEntry, SectorMap, SectorType,
-        SubHeaderEntry, SubheaderRegistry,
+        ExceptionRegistry, RleSectorMap, SSMDTocEntry, SectorMapResult,
+        SectorType, SubHeaderEntry, SubheaderRegistry,
     },
-    mapper::{
-        SectorDataProvider, analyze_and_map_disc, disc_files, rle_encode_map,
-    },
+    mapper::{DiscMapper, SectorDataProvider, disc_files, rle_encode_map},
     reconstruction::{ReconstructionError, verify_disc_integrity},
-    stream::{SectorRegionStream, UserDataStream},
 };
 
 /// Errors from compressing discs.
@@ -149,17 +146,6 @@ pub struct DiscInput {
     pub sheet: CueSheet,
     pub file_sizes: Vec<u64>,
     pub collection_id: u8,
-}
-
-/// Progress of [`chunk_discs`], in bytes of the discs. Each disc is read
-/// twice, and each read adds up to the disc's size.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DiscProgress {
-    /// Bytes read to hash the disc and sort its sectors.
-    Classified(u64),
-    /// Bytes read to cut the disc's data into chunks and its audio into
-    /// blocks.
-    Chunked(u64),
 }
 
 /// Progress of [`ChunkedDiscs::compress`].
@@ -290,13 +276,22 @@ struct ChunkerSizes {
     max: u32,
 }
 
-/// A run of sectors of one type on a disc.
+/// A run of sectors of one type on a disc, from sector `start` to the first
+/// of another type.
 #[derive(Clone, Copy, Debug)]
 struct SectorRun {
     disc: usize,
     start: u32,
-    length: u32,
     sector_type: SectorType,
+}
+
+/// What one disc was cut into: the part of its manifest that depends on
+/// the window size.
+struct DiscCuts<H> {
+    data_stream_layout: Vec<DataChunkLayout<H>>,
+    audio_block_map: Vec<ContentBlock<H>>,
+    new_data: u64,
+    new_audio: u64,
 }
 
 /// `value` as an index or length in memory.
@@ -411,6 +406,25 @@ struct DiscAnalysis {
     subheader_index: Vec<SubHeaderEntry>,
     exception_index: Vec<(u32, u32)>,
     integrity_hash: u64,
+}
+
+impl DiscAnalysis {
+    fn new(
+        disc: usize,
+        files: Vec<DiscFile>,
+        mapped: SectorMapResult,
+        integrity_hash: u64,
+    ) -> Self {
+        Self {
+            disc,
+            files,
+            lba_map: mapped.lba_map,
+            rle_sector_map: rle_encode_map(&mapped.sector_map),
+            subheader_index: mapped.subheader_index,
+            exception_index: mapped.exception_index,
+            integrity_hash,
+        }
+    }
 }
 
 /// The first error the chunk store raised while a compressor read from it.
@@ -581,6 +595,57 @@ where
     C: Fn() -> bool,
     E: Error + IsCancelled + Send + Sync + 'static,
 {
+    /// Checks the discs' names and that each one's file sizes fit its sheet,
+    /// before anything is read.
+    fn new(
+        discs: Vec<DiscInput>,
+        read: R,
+        cancelled: C,
+    ) -> Result<Self, SpriteShrinkCDError> {
+        check_disc_names(&discs)?;
+        let mut file_ends = Vec::with_capacity(discs.len());
+        for disc in &discs {
+            sector_counts(disc)?;
+            file_ends.push(
+                disc.file_sizes
+                    .iter()
+                    .scan(0_u64, |end, &size| {
+                        *end += size;
+                        Some(*end)
+                    })
+                    .collect(),
+            );
+        }
+        Ok(Self { discs, file_ends, read, cancelled })
+    }
+
+    /// The size of disc `disc` in bytes, all its files together.
+    fn disc_len(&self, disc: usize) -> u64 {
+        self.file_ends
+            .get(disc)
+            .and_then(|ends| ends.last())
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Every disc, the largest first: the order to start them in.
+    fn largest_first(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.discs.len()).collect();
+        order.sort_by_key(|&disc| std::cmp::Reverse(self.disc_len(disc)));
+        order
+    }
+
+    /// Sorts `discs`, each with its index in the inputs, by name, the order
+    /// of the table of contents. Names are unique, so the order is the same
+    /// whichever sort does it.
+    fn sort_by_name<T>(&self, discs: &mut [(usize, T)]) {
+        discs.sort_unstable_by_key(|&(disc, _)| {
+            self.discs
+                .get(disc)
+                .map(|input| input.sheet.source_filename.as_str())
+        });
+    }
+
     fn name(&self, disc: usize) -> String {
         self.discs.get(disc).map_or_else(String::new, |input| {
             input.sheet.source_filename.clone()
@@ -639,38 +704,40 @@ where
         stop: &AtomicBool,
         progress: &(dyn Fn(u64) + Sync),
     ) -> Result<DiscAnalysis, SpriteShrinkCDError> {
-        let input = self.discs.get(disc).ok_or_else(|| {
-            CompressError::Internal(format!("no disc {disc}"))
-        })?;
-        let sheet = &input.sheet;
-        let sector_counts = sector_counts(input)?;
-        let files = disc_files(sheet, &sector_counts)?;
-        let disc_len = input.file_sizes.iter().sum();
-
-        let mut reader = DiscReader::new(self, disc, disc_len, stop, progress);
+        let (files, mut mapper) = self.mapper(disc, registries)?;
+        let mut reader = DiscReader::new(self, disc, stop, progress);
         let mut hashing = HashingSectorReader::new(&mut reader);
-        let analysed = analyze_and_map_disc(
-            sheet,
-            &sector_counts,
-            &mut hashing,
-            registries.0,
-            registries.1,
-        );
+        let classified = (0..mapper.sector_count()).try_for_each(|sector| {
+            mapper.classify_next(&hashing.read_sector(sector)?);
+            Ok(())
+        });
         /*Classification read every sector, so this is the whole disc's hash.
         Verification and extraction check the rebuilt disc against it.*/
         let integrity_hash = hashing.finish();
-        let analysed = reader.error_or(analysed)?;
+        reader.error_or(classified)?;
         reader.finish_pass();
+        Ok(DiscAnalysis::new(disc, files, mapper.finish(), integrity_hash))
+    }
 
-        Ok(DiscAnalysis {
-            disc,
-            files,
-            rle_sector_map: rle_encode_map(&analysed.sector_map),
-            lba_map: analysed.lba_map,
-            subheader_index: analysed.subheader_index,
-            exception_index: analysed.exception_index,
-            integrity_hash,
-        })
+    /// The files of disc `disc` for its manifest, and a classifier for its
+    /// sectors that registers what it finds in `registries`.
+    fn mapper<'a>(
+        &self,
+        disc: usize,
+        registries: (&'a SubheaderRegistry, &'a ExceptionRegistry),
+    ) -> Result<(Vec<DiscFile>, DiscMapper<'a>), SpriteShrinkCDError> {
+        let input = self.discs.get(disc).ok_or_else(|| {
+            CompressError::Internal(format!("no disc {disc}"))
+        })?;
+        let sector_counts = sector_counts(input)?;
+        let files = disc_files(&input.sheet, &sector_counts)?;
+        let mapper = DiscMapper::new(
+            &input.sheet,
+            &sector_counts,
+            registries.0,
+            registries.1,
+        )?;
+        Ok((files, mapper))
     }
 }
 
@@ -681,6 +748,11 @@ where
     C: Fn() -> bool,
     E: Error + IsCancelled + Send + Sync + 'static,
 {
+    /// Empty stores, kept as `storage` says.
+    fn new(inputs: Arc<Inputs<R, C>>, storage: ChunkStorage) -> Self {
+        Self { inputs, data: Store::new(storage), audio: Store::new(storage) }
+    }
+
     /// Reads the bytes at `chunks`' locations back from their discs,
     /// checks each still has its hash, and calls `visit` with each one's
     /// bytes, in order. Chunks whose sectors lie next to each other on a
@@ -818,108 +890,124 @@ where
         }
     }
 
-    /// Cuts the data of the disc `analysis` describes into chunks and its
-    /// audio into blocks, reading it once from start to end, adds them to
-    /// the stores, and returns its manifest with the sizes of the new data
-    /// and audio. `stop` is set when another disc has failed.
+    /// Cuts up the disc `analysis` describes again, reading it once from
+    /// start to end, and adds its chunks and blocks to the stores. `stop` is
+    /// set when another disc has failed.
     fn chunk_disc(
         &self,
         analysis: &DiscAnalysis,
         sizes: ChunkerSizes,
         stop: &AtomicBool,
         progress: &(dyn Fn(u64) + Sync),
-    ) -> Result<(DiscManifest<H>, u64, u64), SpriteShrinkCDError> {
+    ) -> Result<DiscCuts<H>, SpriteShrinkCDError> {
         let disc = analysis.disc;
-        let disc_len = self
-            .inputs
-            .discs
-            .get(disc)
-            .ok_or_else(|| CompressError::Internal(format!("no disc {disc}")))?
-            .file_sizes
-            .iter()
-            .sum();
-        let mut reader =
-            DiscReader::new(&self.inputs, disc, disc_len, stop, progress);
+        let runs = &analysis.rle_sector_map.runs;
+        let mut types = runs.iter().flat_map(|&(length, sector_type)| {
+            iter::repeat_n(sector_type, length as usize)
+        });
+        let mut reader = DiscReader::new(&self.inputs, disc, stop, progress);
+        let mut sectors = TypedSectors::new(
+            &mut reader,
+            runs.iter().map(|&(length, _)| length).sum(),
+            |_| types.next().unwrap_or(SectorType::None),
+        );
+        let cuts = self.cut_disc(&mut sectors, disc, sizes);
+        let cuts = reader.error_or(cuts)?;
+        reader.finish_pass();
+        Ok(cuts)
+    }
 
-        let rle_sector_map = &analysis.rle_sector_map;
-        let mut data_stream_layout = Vec::new();
-        let mut audio_block_map = Vec::new();
-        let mut new_data = 0_u64;
-        let mut new_audio = 0_u64;
-        let mut run_start = 0_u32;
+    /// Classifies disc `disc`'s sectors and cuts it up in one read of it,
+    /// from start to end: [`Inputs::analyse_disc`] and
+    /// [`Shared::chunk_disc`] together, with the arguments of both.
+    fn analyse_and_chunk_disc(
+        &self,
+        disc: usize,
+        registries: (&SubheaderRegistry, &ExceptionRegistry),
+        sizes: ChunkerSizes,
+        stop: &AtomicBool,
+        progress: &(dyn Fn(u64) + Sync),
+    ) -> Result<(DiscAnalysis, DiscCuts<H>), SpriteShrinkCDError> {
+        let (files, mut mapper) = self.inputs.mapper(disc, registries)?;
+        let mut reader = DiscReader::new(&self.inputs, disc, stop, progress);
+        let mut hashing = HashingSectorReader::new(&mut reader);
+        let mut sectors =
+            TypedSectors::new(&mut hashing, mapper.sector_count(), |data| {
+                mapper.classify_next(data)
+            });
+        let cuts = self.cut_disc(&mut sectors, disc, sizes);
+        let integrity_hash = hashing.finish();
+        let cuts = reader.error_or(cuts)?;
+        reader.finish_pass();
+        let analysis =
+            DiscAnalysis::new(disc, files, mapper.finish(), integrity_hash);
+        Ok((analysis, cuts))
+    }
 
-        for &(run_length, sector_type) in &rle_sector_map.runs {
-            let run = SectorRun {
-                disc,
-                start: run_start,
-                length: run_length,
-                sector_type,
-            };
-            let result = if let Some(range) = sector_type.user_data_range() {
-                self.chunk_data_run(
-                    &mut reader,
-                    run,
-                    range,
-                    sizes,
-                    &mut data_stream_layout,
-                    &mut new_data,
-                )
+    /// Cuts disc `disc`'s data into chunks and its audio into blocks,
+    /// taking every one of `sectors`, and adds them to the stores.
+    fn cut_disc<P, F>(
+        &self,
+        sectors: &mut TypedSectors<'_, P, F>,
+        disc: usize,
+        sizes: ChunkerSizes,
+    ) -> Result<DiscCuts<H>, SpriteShrinkCDError>
+    where
+        P: SectorDataProvider,
+        F: FnMut(&[u8; SECTOR_LEN]) -> SectorType,
+    {
+        let mut cuts = DiscCuts {
+            data_stream_layout: Vec::new(),
+            audio_block_map: Vec::new(),
+            new_data: 0,
+            new_audio: 0,
+        };
+        let mut block =
+            Vec::with_capacity(AUDIO_BLOCK_SECTORS as usize * SECTOR_LEN);
+        /*Each turn takes at least the sector it loads. A run of audio longer
+        than a block takes several turns.*/
+        while let Some((start, sector_type)) = sectors.load()? {
+            let run = SectorRun { disc, start, sector_type };
+            if let Some(range) = sector_type.user_data_range() {
+                self.chunk_data_run(sectors, run, range, sizes, &mut cuts)?;
             } else if matches!(
                 sector_type,
                 SectorType::Audio
                     | SectorType::PregapAudio
                     | SectorType::ZeroedAudio
             ) {
-                self.cut_audio_run(
-                    &mut reader,
-                    run,
-                    &mut audio_block_map,
-                    &mut new_audio,
-                )
+                self.cut_audio_block(sectors, run, &mut block, &mut cuts)?;
             } else {
-                Ok(())
-            };
-            reader.error_or(result)?;
-            run_start += run_length;
+                sectors.take();
+            }
         }
-        reader.finish_pass();
-
-        /*Cloned once per disc per chunking; the analysis is kept for the
-        next window size.*/
-        let manifest = DiscManifest {
-            files: analysis.files.clone(),
-            lba_map: analysis.lba_map.clone(),
-            rle_sector_map: rle_sector_map.clone(),
-            audio_block_map,
-            data_stream_layout,
-            subheader_index: analysis.subheader_index.clone(),
-            disc_exception_index: analysis.exception_index.clone(),
-            integrity_hash: analysis.integrity_hash,
-        };
-        Ok((manifest, new_data, new_audio))
+        Ok(cuts)
     }
 
-    /// Cuts one run of data sectors of one type into chunks of its user
-    /// data, the bytes `range` of each sector, adding them to the data store
-    /// and the disc's layout.
-    fn chunk_data_run(
+    /// Cuts one run of data sectors into chunks of its user data, the bytes
+    /// `range` of each sector, adding them to the data store and to `cuts`.
+    fn chunk_data_run<P, F>(
         &self,
-        reader: &mut DiscReader<'_, R, C>,
+        sectors: &mut TypedSectors<'_, P, F>,
         run: SectorRun,
         range: Range<usize>,
         sizes: ChunkerSizes,
-        layout: &mut Vec<DataChunkLayout<H>>,
-        new_bytes: &mut u64,
-    ) -> Result<(), SpriteShrinkCDError> {
+        cuts: &mut DiscCuts<H>,
+    ) -> Result<(), SpriteShrinkCDError>
+    where
+        P: SectorDataProvider,
+        F: FnMut(&[u8; SECTOR_LEN]) -> SectorType,
+    {
         let payload = (
             u16::try_from(range.start).unwrap_or(u16::MAX),
             u16::try_from(range.end).unwrap_or(u16::MAX),
         );
-        let run_map =
-            SectorMap { sectors: vec![run.sector_type; run.length as usize] };
-        let mut run_stream =
-            SectorRegionStream::new(reader, run.start, run.length);
-        let user_data = UserDataStream::new(&mut run_stream, &run_map);
+        let user_data = RunUserData {
+            sectors,
+            sector_type: run.sector_type,
+            position: range.start,
+            range,
+        };
         let chunker = StreamCDC::with_level_and_seed(
             user_data,
             sizes.min,
@@ -949,68 +1037,64 @@ where
                 payload,
             };
             if self.data.insert(hash, || chunk.data, location) {
-                *new_bytes += u64::from(length);
+                cuts.new_data += u64::from(length);
             }
-            layout.push(DataChunkLayout { hash, uncomp_len: length });
+            cuts.data_stream_layout
+                .push(DataChunkLayout { hash, uncomp_len: length });
         }
         Ok(())
     }
 
-    /// Cuts one run of audio sectors into blocks of up to
-    /// [`AUDIO_BLOCK_SECTORS`] sectors, adding them to the audio store and
-    /// the disc's block map.
-    fn cut_audio_run(
+    /// Cuts the next block, of up to [`AUDIO_BLOCK_SECTORS`] sectors, from a
+    /// run of audio sectors, where `run` starts at the block. Adds it to the
+    /// audio store and to `cuts`. `block` is a buffer to reuse.
+    fn cut_audio_block<P, F>(
         &self,
-        reader: &mut DiscReader<'_, R, C>,
+        sectors: &mut TypedSectors<'_, P, F>,
         run: SectorRun,
-        blocks: &mut Vec<ContentBlock<H>>,
-        new_bytes: &mut u64,
-    ) -> Result<(), SpriteShrinkCDError> {
-        let mut run_stream =
-            SectorRegionStream::new(reader, run.start, run.length);
-        let mut block = vec![0_u8; AUDIO_BLOCK_SECTORS as usize * SECTOR_LEN];
-        let mut done = 0_u32;
-        while done < run.length {
-            if (self.inputs.cancelled)() {
-                return Err(cancelled());
-            }
-            let sectors = min(AUDIO_BLOCK_SECTORS, run.length - done);
-            let bytes = block
-                .get_mut(..sectors as usize * SECTOR_LEN)
-                .ok_or_else(|| {
-                    CompressError::Internal(
-                        "an audio block is too long".to_string(),
-                    )
-                })?;
-            run_stream.read_exact(bytes)?;
-
-            let hash = H::from_bytes_with_seed(bytes);
-            let start_sector = run.start + done;
-            /*An audio block's region is the whole disc, every byte of each
-            sector, so blocks next to each other are read back together.*/
-            let length = u32::try_from(bytes.len()).map_err(|error| {
-                CompressError::Internal(format!(
-                    "an audio block is too long: {error}"
-                ))
-            })?;
-            let location = Location {
-                disc: run.disc,
-                first_sector: 0,
-                offset: u64::from(start_sector) * SECTOR_BYTES,
-                length,
-                payload: WHOLE_SECTOR,
-            };
-            if self.audio.insert(hash, || bytes.to_vec(), location) {
-                *new_bytes += u64::from(location.length);
-            }
-            blocks.push(ContentBlock {
-                start_sector,
-                sector_count: sectors,
-                content_hash: hash,
-                sector_type: run.sector_type,
-            });
-            done += sectors;
+        block: &mut Vec<u8>,
+        cuts: &mut DiscCuts<H>,
+    ) -> Result<(), SpriteShrinkCDError>
+    where
+        P: SectorDataProvider,
+        F: FnMut(&[u8; SECTOR_LEN]) -> SectorType,
+    {
+        if (self.inputs.cancelled)() {
+            return Err(cancelled());
         }
+        block.clear();
+        let mut sector_count = 0;
+        while sector_count < AUDIO_BLOCK_SECTORS
+            && sectors.load_if(run.sector_type)?
+        {
+            block.extend_from_slice(sectors.take());
+            sector_count += 1;
+        }
+
+        let hash = H::from_bytes_with_seed(block);
+        /*An audio block's region is the whole disc, every byte of each
+        sector, so blocks next to each other are read back together.*/
+        let length = u32::try_from(block.len()).map_err(|error| {
+            CompressError::Internal(format!(
+                "an audio block is too long: {error}"
+            ))
+        })?;
+        let location = Location {
+            disc: run.disc,
+            first_sector: 0,
+            offset: u64::from(run.start) * SECTOR_BYTES,
+            length,
+            payload: WHOLE_SECTOR,
+        };
+        if self.audio.insert(hash, || block.clone(), location) {
+            cuts.new_audio += u64::from(length);
+        }
+        cuts.audio_block_map.push(ContentBlock {
+            start_sector: run.start,
+            sector_count,
+            content_hash: hash,
+            sector_type: run.sector_type,
+        });
         Ok(())
     }
 }
@@ -1045,7 +1129,7 @@ pub(crate) fn sector_counts(
 }
 
 /// A disc's bytes through the host's read callback, for one pass over it:
-/// classifying it, or cutting it up.
+/// classifying it, cutting it up, or both.
 ///
 /// Reads the host in pieces of [`DISC_READ_SIZE`] bytes and serves the
 /// sector reads above it from them. Keeps the callback's error, which `Read`
@@ -1079,14 +1163,13 @@ where
     fn new(
         inputs: &'a Inputs<R, C>,
         disc: usize,
-        len: u64,
         stop: &'a AtomicBool,
         report: &'a (dyn Fn(u64) + Sync),
     ) -> Self {
         Self {
             inputs,
             disc,
-            len,
+            len: inputs.disc_len(disc),
             position: 0,
             buf: Vec::new(),
             buf_start: 0,
@@ -1181,40 +1264,35 @@ where
     }
 }
 
-impl<R, C> Seek for DiscReader<'_, R, C> {
-    /// Moves the position. Seeking past the end is allowed, and a `read`
-    /// there returns 0.
-    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        let position = match pos {
-            SeekFrom::Start(position) => Some(position),
-            SeekFrom::End(delta) => self.len.checked_add_signed(delta),
-            SeekFrom::Current(delta) => self.position.checked_add_signed(delta),
-        };
-        self.position = position.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid seek to a negative or overflowing position",
-            )
-        })?;
-        Ok(self.position)
+impl<R, C, E> SectorDataProvider for DiscReader<'_, R, C>
+where
+    R: Fn(usize, usize, u64, &mut [u8]) -> Result<(), E>,
+    C: Fn() -> bool,
+    E: Error + IsCancelled + Send + Sync + 'static,
+{
+    fn read_sector(
+        &mut self,
+        sector_index: u32,
+    ) -> io::Result<[u8; SECTOR_LEN]> {
+        let mut sector = [0; SECTOR_LEN];
+        self.position = u64::from(sector_index) * SECTOR_BYTES;
+        self.read_exact(&mut sector)?;
+        Ok(sector)
     }
 }
 
-/// Reads a disc's sectors for `analyze_and_map_disc` a block at a time,
-/// hashing each block with XXH3-64 as it's read, so the disc is hashed and
-/// classified in one read of it.
+/// Reads a disc's sectors a block at a time, hashing each block with
+/// XXH3-64 as it's read, so the disc is hashed and classified in one read
+/// of it.
 ///
-/// `analyze_and_map_disc` reads every sector once, in order, from the
-/// first. A sector asked for out of order is an error, as the hash would
-/// otherwise be of the wrong bytes.
+/// Every sector must be read once, in order, from the first. A sector asked
+/// for out of order is an error, as the hash would otherwise be of the
+/// wrong bytes.
 struct HashingSectorReader<'a, S> {
     source: &'a mut S,
     hasher: Xxh3,
-    /// The block read last.
     block: Vec<u8>,
-    /// Bytes of `block` already returned.
     used: usize,
-    /// The sector the next call must ask for.
     next_sector: u32,
 }
 
@@ -1265,6 +1343,107 @@ impl<S: Read> SectorDataProvider for HashingSectorReader<'_, S> {
         self.used += SECTOR_LEN;
         self.next_sector += 1;
         Ok(sector)
+    }
+}
+
+/// A disc's sectors in order, each with its type, one at a time.
+///
+/// A run of sectors ends where the type changes, which only shows once the
+/// next sector is read and classified. So a sector is loaded first, and
+/// stays loaded until it's taken: the run that finds a sector of another
+/// type leaves it for the next run.
+struct TypedSectors<'a, P, F> {
+    provider: &'a mut P,
+    /// The disc's length in sectors.
+    count: u32,
+    /// Gives a sector's type from its bytes. Called once for each sector, in
+    /// order.
+    type_of: F,
+    /// The next sector to read.
+    next: u32,
+    /// The last sector read.
+    sector: [u8; SECTOR_LEN],
+    /// The index and type of `sector`, until it's taken.
+    loaded: Option<(u32, SectorType)>,
+}
+
+impl<'a, P, F> TypedSectors<'a, P, F>
+where
+    P: SectorDataProvider,
+    F: FnMut(&[u8; SECTOR_LEN]) -> SectorType,
+{
+    fn new(provider: &'a mut P, count: u32, type_of: F) -> Self {
+        Self {
+            provider,
+            count,
+            type_of,
+            next: 0,
+            sector: [0; SECTOR_LEN],
+            loaded: None,
+        }
+    }
+
+    /// The index and type of the loaded sector, reading the next one if the
+    /// last was taken. `None` at the end of the disc.
+    fn load(&mut self) -> io::Result<Option<(u32, SectorType)>> {
+        if self.loaded.is_none() && self.next < self.count {
+            self.sector = self.provider.read_sector(self.next)?;
+            let sector_type = (self.type_of)(&self.sector);
+            self.loaded = Some((self.next, sector_type));
+            self.next += 1;
+        }
+        Ok(self.loaded)
+    }
+
+    /// Loads a sector as [`TypedSectors::load`] does, and returns whether
+    /// there is one, of type `wanted`.
+    fn load_if(&mut self, wanted: SectorType) -> io::Result<bool> {
+        Ok(self.load()?.is_some_and(|(_, sector_type)| sector_type == wanted))
+    }
+
+    /// The bytes `range` of the loaded sector, which stays loaded.
+    fn bytes(&self, range: Range<usize>) -> &[u8] {
+        debug_assert!(self.loaded.is_some(), "no sector is loaded");
+        self.sector.get(range).unwrap_or_default()
+    }
+
+    /// Takes the loaded sector, so the next load reads another.
+    fn take(&mut self) -> &[u8; SECTOR_LEN] {
+        debug_assert!(self.loaded.is_some(), "no sector is loaded");
+        self.loaded = None;
+        &self.sector
+    }
+}
+
+/// The user data of one run of sectors, for the chunker. It ends before the
+/// first sector of another type, which stays loaded.
+struct RunUserData<'r, 'a, P, F> {
+    sectors: &'r mut TypedSectors<'a, P, F>,
+    sector_type: SectorType,
+    /// The user data's bytes in each sector.
+    range: Range<usize>,
+    /// The next byte to give of the loaded sector, in `range`.
+    position: usize,
+}
+
+impl<P, F> Read for RunUserData<'_, '_, P, F>
+where
+    P: SectorDataProvider,
+    F: FnMut(&[u8; SECTOR_LEN]) -> SectorType,
+{
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() || !self.sectors.load_if(self.sector_type)? {
+            return Ok(0);
+        }
+        let mut left = self.sectors.bytes(self.position..self.range.end);
+        /*Reading from a slice copies what fits and can't fail.*/
+        let length = left.read(buf)?;
+        self.position += length;
+        if self.position >= self.range.end {
+            self.position = self.range.start;
+            self.sectors.take();
+        }
+        Ok(length)
     }
 }
 
@@ -1343,8 +1522,8 @@ impl<R, C> std::fmt::Debug for AnalysedDiscs<R, C> {
 ///
 /// The result doesn't depend on the window size: [`AnalysedDiscs::chunk`]
 /// cuts the discs up, and can be called again for another window size
-/// without reading the discs to classify them again. [`chunk_discs`] does
-/// both at once.
+/// without classifying them again. For one window size, [`chunk_discs`]
+/// does both in one read of each disc.
 ///
 /// # Arguments
 ///
@@ -1389,90 +1568,93 @@ where
     E: Error + IsCancelled + Send + Sync + 'static,
     P: Fn(u64) + Sync,
 {
-    check_disc_names(&discs)?;
-    let mut file_ends = Vec::with_capacity(discs.len());
-    for disc in &discs {
-        sector_counts(disc)?;
-        file_ends.push(
-            disc.file_sizes
-                .iter()
-                .scan(0_u64, |end, &size| {
-                    *end += size;
-                    Some(*end)
-                })
-                .collect(),
-        );
-    }
-
-    let inputs = Inputs { discs, file_ends, read, cancelled };
+    let inputs = Inputs::new(discs, read, cancelled)?;
     let subheaders = SubheaderRegistry::default();
     let exceptions = ExceptionRegistry::default();
-
-    /*The largest discs start first.*/
-    let mut order: Vec<usize> = (0..inputs.discs.len()).collect();
-    order.sort_by_key(|&disc| {
-        std::cmp::Reverse(
-            inputs
-                .discs
-                .get(disc)
-                .map_or(0, |input| input.file_sizes.iter().sum::<u64>()),
-        )
-    });
-    let mut classified =
-        run_jobs(&order, worker_count(worker_threads), |disc, stop| {
+    let mut classified = run_jobs(
+        &inputs.largest_first(),
+        worker_count(worker_threads),
+        |disc, stop| {
             inputs.analyse_disc(
                 disc,
                 (&subheaders, &exceptions),
                 stop,
                 &progress,
             )
-        })?;
+        },
+    )?;
+    inputs.sort_by_name(&mut classified);
+    let analyses = classified.into_iter().map(|(_, analysis)| analysis);
+    AnalysedDiscs::new(
+        Arc::new(inputs),
+        analyses.collect(),
+        &subheaders,
+        &exceptions,
+    )
+}
 
-    /*Sorted by name, the order of the table of contents. Names are unique,
-    so the order is the same whichever sort does it.*/
-    classified.sort_unstable_by_key(|(disc, _)| {
-        inputs
-            .discs
-            .get(*disc)
-            .map(|input| input.sheet.source_filename.as_str())
-    });
+/// What [`analyse_and_chunk_discs`] returns: the discs' analysis, and the
+/// discs chunked.
+pub type AnalysedAndChunked<H, R, C> =
+    (AnalysedDiscs<R, C>, ChunkedDiscs<H, R, C>);
 
-    // The discs registered subheaders and exceptions in thread order.
-    // Sorting both tables and renumbering every disc against them makes the
-    // archive the same on every run.
-    let subheader_table = subheaders.sorted_table()?;
-    let exception_table = exceptions.sorted_table()?;
-
-    let mut toc = Vec::with_capacity(classified.len());
-    let mut analyses = Vec::with_capacity(classified.len());
-    for (disc, mut analysis) in classified {
-        subheader_table.renumber(&mut analysis.subheader_index)?;
-        exception_table.renumber(&mut analysis.exception_index)?;
-        let sector_count: u64 = analysis
-            .rle_sector_map
-            .runs
-            .iter()
-            .map(|&(run, _)| u64::from(run))
-            .sum();
-        toc.push(SSMDTocEntry {
-            filename: inputs.name(disc),
-            collection_id: inputs
-                .discs
-                .get(disc)
-                .map_or(crate::NO_COLLECTION, |input| input.collection_id),
-            uncompressed_size: sector_count * SECTOR_BYTES,
-        });
-        analyses.push(analysis);
-    }
-
-    Ok(AnalysedDiscs {
-        inputs: Arc::new(inputs),
-        discs: analyses,
-        toc,
-        exception_index: exception_table.index.into(),
-        exception_blob: exception_table.blob.into(),
-        subheader_table: subheader_table.entries.into(),
-    })
+/// Does what [`analyse_discs`] and then [`AnalysedDiscs::chunk`] do, in one
+/// read of each disc from start to end: for trying several window sizes,
+/// the first of them `options.window_size`. The analysis chunks the discs
+/// again for the others. For a single window size, use [`chunk_discs`].
+///
+/// # Arguments
+///
+/// * `discs`, `read`, `cancelled`: As for [`analyse_discs`].
+/// * `options`: The window size, threads and storage.
+/// * `progress`: Called with the bytes of each disc read, from several
+///   threads at once.
+///
+/// # Errors
+///
+/// - `SpriteShrinkCDError::Compress` for a window size outside
+///   [`MIN_WINDOW_SIZE`] to [`MAX_WINDOW_SIZE`], before any disc is read.
+/// - Any error from [`analyse_discs`] or [`AnalysedDiscs::chunk`].
+pub fn analyse_and_chunk_discs<H, R, C, E, P>(
+    discs: Vec<DiscInput>,
+    read: R,
+    cancelled: C,
+    options: ChunkOptions,
+    progress: P,
+) -> Result<AnalysedAndChunked<H, R, C>, SpriteShrinkCDError>
+where
+    H: Hashable,
+    R: Fn(usize, usize, u64, &mut [u8]) -> Result<(), E>
+        + Send
+        + Sync
+        + 'static,
+    C: Fn() -> bool + Send + Sync + 'static,
+    E: Error + IsCancelled + Send + Sync + 'static,
+    P: Fn(u64) + Sync,
+{
+    let sizes = disc_chunker_sizes(options.window_size)?;
+    let inputs = Arc::new(Inputs::new(discs, read, cancelled)?);
+    let shared = Shared::new(Arc::clone(&inputs), options.storage);
+    let subheaders = SubheaderRegistry::default();
+    let exceptions = ExceptionRegistry::default();
+    let mut discs = run_jobs(
+        &inputs.largest_first(),
+        worker_count(options.worker_threads),
+        |disc, stop| {
+            shared.analyse_and_chunk_disc(
+                disc,
+                (&subheaders, &exceptions),
+                sizes,
+                stop,
+                &progress,
+            )
+        },
+    )?;
+    inputs.sort_by_name(&mut discs);
+    let (discs, cuts) = discs.into_iter().map(|(_, disc)| disc).unzip();
+    let analysed = AnalysedDiscs::new(inputs, discs, &subheaders, &exceptions)?;
+    let chunked = analysed.with_cuts(shared, cuts);
+    Ok((analysed, chunked))
 }
 
 impl<R, C, E> AnalysedDiscs<R, C>
@@ -1484,6 +1666,93 @@ where
     C: Fn() -> bool + Send + Sync + 'static,
     E: Error + IsCancelled + Send + Sync + 'static,
 {
+    /// Puts together `discs`, sorted by name, whose subheaders and
+    /// exceptions are in the two registries.
+    fn new(
+        inputs: Arc<Inputs<R, C>>,
+        mut discs: Vec<DiscAnalysis>,
+        subheaders: &SubheaderRegistry,
+        exceptions: &ExceptionRegistry,
+    ) -> Result<Self, SpriteShrinkCDError> {
+        // The discs registered subheaders and exceptions in thread order.
+        // Sorting both tables and renumbering every disc against them makes
+        // the archive the same on every run.
+        let subheader_table = subheaders.sorted_table()?;
+        let exception_table = exceptions.sorted_table()?;
+
+        let mut toc = Vec::with_capacity(discs.len());
+        for analysis in &mut discs {
+            subheader_table.renumber(&mut analysis.subheader_index)?;
+            exception_table.renumber(&mut analysis.exception_index)?;
+            let sector_count: u64 = analysis
+                .rle_sector_map
+                .runs
+                .iter()
+                .map(|&(run, _)| u64::from(run))
+                .sum();
+            toc.push(SSMDTocEntry {
+                filename: inputs.name(analysis.disc),
+                collection_id: inputs
+                    .discs
+                    .get(analysis.disc)
+                    .map_or(crate::NO_COLLECTION, |input| input.collection_id),
+                uncompressed_size: sector_count * SECTOR_BYTES,
+            });
+        }
+
+        Ok(Self {
+            inputs,
+            discs,
+            toc,
+            exception_index: exception_table.index.into(),
+            exception_blob: exception_table.blob.into(),
+            subheader_table: subheader_table.entries.into(),
+        })
+    }
+
+    /// The discs chunked into `shared`'s stores, `cuts` holding what each
+    /// was cut into, in the order of `self.discs`.
+    ///
+    /// The analysis stays for the next chunking, so the result shares its
+    /// exception and subheader tables, and copies the rest: one manifest and
+    /// one table of contents entry per disc.
+    fn with_cuts<H: Hashable>(
+        &self,
+        shared: Shared<H, R, C>,
+        cuts: Vec<DiscCuts<H>>,
+    ) -> ChunkedDiscs<H, R, C> {
+        let mut data_size = 0;
+        let mut audio_size = 0;
+        let mut manifests = Vec::with_capacity(cuts.len());
+        for (analysis, cuts) in self.discs.iter().zip(cuts) {
+            data_size += cuts.new_data;
+            audio_size += cuts.new_audio;
+            manifests.push(DiscManifest {
+                files: analysis.files.clone(),
+                lba_map: analysis.lba_map.clone(),
+                rle_sector_map: analysis.rle_sector_map.clone(),
+                audio_block_map: cuts.audio_block_map,
+                data_stream_layout: cuts.data_stream_layout,
+                subheader_index: analysis.subheader_index.clone(),
+                disc_exception_index: analysis.exception_index.clone(),
+                integrity_hash: analysis.integrity_hash,
+            });
+        }
+        /*Ordered once, for every trial and for compressing.*/
+        let data_order = ssmd_data_order(&manifests);
+        ChunkedDiscs {
+            shared: Arc::new(shared),
+            toc: self.toc.clone(),
+            manifests,
+            exception_index: Arc::clone(&self.exception_index),
+            exception_blob: Arc::clone(&self.exception_blob),
+            subheader_table: Arc::clone(&self.subheader_table),
+            audio_size,
+            estimator: SizeEstimator::new(data_order, data_size),
+            metadata_len: OnceLock::new(),
+        }
+    }
+
     /// Cuts the discs' data into content-defined chunks and their audio
     /// into blocks, and keeps each unique chunk and block until it's
     /// compressed, reading each disc once more from start to end. Discs are
@@ -1510,24 +1779,18 @@ where
         P: Fn(u64) + Sync,
     {
         let sizes = disc_chunker_sizes(options.window_size)?;
-        let shared = Shared {
-            inputs: Arc::clone(&self.inputs),
-            data: Store::new(options.storage),
-            audio: Store::new(options.storage),
-        };
-        let data_size = AtomicU64::new(0);
-        let audio_size = AtomicU64::new(0);
+        let shared = Shared::new(Arc::clone(&self.inputs), options.storage);
 
         /*The largest discs start first. Indexes are into `self.discs`, in
         table of contents order.*/
-        let disc_len = |index: usize| {
-            self.discs
-                .get(index)
-                .and_then(|analysis| self.inputs.discs.get(analysis.disc))
-                .map_or(0, |input| input.file_sizes.iter().sum::<u64>())
-        };
         let mut order: Vec<usize> = (0..self.discs.len()).collect();
-        order.sort_by_key(|&index| std::cmp::Reverse(disc_len(index)));
+        order.sort_by_key(|&index| {
+            std::cmp::Reverse(
+                self.discs
+                    .get(index)
+                    .map_or(0, |analysis| self.inputs.disc_len(analysis.disc)),
+            )
+        });
         let mut chunked = run_jobs(
             &order,
             worker_count(options.worker_threads),
@@ -1535,51 +1798,30 @@ where
                 let analysis = self.discs.get(index).ok_or_else(|| {
                     CompressError::Internal(format!("no analysis {index}"))
                 })?;
-                let (manifest, new_data, new_audio) =
-                    shared.chunk_disc(analysis, sizes, stop, &progress)?;
-                data_size.fetch_add(new_data, Ordering::Relaxed);
-                audio_size.fetch_add(new_audio, Ordering::Relaxed);
-                Ok(manifest)
+                shared.chunk_disc(analysis, sizes, stop, &progress)
             },
         )?;
         chunked.sort_unstable_by_key(|&(index, _)| index);
-        let manifests: Vec<DiscManifest<H>> =
-            chunked.into_iter().map(|(_, manifest)| manifest).collect();
-        /*Ordered once, for every trial and for compressing.*/
-        let data_order = ssmd_data_order(&manifests);
-
-        /*The analysis stays for the next chunking, so the result shares its
-        tables. The table of contents is copied: compressing renames its
-        entries, and it has one per disc.*/
-        Ok(ChunkedDiscs {
-            shared: Arc::new(shared),
-            toc: self.toc.clone(),
-            manifests,
-            exception_index: Arc::clone(&self.exception_index),
-            exception_blob: Arc::clone(&self.exception_blob),
-            subheader_table: Arc::clone(&self.subheader_table),
-            audio_size: audio_size.into_inner(),
-            estimator: SizeEstimator::new(data_order, data_size.into_inner()),
-            metadata_len: OnceLock::new(),
-        })
+        let cuts = chunked.into_iter().map(|(_, cuts)| cuts).collect();
+        Ok(self.with_cuts(shared, cuts))
     }
 }
 
 /// Sorts every disc's sectors into audio, data and exceptions, cuts the
 /// data into content-defined chunks and the audio into blocks, and keeps
-/// each unique chunk and block until it's compressed: [`analyse_discs`],
-/// then [`AnalysedDiscs::chunk`].
+/// each unique chunk and block until it's compressed.
 ///
-/// Each disc is read twice through `read`, from start to end: once to hash
-/// it and sort its sectors, and once to cut it up. Discs are handled on up
-/// to `options.worker_threads` threads at once.
+/// Each disc is read once through `read`, from start to end. Discs are
+/// handled on up to `options.worker_threads` threads at once. To try
+/// several window sizes, use [`analyse_and_chunk_discs`], which also gives
+/// the analysis that [`AnalysedDiscs::chunk`] needs for the others.
 ///
 /// # Arguments
 ///
 /// * `discs`, `read`, `cancelled`: As for [`analyse_discs`].
 /// * `options`: The window size, threads and storage.
-/// * `progress`: Called with the bytes each read of a disc has covered,
-///   from several threads at once.
+/// * `progress`: Called with the bytes of each disc read, from several
+///   threads at once.
 ///
 /// # Errors
 ///
@@ -1601,17 +1843,11 @@ where
         + 'static,
     C: Fn() -> bool + Send + Sync + 'static,
     E: Error + IsCancelled + Send + Sync + 'static,
-    P: Fn(DiscProgress) + Sync,
+    P: Fn(u64) + Sync,
 {
-    disc_chunker_sizes(options.window_size)?;
-    let analysed = analyse_discs(
-        discs,
-        read,
-        cancelled,
-        options.worker_threads,
-        |bytes| progress(DiscProgress::Classified(bytes)),
-    )?;
-    analysed.chunk(options, |bytes| progress(DiscProgress::Chunked(bytes)))
+    let (_, chunked) =
+        analyse_and_chunk_discs(discs, read, cancelled, options, progress)?;
+    Ok(chunked)
 }
 
 impl<H, R, C, E> ChunkedDiscs<H, R, C>
@@ -1967,6 +2203,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicU64;
+
     use sprite_shrink::DictionaryTraining;
 
     use super::*;
@@ -2208,6 +2446,34 @@ mod tests {
                 .unwrap_err();
             assert_input_changed(&error);
         }
+    }
+
+    /*Classifying the sectors and cutting them up used to take a read each,
+    which doubled the reading when the discs didn't fit in the system's
+    file cache.*/
+    #[test]
+    fn chunking_discs_reads_each_disc_once() {
+        let image = disc_image();
+        let size = image.len() as u64;
+        let bytes_read = Arc::new(AtomicU64::new(0));
+        let read = {
+            let bytes_read = Arc::clone(&bytes_read);
+            move |_: usize, _: usize, offset: u64, buf: &mut [u8]| {
+                let start = usize::try_from(offset).unwrap();
+                buf.copy_from_slice(&image[start..start + buf.len()]);
+                bytes_read.fetch_add(buf.len() as u64, Ordering::Relaxed);
+                Ok::<(), SpriteShrinkCDError>(())
+            }
+        };
+        chunk_discs::<u64, _, _, _, _>(
+            vec![disc("a", size), disc("b", size)],
+            read,
+            || false,
+            chunk_options(1024),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(bytes_read.load(Ordering::Relaxed), 2 * size);
     }
 
     /*Verification counts discs in table of contents order, sorted by

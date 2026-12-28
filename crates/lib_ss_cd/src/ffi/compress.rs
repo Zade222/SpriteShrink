@@ -11,7 +11,8 @@ use std::{
 
 use sprite_shrink::{
     HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128, MAX_WINDOW_SIZE, MIN_WINDOW_SIZE,
-    ChunkOptions, ChunkStorage, CompressOptions, IsCancelled, Progress,
+    ChunkOptions, ChunkStorage, CompressOptions, Hashable, IsCancelled,
+    Progress,
     ffi::{
         SS_STORAGE_MEMORY, SS_STORAGE_SOURCE, SsArchiveWriteFn,
         SsCallbackStatus, SsChunkOptions, SsCompressOptions, SsCompressed,
@@ -22,8 +23,9 @@ use sprite_shrink::{
 
 use crate::{
     compress::{
-        AnalysedDiscs, ChunkedDiscs, DiscInput, SsmdProgress, analyse_discs,
-        check_disc_names, dictionary_size_fits, parse_cue_sheet, sector_counts,
+        AnalysedDiscs, ChunkedDiscs, DiscInput, SsmdProgress,
+        analyse_and_chunk_discs, check_disc_names, dictionary_size_fits,
+        parse_cue_sheet, sector_counts,
     },
     ffi::status::FfiError,
     lib_error_handling::SpriteShrinkCDError,
@@ -209,57 +211,27 @@ impl Stop {
     }
 }
 
-/// Each stage's report so far, `done` and `total`.
-#[derive(Debug, Default)]
-struct Counts {
-    classifying: (u64, u64),
-    chunking: (u64, u64),
-    verifying: (u64, u64),
-    compressing_audio: (u64, u64),
-    training_dictionary: (u64, u64),
-    compressing: (u64, u64),
-    finalizing: (u64, u64),
-}
-
-impl Counts {
-    /// `stage`'s count. Every stage is listed, so a stage added to
-    /// `SsStage` doesn't compile until it has a count.
-    fn of(&mut self, stage: SsStage) -> &mut (u64, u64) {
-        match stage {
-            SsStage::Classifying => &mut self.classifying,
-            SsStage::Chunking => &mut self.chunking,
-            SsStage::Verifying => &mut self.verifying,
-            SsStage::CompressingAudio => &mut self.compressing_audio,
-            SsStage::TrainingDictionary => &mut self.training_dictionary,
-            SsStage::Compressing => &mut self.compressing,
-            SsStage::Finalizing => &mut self.finalizing,
-        }
-    }
-}
-
 /// Reports one call's progress to the host, one report at a time.
 ///
-/// Discs are classified and chunked in parallel, so those two stages report
-/// in turn; each keeps its own count. The host's callback is kept inside
-/// the lock, so it can only be called with the lock held.
+/// Discs are handled in parallel, so reports come from several threads. The
+/// host's callback is kept inside the lock, so it can only be called with
+/// the lock held.
 struct Reporter {
-    /// The callback and each stage's count, or `None` without a callback.
+    /// The callback and the latest report, or `None` without a callback.
     /// Held while the host's callback runs.
-    host: Option<Mutex<(HostProgress, Counts)>>,
+    host: Option<Mutex<(HostProgress, SsProgress)>>,
     stop: Arc<Stop>,
 }
 
 impl Reporter {
     fn new(host: Option<HostProgress>, stop: Arc<Stop>) -> Self {
-        Self {
-            host: host.map(|host| Mutex::new((host, Counts::default()))),
-            stop,
-        }
+        let state = SsProgress { stage: SsStage::Chunking, done: 0, total: 0 };
+        Self { host: host.map(|host| Mutex::new((host, state))), stop }
     }
 
-    /// Changes `stage`'s count with `update` and sends it, unless the host
-    /// has asked to stop.
-    fn send(&self, stage: SsStage, update: impl FnOnce(&mut (u64, u64))) {
+    /// Changes the report with `update` and sends it, unless the host has
+    /// asked to stop.
+    fn send(&self, update: impl FnOnce(&mut SsProgress)) {
         let Some(host) = &self.host else {
             return;
         };
@@ -271,29 +243,28 @@ impl Reporter {
         if self.stop.status().is_some() {
             return;
         }
-        let (host, counts) = &mut *guard;
-        let count = counts.of(stage);
-        update(count);
-        let report = SsProgress { stage, done: count.0, total: count.1 };
-        // SAFETY: `report` lives on this stack frame for the whole call.
+        let (host, state) = &mut *guard;
+        update(state);
+        let report: *const SsProgress = &raw const *state;
+        // SAFETY: `report` points to the locked state, valid for the call.
         // `ssmd_compressor_set_progress`'s contract makes `callback` safe to
         // call with `user_data` from this thread, one call at a time, and
         // the lock held, the only way to reach `callback`, keeps it to that.
-        let code =
-            unsafe { (host.callback)(host.user_data, &raw const report) };
+        let code = unsafe { (host.callback)(host.user_data, report) };
         if code != SsCallbackStatus::Ok as i32 {
             self.stop.set(code);
         }
     }
 
-    /// Starts `stage`, with `total` to do.
+    /// Starts `stage`, with `total` to do. The stages follow one another, so
+    /// this ends the one before.
     fn start(&self, stage: SsStage, total: u64) {
-        self.send(stage, |count| *count = (0, total));
+        self.send(|state| *state = SsProgress { stage, done: 0, total });
     }
 
-    /// Adds `amount` to what `stage` has done.
-    fn advance(&self, stage: SsStage, amount: u64) {
-        self.send(stage, |count| count.0 = count.0.saturating_add(amount));
+    /// Adds `amount` to what the current stage has done.
+    fn advance(&self, amount: u64) {
+        self.send(|state| state.done = state.done.saturating_add(amount));
     }
 
     /// Passes on the disc compressor's report.
@@ -301,9 +272,6 @@ impl Reporter {
         match progress {
             SsmdProgress::Audio { total_blocks } => {
                 self.start(SsStage::CompressingAudio, *total_blocks);
-            }
-            SsmdProgress::AudioBlockCompressed => {
-                self.advance(SsStage::CompressingAudio, 1);
             }
             SsmdProgress::Data(Progress::GeneratingDictionary) => {
                 self.start(SsStage::TrainingDictionary, 0);
@@ -313,8 +281,9 @@ impl Reporter {
             SsmdProgress::Data(Progress::Compressing { total_chunks }) => {
                 self.start(SsStage::Compressing, *total_chunks);
             }
-            SsmdProgress::Data(Progress::ChunkCompressed) => {
-                self.advance(SsStage::Compressing, 1);
+            SsmdProgress::AudioBlockCompressed
+            | SsmdProgress::Data(Progress::ChunkCompressed) => {
+                self.advance(1);
             }
             SsmdProgress::Data(Progress::Finalizing) => {
                 self.start(SsStage::Finalizing, 0);
@@ -330,6 +299,13 @@ type ReadFn = Box<
 
 /// How the chunked discs check for a stop between chunks.
 type CancelledFn = Box<dyn Fn() -> bool + Send + Sync>;
+
+/// What chunking gave: the discs' analysis, unless an earlier call had it,
+/// and the chunked discs.
+type NewlyChunked<H> = (
+    Option<AnalysedDiscs<ReadFn, CancelledFn>>,
+    ChunkedDiscs<H, ReadFn, CancelledFn>,
+);
 
 /// The chunked discs, in the hash width they were chunked with.
 enum Chunked {
@@ -359,9 +335,6 @@ pub struct SsmdCompressor {
     read: HostRead,
     progress: Option<HostProgress>,
     stop: Arc<Stop>,
-    /// The discs' classification, from the first chunking that got that
-    /// far. It doesn't depend on the window size, so chunking again reuses
-    /// it. Dropped when compressing starts.
     analysed: Option<AnalysedDiscs<ReadFn, CancelledFn>>,
     stage: Stage,
 }
@@ -441,52 +414,57 @@ impl SsmdCompressor {
         self.stage = Stage::New;
 
         let reporter = self.reporter();
-        let size = self.disc_size();
-        let analysed = if let Some(analysed) = self.analysed.take() {
-            analysed
-        } else {
-            reporter.start(SsStage::Classifying, size);
-            self.stopped()?;
-            let host = self.read;
-            let read: ReadFn =
-                Box::new(move |disc, file, offset, buf: &mut [u8]| {
-                    host.read(disc, file, offset, buf)
-                });
-            let stop = Arc::clone(&self.stop);
-            let cancelled: CancelledFn =
-                Box::new(move || stop.status().is_some());
-            let analysed = analyse_discs(
-                self.discs.clone(),
-                read,
-                cancelled,
-                options.worker_count,
-                |bytes| reporter.advance(SsStage::Classifying, bytes),
-            );
-            self.finish(analysed)?
-        };
-        /*Put back before anything else can fail, so it's kept for the next
-        call whatever happens to this one.*/
-        let analysed = self.analysed.insert(analysed);
-
-        reporter.start(SsStage::Chunking, size);
-        /*`self.stop` directly: `self.stopped()` would borrow all of `self`
-        while `analysed` borrows one field of it.*/
-        if let Some(status) = self.stop.status() {
-            return Err(status);
-        }
+        reporter.start(SsStage::Chunking, self.disc_size());
+        self.stopped()?;
         let chunk_options = ChunkOptions {
             window_size: options.window_size,
             worker_threads: options.worker_count,
             storage,
         };
-        let progress = |bytes| reporter.advance(SsStage::Chunking, bytes);
-        let chunked = if options.hash_type == HASH_TYPE_XXH3_64 {
-            analysed.chunk(chunk_options, progress).map(Chunked::U64)
+        let progress = |bytes| reporter.advance(bytes);
+        let result = if options.hash_type == HASH_TYPE_XXH3_64 {
+            self.chunk_discs(chunk_options, progress)
+                .map(|(analysed, discs)| (analysed, Chunked::U64(discs)))
         } else {
-            analysed.chunk(chunk_options, progress).map(Chunked::U128)
+            self.chunk_discs(chunk_options, progress)
+                .map(|(analysed, discs)| (analysed, Chunked::U128(discs)))
         };
-        self.stage = Stage::Chunked(self.finish(chunked)?);
+        /*Nothing is kept from a call the host stopped, even one stopped by
+        its last report.*/
+        let (analysed, chunked) = self.finish(result)?;
+        if analysed.is_some() {
+            self.analysed = analysed;
+        }
+        self.stage = Stage::Chunked(chunked);
         Ok(())
+    }
+
+    /// Chunks the discs. If no earlier call has classified them, it does
+    /// that in the same read, and returns the analysis to keep.
+    fn chunk_discs<H: Hashable>(
+        &self,
+        options: ChunkOptions,
+        progress: impl Fn(u64) + Sync,
+    ) -> Result<NewlyChunked<H>, SpriteShrinkCDError> {
+        if let Some(analysed) = &self.analysed {
+            let chunked = analysed.chunk(options, progress)?;
+            return Ok((None, chunked));
+        }
+        let host = self.read;
+        let read: ReadFn =
+            Box::new(move |disc, file, offset, buf: &mut [u8]| {
+                host.read(disc, file, offset, buf)
+            });
+        let stop = Arc::clone(&self.stop);
+        let cancelled: CancelledFn = Box::new(move || stop.status().is_some());
+        let (analysed, chunked) = analyse_and_chunk_discs(
+            self.discs.clone(),
+            read,
+            cancelled,
+            options,
+            progress,
+        )?;
+        Ok((Some(analysed), chunked))
     }
 
     fn test_compression(
@@ -535,7 +513,7 @@ impl SsmdCompressor {
         let reporter = self.reporter();
         reporter.start(SsStage::Verifying, total);
         self.stopped()?;
-        let progress = |bytes| reporter.advance(SsStage::Verifying, bytes);
+        let progress = |bytes| reporter.advance(bytes);
         let verified = match chunked {
             Chunked::U64(discs) => discs.verify(workers, progress),
             Chunked::U128(discs) => discs.verify(workers, progress),
@@ -838,18 +816,18 @@ pub unsafe extern "C" fn ssmd_compressor_set_progress(
     SsStatus::Ok
 }
 
-/// Reads every disc twice, to hash it and sort its sectors into audio,
-/// data and exceptions, and then to cut its data into chunks and its audio
-/// into blocks, keeping each unique one, as `options` says. Discs are
-/// handled on up to `options.worker_count` threads at once.
+/// Reads every disc once, hashing it, sorting its sectors into audio, data
+/// and exceptions, and cutting its data into chunks and its audio into
+/// blocks, keeping each unique one, as `options` says. Discs are handled on
+/// up to `options.worker_count` threads at once.
 ///
 /// It may be called again, for example with another window size; the
 /// previous chunks are dropped first. An option it refuses leaves them in
 /// place, but if chunking fails, the compressor has no chunks until it
-/// succeeds. The sorting doesn't depend on the options, so the compressor
-/// keeps it from the first call that finished it, until
-/// `ssmd_compressor_compress`: later calls read each disc once, and report
-/// no `SS_STAGE_CLASSIFYING` progress.
+/// succeeds. The hashes and the sorting don't depend on the options, so the
+/// compressor keeps them from the first call that succeeds, until
+/// `ssmd_compressor_compress`: later calls still read each disc once, but
+/// only cut it up.
 ///
 /// # Returns
 ///

@@ -72,6 +72,11 @@ impl Search {
         Self::up_from_below(default, MAX_WINDOW_SIZE)
     }
 
+    /// The first size measured.
+    pub fn start(&self) -> u64 {
+        self.start
+    }
+
     /// Optical mode's dictionary sizes, from the size below the default,
     /// upwards.
     pub fn optical_dictionary(default: u64) -> Self {
