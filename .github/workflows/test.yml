@@ -87,9 +87,14 @@ jobs:
       # binary and once for the tests, and the two builds overwrite each
       # other's unhashed .rlib/.so/.a files. Building everything with unwind
       # gives one build. Optimization and overflow behavior stay the same.
+      #
+      # sprite_shrink_c_headers compares generated text, which the debug run
+      # has done, so cbindgen isn't built again with optimizations.
       - name: Test (release)
         if: ${{ !cancelled() }}
-        run: cargo test --workspace --release
+        run: >
+          cargo test --workspace --release
+          --exclude sprite_shrink_c_headers
         env:
           CARGO_PROFILE_RELEASE_PANIC: unwind
 
@@ -110,35 +115,28 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache build artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build libraries and generate headers
-        run: cargo build -p sprite_shrink -p sprite_shrink_cd
-
+      # The debug test run checks that the headers match the code
+      # (crates/c_headers).
       - name: Check header syntax
-        working-directory: target/x86_64-unknown-linux-gnu/debug
         run: |
-          for header in sprite_shrink.h sprite_shrink_cd.h; do
-            cc -fsyntax-only -Wall -Wextra -Werror -std=c11 -x c "$header"
+          for crate in lib_sprite_shrink lib_ss_cd; do
+            cc -fsyntax-only -Wall -Wextra -Werror -std=c11 \
+              -Icrates/lib_sprite_shrink/include -x c crates/$crate/include/*.h
           done
 
       - name: Check the headers together
-        working-directory: target/x86_64-unknown-linux-gnu/debug
         run: >
           printf '#include "sprite_shrink.h"\n#include "sprite_shrink_cd.h"\n' |
-          cc -fsyntax-only -Wall -Wextra -Werror -std=c11 -I. -x c -
+          cc -fsyntax-only -Wall -Wextra -Werror -std=c11
+          -Icrates/lib_sprite_shrink/include -Icrates/lib_ss_cd/include -x c -
 
       # C++ refuses some declarations that C allows, such as an enum and a
       # typedef with the same name.
       - name: Check the headers together as C++
-        working-directory: target/x86_64-unknown-linux-gnu/debug
         run: >
           printf '#include "sprite_shrink.h"\n#include "sprite_shrink_cd.h"\n' |
-          c++ -fsyntax-only -Wall -Wextra -Werror -std=c++11 -I. -x c++ -
+          c++ -fsyntax-only -Wall -Wextra -Werror -std=c++11
+          -Icrates/lib_sprite_shrink/include -Icrates/lib_ss_cd/include -x c++ -
 
   no-avx2:
     name: CD tests without AVX2

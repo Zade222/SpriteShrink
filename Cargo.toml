@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/c_headers",
     "crates/cli_application",
     "crates/lib_sprite_shrink",
     "crates/lib_ss_cd",

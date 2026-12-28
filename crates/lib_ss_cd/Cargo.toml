@@ -35,12 +35,6 @@ tracing = { version = "~0.1", default-features = false }
 thiserror = { version = "~2.0", default-features = false}
 xxhash-rust = { version = "~0.8", default-features = false, features = ["xxh3"] }
 
-[build-dependencies]
-# Without default features: the clap feature is only for cbindgen's own binary.
-# Pinned: 0.29.2 and later add private types to the C headers. Before moving
-# it, compare the generated headers.
-cbindgen = { version = "=0.29.0", default-features = false }
-
 [dev-dependencies]
 criterion = { version = "~0.8", default-features = false, features = ["cargo_bench_support"] }
 # Builds the fallback level on x86_64 and aarch64 too, so the tests can run

@@ -141,7 +141,7 @@ Run the full test suite before submitting a pull request:
 cargo test --workspace
 ```
 
-CI runs the tests on Linux and Windows, in both debug and release mode, for every push and pull request. It also checks that the generated C headers compile as C and C++, runs the `lib_ss_cd` tests under QEMU on an emulated CPU without AVX2 so the non-AVX2 SIMD path is covered, and runs the tests of the `unsafe` code under Miri (see below).
+CI runs the tests on Linux and Windows, in both debug and release mode, for every push and pull request. It also checks that the C headers compile as C and C++, runs the `lib_ss_cd` tests under QEMU on an emulated CPU without AVX2 so the non-AVX2 SIMD path is covered, and runs the tests of the `unsafe` code under Miri (see below).
 
 The release profile aborts on panic, but tests need unwinding, so run the release tests the way CI does:
 
@@ -165,7 +165,9 @@ cargo test -p sprite_shrink --test integration format_layout::
 
 **Lints:** CI fails on any Clippy warning, so run `cargo clippy --workspace --all-targets -- -D warnings` before submitting a pull request. `clippy.toml` allows `unwrap`, `expect`, indexing, `panic!` and `dbg!` in test code. Clippy only treats `#[test]` functions and `#[cfg(test)]` modules as test code, so declare each integration test module in `main.rs` with `#[cfg(test)]` to cover its helper functions too. For any other exception, use `#[expect(lint, reason = "...")]` rather than `#[allow]`.
 
-**Unused dependencies:** CI also fails if a crate lists a dependency it doesn't use. Check with `CARGO_BUILD_WARNINGS=deny cargo check --workspace`, without `--all-targets`, which turns the check off. It doesn't cover dev-dependencies, build dependencies or the `fuzz/` crate.
+**Unused dependencies:** CI also fails if a crate lists a dependency it doesn't use. Check with `CARGO_BUILD_WARNINGS=deny cargo check --workspace`, without `--all-targets`, which turns the check off. It doesn't cover dev-dependencies or the `fuzz/` crate.
+
+**C headers:** `crates/lib_sprite_shrink/include/sprite_shrink.h` and `crates/lib_ss_cd/include/sprite_shrink_cd.h` are generated from the code with `cbindgen`, so don't edit them. The tests in `crates/c_headers` fail if they don't match the code. If you change the C API or its doc comments, regenerate them with `SPRITE_SHRINK_BLESS=1 cargo test -p sprite_shrink_c_headers` and commit them with the change.
 
 **Baseline archives:** `crates/cli_application/tests/fixtures/baseline/` holds archives the CLI wrote from fixed generated input. The `baseline_archives` tests recompress that input and require identical bytes. If a change is meant to alter the archive bytes, regenerate the fixtures with `SPRITE_SHRINK_BLESS=1 cargo test -p sprite_shrink_application --test integration baseline_archives::` and commit them with the change.
 

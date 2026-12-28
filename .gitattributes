@@ -2,3 +2,7 @@
 # their line endings.
 *.ssmc binary
 *.ssmd binary
+
+# A test compares the C headers byte for byte with what cbindgen writes,
+# which has LF line endings.
+crates/*/include/*.h text eol=lf

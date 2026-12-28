@@ -15,8 +15,8 @@
 //! and `Decode`. That is how the archive is written, not part of this
 //! library's stable interface: a `bitcode` update can change it.
 //!
-//! C hosts extract discs through the [`ffi`] module, declared in the
-//! `sprite_shrink_cd.h` header the build writes next to the library.
+//! C hosts compress and extract discs through the [`ffi`] module, declared
+//! in `include/sprite_shrink_cd.h`.
 
 /// `writeln!` ending the line with CRLF, the line ending CUE sheets use:
 /// CDRWIN, which the format comes from, and Redump write it.
