@@ -1,0 +1,19 @@
+[package]
+name = "sprite_shrink_c_headers"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MPL-2.0"
+rust-version.workspace = true
+description = "Tests that the SpriteShrink libraries' C headers match their code."
+
+# A crate of its own, so that building the libraries or their tests doesn't
+# build cbindgen.
+[dev-dependencies]
+# Without default features: the clap feature is only for cbindgen's own binary.
+# Pinned: 0.29.2 and later add private types to the C headers. Before moving
+# it, compare the generated headers.
+cbindgen = { version = "=0.29.0", default-features = false }
+
+[lints]
+workspace = true

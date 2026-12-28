@@ -73,16 +73,16 @@ jobs:
             CD_DYNAMIC_LIB_PATH="./target/${{ matrix.target }}/release/libsprite_shrink_cd.so"
           fi
 
-          HEADER_PATH="./target/${{ matrix.target }}/release/sprite_shrink.h"
-          CD_HEADER_PATH="./target/${{ matrix.target }}/release/sprite_shrink_cd.h"
+          HEADER_PATH="./crates/lib_sprite_shrink/include/sprite_shrink.h"
+          CD_HEADER_PATH="./crates/lib_ss_cd/include/sprite_shrink_cd.h"
 
           mkdir -p ./release/lib
           mv "$LIB_PATH" "./release/lib/"
           mv "$DYNAMIC_LIB_PATH" "./release/lib/"
-          mv "$HEADER_PATH" "./release/lib/"
+          cp "$HEADER_PATH" "./release/lib/"
           mv "$CD_LIB_PATH" "./release/lib/"
           mv "$CD_DYNAMIC_LIB_PATH" "./release/lib/"
-          mv "$CD_HEADER_PATH" "./release/lib/"
+          cp "$CD_HEADER_PATH" "./release/lib/"
 
           cd ./release/lib
           if [[ "${{ matrix.os }}" == "windows-latest" ]]; then

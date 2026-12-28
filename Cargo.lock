@@ -1215,7 +1215,6 @@ version = "0.9.9-beta2"
 dependencies = [
  "bitcode",
  "bytemuck",
- "cbindgen",
  "criterion",
  "dashmap",
  "fastcdc",
@@ -1260,12 +1259,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sprite_shrink_c_headers"
+version = "0.0.0"
+dependencies = [
+ "cbindgen",
+]
+
+[[package]]
 name = "sprite_shrink_cd"
 version = "0.1.0"
 dependencies = [
  "bitcode",
  "bytemuck",
- "cbindgen",
  "crc-fast",
  "criterion",
  "dashmap",
