@@ -101,25 +101,21 @@ pub struct SsCompressOptions {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SsStage {
-    /// SSMD only: reading each disc to hash it and sort its sectors, before
-    /// `SS_STAGE_CHUNKING`. `done` and `total` are bytes. Only the first
-    /// `ssmd_compressor_chunk` reports it: later ones reuse its work.
-    Classifying = 0,
     /// Splitting the inputs into chunks (SSMD: and the audio into blocks).
     /// `done` and `total` are bytes.
-    Chunking = 1,
+    Chunking = 0,
     /// Rebuilding each file or disc from the chunks to check it. `done`
     /// and `total` are bytes.
-    Verifying = 2,
+    Verifying = 1,
     /// SSMD only: compressing the audio blocks with FLAC. `done` and
     /// `total` are blocks. Not reported for discs without audio.
-    CompressingAudio = 3,
+    CompressingAudio = 2,
     /// Training the dictionary. `done` and `total` are 0.
-    TrainingDictionary = 4,
+    TrainingDictionary = 3,
     /// Compressing the chunks. `done` and `total` are chunks.
-    Compressing = 5,
+    Compressing = 4,
     /// Building the archive's metadata. `done` and `total` are 0.
-    Finalizing = 6,
+    Finalizing = 5,
 }
 
 /// A progress report: the stage, and how far through it the compressor

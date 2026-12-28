@@ -1610,7 +1610,6 @@ fn discs_are_chunked_and_verified_through_the_compressor() {
     );
     compressor.log_progress_to(&log);
 
-    let mut classified = false;
     for hash_type in [HASH_TYPE_XXH3_64, HASH_TYPE_XXH3_128] {
         for storage in STORAGES {
             let case = format!("hash type {hash_type}, storage {storage}");
@@ -1630,19 +1629,6 @@ fn discs_are_chunked_and_verified_through_the_compressor() {
             let reports = std::mem::take(&mut *log.reports.lock().unwrap());
             for stage in [SsStage::Chunking, SsStage::Verifying] {
                 assert_stage_counts_up(&reports, stage, total);
-            }
-            // Only the first chunking classifies the sectors. The others
-            // reuse that, whatever their hash type and storage.
-            if classified {
-                assert!(
-                    reports
-                        .iter()
-                        .all(|report| report.stage != SsStage::Classifying),
-                    "{case}"
-                );
-            } else {
-                assert_stage_counts_up(&reports, SsStage::Classifying, total);
-                classified = true;
             }
         }
     }
@@ -1759,12 +1745,12 @@ fn a_failing_or_cancelling_callback_stops_the_compressor_with_its_status() {
         // a disc has been read.
         let host = Host::new(host_discs());
         let memory = chunk_options(HASH_TYPE_XXH3_64, SS_STORAGE_MEMORY);
-        let logs = [0, 3].map(|at| ProgressLog {
+        let logs = [0, 1].map(|at| ProgressLog {
             stop_at: Some((at, respond)),
             ..ProgressLog::default()
         });
         let mut compressor = Compressor::new(&host).unwrap();
-        for (log, at) in logs.iter().zip([0, 3]) {
+        for (log, at) in logs.iter().zip([0, 1]) {
             compressor.log_progress_to(log);
             assert_eq!(
                 compressor.chunk(memory),

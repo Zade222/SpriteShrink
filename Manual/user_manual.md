@@ -305,7 +305,7 @@ SpriteShrink offers several options to fine-tune the compression process. For mo
 
 * `-b <64|128>` or `--hash-bit-length <64|128>`: By default, SpriteShrink uses a 64-bit hash to identify unique data chunks. While the chance of two different chunks producing the same hash (a "collision") is astronomically low, it is not zero. This flag allows you to increase the hash size to 128 bits. This makes collisions even less likely, at the cost of a minor increase in memory usage, CPU time and final archive size. It is recommended to use this option if the hash verification step fails.
 
-* `--autotune-timeout <seconds>`: When using --auto-tune, sets a time limit, in seconds, for each trial (the default is 15). Once a trial takes longer, tuning stops and uses the best size found so far, or the default size if tuning hadn't reached it yet.
+* `--autotune-timeout <seconds>`: When using --auto-tune, sets a time limit, in seconds, for each trial (the default is 15). Once a trial takes longer, tuning stops and uses the best size found so far, or the default size if tuning hadn't reached it yet. In optical mode, the first window size trial doesn't count reading the discs.
 
 * `--ignore-config`: SpriteShrink can load settings from a configuration file for convenience. This flag forces the application to ignore that file and run with its default settings or the ones you provide on the command line. This is useful for scripting or when you want to ensure a clean, predictable run without any stored preferences interfering.
 

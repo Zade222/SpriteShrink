@@ -65,100 +65,150 @@ pub fn analyze_and_map_disc(
     subheader_registry: &SubheaderRegistry,
     exception_registry: &ExceptionRegistry,
 ) -> Result<SectorMapResult, SpriteShrinkCDError> {
-    /*Checked here, not only when the files are joined below: with one file,
-    a wrong count would be read as that file's length.*/
-    if file_sec_count.len() != cue_sheet.files.len() {
-        return Err(MapperError::FileCountMismatch(
-            file_sec_count.len(),
-            cue_sheet.files.len(),
-        )
-        .into());
+    let mut mapper = DiscMapper::new(
+        cue_sheet,
+        file_sec_count,
+        subheader_registry,
+        exception_registry,
+    )?;
+    for sector in 0..mapper.sector_count() {
+        mapper.classify_next(&provider.read_sector(sector)?);
+    }
+    Ok(mapper.finish())
+}
+
+/// Classifies a disc's sectors one at a time, in order, for a caller that
+/// also needs each sector's bytes. [`analyze_and_map_disc`] is a loop over
+/// it.
+pub(crate) struct DiscMapper<'a> {
+    sectors: Vec<SectorType>,
+    next: u32,
+    subheaders: SubheaderRuns,
+    last_subheader: Option<([u8; 8], u16)>,
+    lba_map: Vec<(u32, u32)>,
+    current_offset: Option<u32>,
+    exception_index: Vec<(u32, u32)>,
+    subheader_registry: &'a SubheaderRegistry,
+    exception_registry: &'a ExceptionRegistry,
+}
+
+impl<'a> DiscMapper<'a> {
+    pub(crate) fn new(
+        cue_sheet: &CueSheet,
+        file_sec_count: &[u32],
+        subheader_registry: &'a SubheaderRegistry,
+        exception_registry: &'a ExceptionRegistry,
+    ) -> Result<Self, SpriteShrinkCDError> {
+        if file_sec_count.len() != cue_sheet.files.len() {
+            return Err(MapperError::FileCountMismatch(
+                file_sec_count.len(),
+                cue_sheet.files.len(),
+            )
+            .into());
+        }
+
+        let normalized_sheet = if cue_sheet.files.len() > 1 {
+            Cow::Owned(normalize_cue_sheet(
+                cue_sheet,
+                file_sec_count,
+                &cue_sheet.source_filename,
+            ))
+        } else {
+            Cow::Borrowed(cue_sheet)
+        };
+
+        let total_sectors = file_sec_count.iter().sum::<u32>();
+        let tracks = &normalized_sheet
+            .files
+            .first()
+            .ok_or(MapperError::EmptyCueSheet)?
+            .tracks;
+        Ok(Self {
+            sectors: coarse_sector_types(tracks, total_sectors)?,
+            next: 0,
+            subheaders: SubheaderRuns::default(),
+            last_subheader: None,
+            lba_map: Vec::new(),
+            current_offset: None,
+            exception_index: Vec::new(),
+            subheader_registry,
+            exception_registry,
+        })
     }
 
-    let normalized_sheet = if cue_sheet.files.len() > 1 {
-        Cow::Owned(normalize_cue_sheet(
-            cue_sheet,
-            file_sec_count,
-            &cue_sheet.source_filename,
-        ))
-    } else {
-        Cow::Borrowed(cue_sheet)
-    };
+    /// The disc's length in sectors.
+    pub(crate) fn sector_count(&self) -> u32 {
+        u32::try_from(self.sectors.len()).unwrap_or(u32::MAX)
+    }
 
-    let total_sectors = file_sec_count.iter().sum::<u32>();
-    let tracks = &normalized_sheet
-        .files
-        .first()
-        .ok_or(MapperError::EmptyCueSheet)?
-        .tracks;
-    let mut sectors = coarse_sector_types(tracks, total_sectors)?;
-
-    let mut subheaders = SubheaderRuns::default();
-    let mut lba_map: Vec<(u32, u32)> = Vec::new();
-    let mut current_offset: Option<u32> = None;
-    let mut excep_index: Vec<(u32, u32)> = Vec::new();
-
-    //`sectors` holds one type per sector, so this visits every sector.
-    for (i, sector_type) in (0..total_sectors).zip(sectors.iter_mut()) {
-        let sector_data = provider.read_sector(i)?;
-        if matches!(
-            *sector_type,
+    pub(crate) fn classify_next(&mut self, data: &[u8; 2352]) -> SectorType {
+        let index = self.next;
+        let Some(sector_type) = self.sectors.get_mut(index as usize) else {
+            return SectorType::None;
+        };
+        self.next += 1;
+        match *sector_type {
             SectorType::Mode1
-                | SectorType::Mode2Form1
-                | SectorType::PregapMode1
-                | SectorType::PregapMode2
-        ) {
-            /*Extraction gives each sector the number its index plus the
-            LBA map's offset there. A header that holds a number at or past
-            its index sets the offset from here on; a header below its
-            index, or not a valid MSF time, can't, and its sector won't
-            rebuild plain.*/
-            if let Some(header_lba) = header_number(&sector_data)
-                && let Some(detected_offset) = header_lba.checked_sub(i)
-                && current_offset != Some(detected_offset)
-            {
-                //A first header, or the offset changed (likely a GD-ROM gap)
-                lba_map.push((i, detected_offset));
-                current_offset = Some(detected_offset);
+            | SectorType::Mode2Form1
+            | SectorType::PregapMode1
+            | SectorType::PregapMode2 => {}
+            SectorType::None => {
+                *sector_type = SectorType::PregapAudio;
+                return *sector_type;
             }
-
-            let analysis_result = analyze_data_sector(
-                &sector_data,
-                *sector_type,
-                current_offset.and_then(|offset| i.checked_add(offset)),
-            );
-
-            // Mode 2 sectors keep their subheader at 16..24. Mode 1 sectors
-            // have user data there, and their 8 bytes are the reserved area.
-            let subheader_val = sector_data
-                .get(analysis_result.sector_type.metadata_range())
-                .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok());
-
-            *sector_type = analysis_result.sector_type;
-
-            if let Some(val) = subheader_val {
-                subheaders.add(i, subheader_registry.get_or_register(val));
-            }
-
-            if let Some(data) = analysis_result.exception_data {
-                let id = exception_registry.get_or_register(data);
-                excep_index.push((i, id));
-            }
+            _ => return *sector_type,
         }
+
+        /*Extraction gives each sector the number its index plus the LBA
+        map's offset there. A header that holds a number at or past its
+        index sets the offset from here on; a header below its index, or
+        not a valid MSF time, can't, and its sector won't rebuild plain.*/
+        if let Some(header_lba) = header_number(data)
+            && let Some(detected_offset) = header_lba.checked_sub(index)
+            && self.current_offset != Some(detected_offset)
+        {
+            //A first header, or the offset changed (likely a GD-ROM gap)
+            self.lba_map.push((index, detected_offset));
+            self.current_offset = Some(detected_offset);
+        }
+
+        let analysis = analyze_data_sector(
+            data,
+            *sector_type,
+            self.current_offset.and_then(|offset| index.checked_add(offset)),
+        );
+        *sector_type = analysis.sector_type;
+
+        if let Some(subheader) = data
+            .get(analysis.sector_type.metadata_range())
+            .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
+        {
+            let id = match self.last_subheader {
+                Some((last, id)) if last == subheader => id,
+                _ => self.subheader_registry.get_or_register(subheader),
+            };
+            self.last_subheader = Some((subheader, id));
+            self.subheaders.add(index, id);
+        }
+
+        if let Some(exception) = analysis.exception_data {
+            let id = self.exception_registry.get_or_register(exception);
+            self.exception_index.push((index, id));
+        }
+
+        analysis.sector_type
     }
 
-    for sector in &mut sectors {
-        if *sector == SectorType::None {
-            *sector = SectorType::PregapAudio;
+    /// What the disc's sectors gave, once every one is classified.
+    pub(crate) fn finish(self) -> SectorMapResult {
+        debug_assert_eq!(self.next, self.sector_count());
+        SectorMapResult {
+            sector_map: SectorMap { sectors: self.sectors },
+            exception_index: self.exception_index,
+            subheader_index: self.subheaders.finish(),
+            lba_map: self.lba_map,
         }
     }
-
-    Ok(SectorMapResult {
-        sector_map: SectorMap { sectors },
-        exception_index: excep_index,
-        subheader_index: subheaders.finish(),
-        lba_map,
-    })
 }
 
 /// Each sector's type as its track gives it, before any sector is read:
